@@ -36,6 +36,7 @@ const CHUNK_EXPIRES_MS := 600
 const HANDSHAKE_MS := 7000
 const RETRY_MS := 33000
 const RESERVATION_MS := 55000
+const HOST_FAREWELL_MS := 165
 const TICKET_PATH := "user://lan-seat.cfg"
 enum Role { NONE, HOST, GUEST }
 
@@ -96,6 +97,7 @@ var _recover_until := 0
 var _retry_at := 0
 var _deadline := 0
 var _reserve_until := 0
+var _host_farewell_until := 0
 var _next_lobby_at := 0
 var _disk: Dictionary = {}
 
@@ -221,11 +223,11 @@ static func sanitize_nickname(value: String) -> String:
 
 
 func is_host() -> bool:
-	return _role == Role.HOST
+	return _role == Role.HOST and _host_farewell_until == 0
 
 
 func is_running() -> bool:
-	return not _match.is_empty() and _result.is_empty()
+	return _host_farewell_until == 0 and not _match.is_empty() and _result.is_empty()
 
 
 func local_seat() -> int:
@@ -714,24 +716,36 @@ func return_to_lobby() -> bool:
 	_tx_wire = PackedByteArray()
 	_tx_raw_size = 0
 	_clear_assembly()
+	_lobby_revision += 1
 	for player: Dictionary in _players.values():
 		if not player.is_empty():
 			player.ready = false
+	# In the same reliable channel, send the authoritative reset before the
+	# client's return handler opens the lobby or takes a new Ready action.
+	_broadcast_lobby()
 	if _guest_peer > 0:
 		_return_remote.rpc_id(_guest_peer)
-	_broadcast_lobby()
 	_emit_status("hosting", "Лобби открыто. Оба игрока могут подготовиться к новому забегу.")
 	lobby_returned.emit()
 	return true
 
 
 func leave(retain_reconnect: bool = true) -> void:
+	if _host_farewell_until > 0:
+		return
 	var had_room := _role != Role.NONE
 	var retain := retain_reconnect and not _match.is_empty()
 	if is_host():
 		if _guest_peer > 0:
+			# ENet disconnect can otherwise preempt a reliable RPC in the same
+			# receive poll. Retire the room locally now and leave the held socket
+			# live briefly so the existing authority notice can be processed.
+			_host_farewell_until = Time.get_ticks_msec() + HOST_FAREWELL_MS
 			_close_remote.rpc_id(_guest_peer, "Ведущий закрыл комнату.")
 			_flush()
+			_emit_status("offline", "")
+			room_closed.emit("")
+			return
 	elif _role == Role.GUEST:
 		if _admitted:
 			_depart_remote.rpc_id(SERVER)
@@ -754,6 +768,10 @@ func forget_reconnect() -> void:
 
 func _process(_delta: float) -> void:
 	var now := Time.get_ticks_msec()
+	if _host_farewell_until > 0:
+		if now >= _host_farewell_until:
+			_reset_room()
+		return
 	if _rx_expires > 0 and now > _rx_expires:
 		_clear_assembly()
 	if is_host():
@@ -918,6 +936,7 @@ func _drop_transport() -> void:
 
 func _reset_room() -> void:
 	_role = Role.NONE
+	_host_farewell_until = 0
 	_drop_transport()
 	_guest_peer = 0
 	_waiting.clear()
@@ -995,6 +1014,10 @@ func _tune_peer(id: int) -> void:
 
 
 func _on_peer_connected(id: int) -> void:
+	if _host_farewell_until > 0:
+		if _peer and id != _guest_peer:
+			_peer.disconnect_peer(id, true)
+		return
 	if not is_host() or _peer == null:
 		return
 	var info := _peer.get_peer(id)

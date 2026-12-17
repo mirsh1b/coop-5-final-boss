@@ -22,6 +22,7 @@ var endpoint := ""
 var bind_ip := "127.0.0.1"
 var match_id := ""
 var auto_returned := false
+var prior_lobby_revision := -1
 var partial_visible := false
 
 func _ready() -> void:
@@ -297,12 +298,18 @@ func _acked(offer_id: String, card_id: String) -> void:
 	ack = true
 
 func _result(result: Dictionary) -> void:
+	prior_lobby_revision = int(Lan.lobby().get("revision", -1))
 	check(result.win and result.wave == 12 and result.has("match_id") and result.arena_id == "frostkeep", "reliable complete shared result with same arena")
 	if role == "return":
 		check(ack and Lan.current_offer().is_empty(), "choice ack before result, no replay")
 		print("RESUMED_CHOICE_AND_RESULT")
 
 func _returned() -> void:
+	if role in ["return", "host"]:
+		var lobby := Lan.lobby()
+		check(not lobby.players[0].ready and not lobby.players[1].ready
+			and int(lobby.revision) > prior_lobby_revision and not lobby.get("finished", true),
+			"return event already presents the new revision with both old Ready flags cleared")
 	if role == "return":
 		check(not Lan.is_running(), "guest receives rematch/lobby reliably")
 		print("GUEST_PASS")
