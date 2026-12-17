@@ -781,14 +781,19 @@ func step_host(delta: float) -> void:
 	if _move_formation(dt, aim, dir, reach, flat_distance, speed):
 		return
 	var can_aid: bool = is_instance_valid(_support) and str(_profile["skill"]) in ["heal", "rally", "paladin", "general"]
-	if _cooldown <= 0.0 and (can_aid or (flat_distance <= reach and _cover_clear(_pos(), aim))):
-		_face(dir, dt)
-		_begin_cast(aim)
-		_present(dt, 0.0)
-		return
+	# A failed cast check and the next movement check use the same points
+	# and unchanged physics space. Reuse only that blocked result in this step.
+	var blocked_at_cast := false
+	if _cooldown <= 0.0 and (can_aid or flat_distance <= reach):
+		blocked_at_cast = not can_aid and not _cover_clear(_pos(), aim)
+		if not blocked_at_cast:
+			_face(dir, dt)
+			_begin_cast(aim)
+			_present(dt, 0.0)
+			return
 	var is_ranged: bool = kind in ["archer", "fire_mage", "frost_mage", "healer", "banner", "engineer", "siege", "hunter", "archmage", "dragon_slayer"]
 	var movement := Vector3.ZERO
-	if flat_distance > (reach * 0.74 if is_ranged else reach * 0.83) or not _cover_clear(_pos(), aim):
+	if flat_distance > (reach * 0.74 if is_ranged else reach * 0.83) or blocked_at_cast or not _cover_clear(_pos(), aim):
 		movement = dir
 	elif is_ranged and flat_distance < reach * 0.44 and _cooldown > 0.24 and _cooldown < 0.90 and Vector2(_pos().x, _pos().z).length() < 28.2:
 		movement = -dir * 0.65

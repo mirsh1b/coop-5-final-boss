@@ -2,6 +2,8 @@ extends RefCounted
 ## Host-only workshop transaction/state. Pure geometry and time; no inputs, nodes or sockets.
 const Pattern = preload("res://enemies/attack_pattern.gd")
 const MAX_LEVEL := 5
+const FORGE_ARMOR_PER_TIER := 0.023
+const THRONE_DAMAGE_PER_TIER := 0.038
 const DEFAULT_SITES := [
 	Vector3(-7,0,-7),Vector3(-7,0,7),Vector3(7,0,-7),
 	Vector3(7,0,7),Vector3(-10,0,0),Vector3(10,0,0)
@@ -20,9 +22,15 @@ const SPECS: Dictionary = {
 
 var _sites: Array[Vector3] = []
 var _active: Dictionary = {}
+var _tier_details: Dictionary = {}
 
 func _init() -> void:
 	set_sites(DEFAULT_SITES)
+	for id: String in ORDER:
+		var descriptions: Array[String] = []
+		for level: int in range(1, MAX_LEVEL + 1):
+			descriptions.append(_tier_description(SPECS[id], id, level))
+		_tier_details[id] = descriptions
 
 func set_sites(places: Array) -> void:
 	if not _active.is_empty():
@@ -50,6 +58,36 @@ func _price(id: String, level: int) -> int:
 	var base := int(SPECS[id]["cost"])
 	return base + roundi(float(base) * 0.47 * float(level)) + maxi(0, level - 1) * 5
 
+static func _repeat_seconds(def: Dictionary, level: int) -> float:
+	return maxf(2.0, float(def["period"]) * (1.0 - 0.085 * float(level - 1)))
+
+static func _effect_values(effect: String, level: int) -> Dictionary:
+	match effect:
+		"bolt": return {"radius": 12.0 + float(level) * 1.08, "amount": 10.0 + 5.0 * float(level)}
+		"burn": return {"radius": 3.0 + float(level) * 0.61, "amount": 6.0 + 4.0 * float(level)}
+		"heal": return {"radius": 7.0 + float(level) * 1.15, "amount": 7.0 + 5.0 * float(level)}
+		"gold": return {"amount": 4 + 3 * level}
+	return {}
+
+static func _decimal(number: float) -> String:
+	return ("%.1f" % number).replace(".", ",")
+
+static func _tier_description(def: Dictionary, id: String, level: int) -> String:
+	var effect: String = def["kind"]
+	var values := _effect_values(effect, level)
+	match effect:
+		"bolt": return "%d базового урона ближайшей цели в радиусе %s м." % [values["amount"], _decimal(values["radius"])]
+		"burn": return "%d базового урона целям в радиусе %s м." % [values["amount"], _decimal(values["radius"])]
+		"heal": return "До %d здоровья живому боссу в радиусе %s м. Не воскрешает." % [values["amount"], _decimal(values["radius"])]
+		"gold": return "До двух выплат по %d золота за волну." % values["amount"]
+		"minion": return "Повторный призыв бойца через %s с, если есть место. До двух с площадки." % _decimal(_repeat_seconds(def, level))
+		"elite": return "Повторный призыв стража через %s с, если есть место. До двух с площадки." % _decimal(_repeat_seconds(def, level))
+	if id == "forge":
+		return "До +%s п.п. брони обоим, пока кузница стоит." % _decimal(100.0 * FORGE_ARMOR_PER_TIER * level)
+	if id == "throne":
+		return "+%s%% к урону обоих, пока трон стоит." % _decimal(100.0 * THRONE_DAMAGE_PER_TIER * level)
+	return str(def["description"])
+
 func offers() -> Array[Dictionary]:
 	var result: Array[Dictionary] = []
 	var free := _free_slot()
@@ -60,8 +98,10 @@ func offers() -> Array[Dictionary]:
 		var exists := level > 0
 		var can := level < MAX_LEVEL and (exists or free >= 0)
 		var reason := "Максимальный уровень" if level >= MAX_LEVEL else ("Все шесть мест заняты" if not can else "")
+		var quote_title := "Сейчас: " if level >= MAX_LEVEL else ("После улучшения: " if exists else "После постройки: ")
+		var description := quote_title + String(_tier_details[id][mini(level, MAX_LEVEL - 1)])
 		result.append({
-			"id": id, "name": def["name"], "description": def["description"], "color": def["color"],
+			"id": id, "name": def["name"], "description": description, "color": def["color"],
 			"cost": _price(id, level), "level": level, "max_level": MAX_LEVEL,
 			"available": can, "disabled_reason": reason, "slot": int(place.get("slot", -1)),
 			"pos": place.get("pos", Vector3.ZERO), "hp": float(place.get("hp", 0.0)),
@@ -115,21 +155,11 @@ func advance(delta: float, combat_active: bool) -> Array[Dictionary]:
 		if float(built["wait"]) > 0.0:
 			continue
 		var level := int(built["level"])
-		built["wait"] = maxf(2.0, float(def["period"]) * (1.0 - 0.085 * float(level - 1)))
+		built["wait"] = _repeat_seconds(def, level)
 		var data := {"type":effect,"id":id,"level":level,"pos":built["pos"],"seat":int(built["buyer"])}
-		match effect:
-			"bolt":
-				data["radius"] = 12.0 + float(level) * 1.08
-				data["amount"] = 10.0 + 5.0 * float(level)
-			"burn":
-				data["radius"] = 3.0 + float(level) * 0.61
-				data["amount"] = 6.0 + 4.0 * float(level)
-			"heal":
-				data["radius"] = 7.0 + float(level) * 1.15
-				data["amount"] = 7.0 + 5.0 * float(level)
-			"gold":
-				built["paid"] = int(built["paid"]) + 1
-				data["amount"] = 4 + 3 * level
+		data.merge(_effect_values(effect, level))
+		if effect == "gold":
+			built["paid"] = int(built["paid"]) + 1
 		result.append(data)
 	return result
 
@@ -161,7 +191,7 @@ func with_auras(build: Dictionary) -> Dictionary:
 	var forge: int = int((_active.get("forge", {}) as Dictionary).get("level", 0))
 	var throne: int = int((_active.get("throne", {}) as Dictionary).get("level", 0))
 	if forge > 0:
-		out["armor"] = minf(0.72, float(out.get("armor", 0.0)) + 0.023 * float(forge))
+		out["armor"] = minf(0.72, float(out.get("armor", 0.0)) + FORGE_ARMOR_PER_TIER * float(forge))
 	if throne > 0:
-		out["damage"] = float(out.get("damage", 1.0)) * (1.0 + 0.038 * float(throne))
+		out["damage"] = float(out.get("damage", 1.0)) * (1.0 + THRONE_DAMAGE_PER_TIER * float(throne))
 	return out

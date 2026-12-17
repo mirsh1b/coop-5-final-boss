@@ -16,7 +16,51 @@ func buy(shop: RefCounted, key: String, money: int, seat: int) -> Dictionary:
 	var quote := find(shop,key)
 	return shop.buy(key, int(quote.get("level",-1)), int(quote.get("cost",-1)), money, true, seat)
 
+func _verify_tier_quotes() -> void:
+	var matched := 0
+	for key: String in Store.ORDER:
+		var shop := Store.new()
+		var effect: String = Store.SPECS[key]["kind"]
+		for tier: int in range(1, 6):
+			var description: String = find(shop, key)["description"]
+			assert(description.begins_with("После постройки: " if tier == 1 else "После улучшения: "))
+			assert(description.length() <= 100, "%s quote must stay compact" % key)
+			assert(buy(shop, key, 500, 0)["level"] == tier)
+			shop.begin_wave()
+			var emitted: Array[Dictionary] = []
+			var stamps: Array[float] = []
+			for tick: int in range(121):
+				for item: Dictionary in shop.advance(0.25, true):
+					emitted.append(item)
+					stamps.append(float(tick + 1) * .25)
+			if effect == "passive":
+				assert(emitted.is_empty())
+				var boosted := shop.with_auras({"armor":0.10,"damage":1.0})
+				var bonus: float = float(boosted["armor"]) - 0.10 if key == "forge" else float(boosted["damage"]) - 1.0
+				var percent := ("%.1f" % (100.0 * bonus)).replace(".", ",")
+				assert(("+" + percent) in description)
+			else:
+				assert(emitted.size() >= 2 and emitted[0]["id"] == key and emitted[1]["level"] == tier)
+				if effect in ["bolt", "burn", "heal", "gold"]:
+					assert(str(int(emitted[0]["amount"])) in description)
+				if effect in ["bolt", "burn", "heal"]:
+					assert((("%.1f" % float(emitted[0]["radius"])).replace(".", ",") + " м") in description)
+				if effect == "gold":
+					assert(emitted.size() == 2)
+				if effect in ["minion", "elite"]:
+					var seconds := float(Store.SPECS[key]["period"]) * (1.0 - 0.085 * float(tier - 1))
+					assert(absf((stamps[1] - stamps[0]) - seconds) <= 0.25)
+					assert((("%.1f" % seconds).replace(".", ",") + " с") in description)
+			if tier == 5:
+				var cap: Dictionary = find(shop, key)
+				assert(not cap["available"] and String(cap["description"]).begins_with("Сейчас: "))
+				assert(String(cap["description"]).trim_prefix("Сейчас: ") == description.trim_prefix("После улучшения: "))
+			matched += 1
+	assert(matched == 40)
+	print("Workshop quotes: all 40 displayed tiers matched actual effect/interval/cap outputs.")
+
 func _main() -> void:
+	_verify_tier_quotes()
 	var shop := Store.new()
 	assert(shop.offers().size() == 8)
 	assert(not shop.buy("tower", 0, 36, 900, false, 0)["ok"])

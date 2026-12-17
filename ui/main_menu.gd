@@ -34,6 +34,7 @@ var _content: VBoxContainer
 var _message: Label
 var _focus: Control
 var _home_masthead: Control
+var _home_status: Label
 var _nick: LineEdit
 var _address: LineEdit
 var _join_status: Label
@@ -197,6 +198,7 @@ func _show_page(page: String) -> void:
 	_note = ""
 	_focus = null
 	_home_masthead = null
+	_home_status = null
 	_nick = null
 	_address = null
 	_join_status = null
@@ -287,6 +289,9 @@ func _home() -> void:
 	_home_masthead = game_title
 	heading.add_child(game_title)
 	heading.add_child(UiSkin.outlined(UiSkin.title("Мы финальные боссы", 25), 5))
+	_home_status = UiSkin.outlined(UiSkin.label("", 16, UiSkin.GOLD, true), 4)
+	_home_status.hide()
+	heading.add_child(_home_status)
 	var lead := UiSkin.outlined(UiSkin.label("Соберите дуэт. Защитите трон.\nПусть герои сами о вас рассказывают.", 19, UiSkin.PAPER, true), 5)
 	heading.add_child(lead)
 	var nav := UiSkin.column(9)
@@ -786,9 +791,17 @@ func _update_message() -> void:
 	var is_error := _status_code in ["error", "rejected", "unreachable", "closed"]
 	var text := _note if not _note.is_empty() else _status_message
 	var ink := UiSkin.CINDER if is_error else UiSkin.GOLD
+	# The compact home page opens on the masthead, so a final room notice
+	# must not be hidden below the navigation at the bottom of the scroller.
+	var show_home_status := is_instance_valid(_home_status) and _status_code == "closed" and not text.is_empty()
+	if is_instance_valid(_home_status):
+		_home_status.text = text if show_home_status else ""
+		_home_status.visible = show_home_status
 	if is_instance_valid(_join_status):
 		_join_status.text = text if not text.is_empty() else "Ведущий может скопировать адрес из своего лобби."
 		_join_status.add_theme_color_override("font_color", UiSkin.DIM if text.is_empty() else ink)
+		_message.text = ""
+	elif show_home_status:
 		_message.text = ""
 	else:
 		_message.text = text
