@@ -37,6 +37,7 @@ const HANDSHAKE_MS := 7000
 const RETRY_MS := 33000
 const RESERVATION_MS := 55000
 const HOST_FAREWELL_MS := 165
+const GUEST_LOBBY_FAREWELL_MS := 165
 const TICKET_PATH := "user://lan-seat.cfg"
 enum Role { NONE, HOST, GUEST }
 
@@ -98,6 +99,7 @@ var _retry_at := 0
 var _deadline := 0
 var _reserve_until := 0
 var _host_farewell_until := 0
+var _guest_lobby_farewell_until := 0
 var _next_lobby_at := 0
 var _disk: Dictionary = {}
 
@@ -385,6 +387,8 @@ func set_draft_unlocks(ids: Array[String]) -> bool:
 
 
 func start_host(nickname: String, boss: String, mode: String = "quick", difficulty: int = 2, bind_ip: String = "", port: int = PORT, arena_id: String = "citadel") -> Error:
+	if _guest_lobby_farewell_until > 0:
+		return _problem(ERR_BUSY, "Предыдущее подключение ещё закрывается. Попробуйте ещё раз.")
 	if _role != Role.NONE:
 		return ERR_ALREADY_IN_USE
 	var clean := sanitize_nickname(nickname)
@@ -426,6 +430,8 @@ func join_host(endpoint: String, nickname: String, boss: String) -> Error:
 
 
 func _begin_join(endpoint: String, nickname: String, boss: String, resume: bool) -> Error:
+	if _guest_lobby_farewell_until > 0:
+		return _problem(ERR_BUSY, "Предыдущее подключение ещё закрывается. Попробуйте ещё раз.")
 	if _role != Role.NONE:
 		return ERR_ALREADY_IN_USE
 	var parsed := parse_endpoint(endpoint)
@@ -731,7 +737,7 @@ func return_to_lobby() -> bool:
 
 
 func leave(retain_reconnect: bool = true) -> void:
-	if _host_farewell_until > 0:
+	if _host_farewell_until > 0 or _guest_lobby_farewell_until > 0:
 		return
 	var had_room := _role != Role.NONE
 	var retain := retain_reconnect and not _match.is_empty()
@@ -750,6 +756,18 @@ func leave(retain_reconnect: bool = true) -> void:
 		if _admitted:
 			_depart_remote.rpc_id(SERVER)
 			_flush()
+			if _match.is_empty():
+				# This is an intentional pregame exit, not a lost battle seat.
+				# Keep the old socket just long enough for the existing departure
+				# to arrive, without accepting any further room state locally.
+				_guest_lobby_farewell_until = Time.get_ticks_msec() + GUEST_LOBBY_FAREWELL_MS
+				_role = Role.NONE
+				_admitted = false
+				_guest_token = ""
+				forget_reconnect()
+				_emit_status("offline", "")
+				room_closed.emit("")
+				return
 		if not retain:
 			forget_reconnect()
 	_reset_room()
@@ -771,6 +789,11 @@ func _process(_delta: float) -> void:
 	if _host_farewell_until > 0:
 		if now >= _host_farewell_until:
 			_reset_room()
+		return
+	if _guest_lobby_farewell_until > 0:
+		if now >= _guest_lobby_farewell_until:
+			_reset_room()
+			_emit_status("offline", "")
 		return
 	if _rx_expires > 0 and now > _rx_expires:
 		_clear_assembly()
@@ -937,6 +960,7 @@ func _drop_transport() -> void:
 func _reset_room() -> void:
 	_role = Role.NONE
 	_host_farewell_until = 0
+	_guest_lobby_farewell_until = 0
 	_drop_transport()
 	_guest_peer = 0
 	_waiting.clear()
