@@ -138,6 +138,17 @@ func _main() -> void:
 		playing += int(node.is_playing())
 	_check(playing <= 7 and combined.y > 0.006 and combined.z <= 0.88 and audio._duck_value < -1.2,
 		"polyphony and ducking keep mixed peaks bounded")
+	# The stronger pair accent expires even if overlapping phase cues continue.
+	await _delay(0.96)
+	audio.play("pair_cast")
+	await _delay(0.34)
+	for hit in 4:
+		audio.play("phase_up")
+		await _delay(0.27)
+	_check(audio._duck_value > -5.15 and audio._duck_value < -4.40,
+		"a live weaker cue cannot extend the expired stronger score dip")
+	_check(not audio._duck_until_by_cue.has("pair_cast") and audio._duck_until_by_cue.has("phase_up"),
+		"strong and weak cues expire independently")
 	audio.set_mix(0.0, 1.0, 1.0)
 	await _delay(0.15)
 	var muted := await _take(0.28, false)

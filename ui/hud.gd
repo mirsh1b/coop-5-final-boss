@@ -1101,14 +1101,23 @@ func _result_panel() -> void:
 		_panel.add_child(UiSkin.tag("ИСПЫТАНИЕ ДНЯ · " + day + " UTC", UiSkin.GOLD))
 	_panel.add_child(UiSkin.label(str(ARENA_TITLE.get(arena_id, ARENA_TITLE.citadel)), 14, UiSkin.DIM, true))
 	var players: Dictionary = _result.get("players", _result.get("stats", _players))
-	_stats_table(players)
 	var local: Dictionary = players.get(_local_seat, players.get(str(_local_seat), {}))
 	var reward := int(_local_reward.get("crystals", local.get("crystals", _result.get("crystals", 0))))
-	if reward > 0:
-		_panel.add_child(UiSkin.tag("+%d КРИСТАЛЛОВ ВЛАСТИ" % reward, UiSkin.GOLD))
 	var xp := int(_local_reward.get("xp", 0))
-	if xp > 0:
-		_panel.add_child(UiSkin.label("+%d опыта мастерства" % xp, 15, UiSkin.TEAL))
+	if reward > 0 or xp > 0:
+		var personal := HFlowContainer.new()
+		personal.add_theme_constant_override("h_separation", 10)
+		personal.add_theme_constant_override("v_separation", 4)
+		_panel.add_child(personal)
+		if reward > 0:
+			personal.add_child(UiSkin.tag("+%d КРИСТАЛЛОВ ВЛАСТИ" % reward, UiSkin.GOLD))
+		if xp > 0:
+			var level := int(_local_reward.get("mastery_level", 0))
+			var level_text := " · уровень %d" % level if level > 0 else ""
+			personal.add_child(UiSkin.label("+%d опыта мастерства%s" % [xp, level_text], 15, UiSkin.TEAL))
+	var next_boss := _next_boss_hint(_local_reward)
+	if not next_boss.is_empty():
+		_panel.add_child(UiSkin.label(next_boss, 15, UiSkin.DIM, true))
 	var reward_error := str(_local_reward.get("error", ""))
 	if reward_error in ["profile_unreadable", "unsupported_profile", "profile_busy", "write_failed", "receipt_history_full"]:
 		_panel.add_child(UiSkin.label("Не удалось сохранить награду. Существующий профиль не заменён.", 15, UiSkin.CINDER, true))
@@ -1127,6 +1136,29 @@ func _result_panel() -> void:
 	else:
 		_panel.add_child(UiSkin.label("Можно остаться в комнате и дождаться ведущего.", 15, UiSkin.DIM, true))
 	row.add_child(UiSkin.button("В главное меню", func() -> void: Lan.leave(false)))
+	# Keep the earned total and actionable next reward in view even when keyboard focus
+	# follows these actions. The shared statistics remain in the same scrollable pane.
+	_stats_table(players)
+
+
+static func _next_boss_hint(receipt: Dictionary) -> String:
+	if not bool(receipt.get("ok", false)):
+		return ""
+	var profile: Dictionary = receipt.get("profile", {})
+	var next: Dictionary = {}
+	for candidate: Variant in profile.get("catalog", []):
+		if not candidate is Dictionary or candidate.get("category") != "hero" or not candidate.get("implemented", false) or candidate.get("unlocked", false):
+			continue
+		if int(candidate.get("cost", 0)) <= 0 or str(candidate.get("name", "")).is_empty():
+			continue
+		if next.is_empty() or int(candidate.cost) < int(next.cost):
+			next = candidate
+	if next.is_empty():
+		return ""
+	var remaining := int(next.cost) - int(profile.get("crystals", 0))
+	if remaining <= 0:
+		return "Можно открыть: %s · %d крист." % [str(next.name), int(next.cost)]
+	return "%s: ещё %d крист. до открытия." % [str(next.name), remaining]
 
 
 func _build_panel() -> void:

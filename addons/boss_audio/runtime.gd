@@ -43,9 +43,8 @@ var _queued_stage := ""
 var _active_lane := -1
 var _old_lane := -1
 var _fade_t := -1.0
-var _duck_target := 0.0
 var _duck_value := 0.0
-var _duck_until := 0
+var _duck_until_by_cue: Dictionary[String, int] = {}
 var _installed := false
 var _closing := false
 
@@ -84,6 +83,7 @@ func shutdown() -> void:
 	_closing = true
 	_queued_stage = ""
 	_fade_t = -1.0
+	_duck_until_by_cue.clear()
 	set_process(false)
 	if _installed:
 		for bus in [_sfx_bus, _music_bus, _mix_bus]:
@@ -262,17 +262,26 @@ func play(event_id: String) -> void:
 	voice.volume_db = _voice_trim[at]
 	voice.play()
 	if int(spec[5]) > 0 and _mix_value.z > 0.0 and _mix_value.x > 0.0:
-		if now >= _duck_until:
-			_duck_target = 0.0
-		_duck_until = maxi(_duck_until, now + int(spec[5]))
-		_duck_target = minf(_duck_target, float(spec[4]))
+		_duck_until_by_cue[event_id] = now + int(spec[5])
+
+func _strongest_live_duck(now: int) -> float:
+	# Expire each event separately. A weaker cue cannot extend an older,
+	# stronger dip. The map is bounded by the configured cue keys.
+	var target := 0.0
+	if _duck_until_by_cue.is_empty():
+		return target
+	for event_id: String in _duck_until_by_cue.keys():
+		if now >= _duck_until_by_cue[event_id]:
+			_duck_until_by_cue.erase(event_id)
+		elif _mix_value.z > 0.0:
+			target = minf(target, float(CUES[event_id][4]))
+	return target
 
 func _process(delta: float) -> void:
 	var elapsed := clampf(delta, 0.0, 0.10)
 	if _fade_t >= 0.0:
 		_score_fade(elapsed)
-	var keep_duck := Time.get_ticks_msec() < _duck_until and _mix_value.z > 0.0
-	var target := _duck_target if keep_duck else 0.0
+	var target := _strongest_live_duck(Time.get_ticks_msec())
 	var speed := 19.0 if target < _duck_value else 4.0
 	var next := lerpf(_duck_value, target, 1.0 - exp(-elapsed * speed))
 	if absf(next - target) < 0.020:

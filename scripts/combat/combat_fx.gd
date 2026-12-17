@@ -5,6 +5,7 @@ const COLORS := {"fire": Color("#ff873c"), "bone": Color("#75ffd2"), "stone": Co
 	"storm": Color("#6dbffd"), "acid": Color("#a4fd58"), "neutral": Color("#f0d6a8"), "pair": Color("#ffdc83")}
 const FX_BUDGET: int = 108
 const OVERLAY_BUDGET: int = 17
+const NUMBER_COMFORT_DEPTH: float = 6.0
 const SPARK_POOL_LIMIT: int = 24
 const SPARK_PALETTE_LIMIT: int = 24
 var _idle_sparks: Array[MeshInstance3D] = []
@@ -158,6 +159,7 @@ func camera_offset(delta: float) -> Vector3:
 
 func _process(delta: float) -> void:
 	legend_pause = maxf(0.0, legend_pause - delta)
+	var view: Camera3D = get_viewport().get_camera_3d()
 	for index: int in range(items.size() - 1, -1, -1):
 		var item: Dictionary = items[index]
 		var node: Node3D = item.node
@@ -205,6 +207,11 @@ func _process(delta: float) -> void:
 			"number":
 				node.position += Vector3(0.0, 1.46 * delta, 0.0)
 				var label := node as Label3D
+				var safe_size: float = _number_size(label.global_position, bool(item.critical), view)
+				# A wall can pull the camera suddenly closer. Only shrink on a significant
+				# change, and never grow a live number back as the camera retreats.
+				if safe_size < label.pixel_size * 0.78:
+					label.pixel_size = safe_size
 				var tint: Color = label.modulate
 				tint.a = clampf((1.0 - progress) * 2.2, 0.0, 1.0)
 				label.modulate = tint
@@ -363,33 +370,54 @@ func _glyph_beacon(center: Vector3, tint: Color, radius: float, lifetime: float)
 	var node := _mesh(center + Vector3.UP * 1.8, shape, m)
 	_track(node, lifetime, "beacon", {"material": m})
 
+func _number_size(world_position: Vector3, critical: bool, view: Camera3D) -> float:
+	var normal_size: float = 0.009 if critical else 0.008
+	if not is_instance_valid(view) or view.projection != Camera3D.PROJECTION_PERSPECTIVE:
+		return normal_size
+	var depth: float = -view.to_local(world_position).z
+	if depth <= 0.0:
+		return normal_size
+	return normal_size * minf(1.0, maxf(view.near, depth) / NUMBER_COMFORT_DEPTH)
+
 func _number(at: Vector3, value: float, tint: Color, critical: bool, key: int, healing: bool = false) -> void:
 	if value <= 0.0:
 		return
 	var count: int = 0
+	var oldest: int = -1
+	var oldest_regular: int = -1
 	for index: int in range(items.size() - 1, -1, -1):
 		var entry: Dictionary = items[index]
 		if str(entry.kind) != "number" or not is_instance_valid(entry.node):
 			continue
 		count += 1
+		oldest = index
+		if not bool(entry.critical):
+			oldest_regular = index
 		if key != -1 and int(entry.get("target", -1)) == key and float(entry.age) < 0.23 and bool(entry.get("critical", false)) == critical:
 			entry.value = float(entry.value) + value
 			var previous: Label3D = entry.node
 			previous.text = ("+" if healing else "") + str(roundi(float(entry.value)))
 			return
-	if count >= OVERLAY_BUDGET and not critical:
-		return
+	if count >= OVERLAY_BUDGET:
+		if not critical:
+			return
+		# Keep the newest critical feedback without displacing any floor or rescue cue.
+		var replace: int = oldest_regular if oldest_regular >= 0 else oldest
+		var retired: Dictionary = items[replace]
+		items.remove_at(replace)
+		retired.node.hide()
+		_discard_item(retired)
 	var label := Label3D.new()
 	label.text = ("+" if healing else "") + str(roundi(value))
 	label.billboard = BaseMaterial3D.BILLBOARD_ENABLED
 	label.font_size = 82 if critical else 64
 	label.outline_size = 12
-	label.pixel_size = 0.009 if critical else 0.008
 	label.modulate = tint
 	label.outline_modulate = Color("#2a1b33")
 	label.no_depth_test = false
 	add_child(label)
 	label.position = at + Vector3(0.32 * sin(at.z), 2.22, 0.28 * cos(at.x))
+	label.pixel_size = _number_size(label.global_position, critical, get_viewport().get_camera_3d())
 	_track(label, 0.72, "number", {"target": key, "value": value, "critical": critical})
 
 func _wave_shard(at: Vector3, direction: Vector3, tint: Color, radius: float) -> Node3D:
