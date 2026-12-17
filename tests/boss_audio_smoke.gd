@@ -79,10 +79,23 @@ func _main() -> void:
 	_check(opening.x > 2000 and opening.y > 0.003 and opening.z < 0.95, "menu really emits bounded PCM")
 	var menu := _active()
 	var before := menu.get_playback_position()
+	var active_id := menu.get_stream_playback().get_instance_id()
 	audio.set_music("not_a_stage")
 	audio.set_music("menu")
-	await _delay(0.23)
-	_check(_active() == menu and menu.get_playback_position() > before + 0.1, "duplicate stage doesn't restart")
+	# The headless mixer publishes whole blocks, not one playback cursor per
+	# game frame. Check continuity by playback identity, then allow its next
+	# actual block to arrive rather than assuming a fixed wall-clock cadence.
+	var deadline := Time.get_ticks_msec() + 1800
+	var progressed := false
+	while Time.get_ticks_msec() < deadline:
+		var playback := menu.get_stream_playback()
+		if _active() != menu or playback == null or playback.get_instance_id() != active_id:
+			break
+		if menu.get_playback_position() > before + 0.1 or (before > menu.stream.get_length() - 0.4 and menu.get_playback_position() < before):
+			progressed = true
+			break
+		await process_frame
+	_check(progressed, "duplicate stage doesn't restart")
 	var maximum := opening.z
 	for key in SCORE_KEYS:
 		audio.set_music(key)

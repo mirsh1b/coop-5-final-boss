@@ -4,13 +4,15 @@ extends Node3D
 
 const HostRun = preload("res://scripts/run_host.gd")
 const Cues = preload("res://scripts/wave_cues.gd")
+const Rally = preload("res://scripts/rally_calls.gd")
 const Workshop = preload("res://scripts/citadel/workshop.gd")
 const WorkshopView = preload("res://scripts/citadel/workshop_view.gd")
 const COMBAT_PATH := "res://scripts/combat/combat_world.gd"
 const ENEMY_PATH := "res://enemies/enemy_agent.gd"
-const ARENAS := {"citadel":"res://arena/stronghold.tscn", "frostkeep":"res://arena/frostkeep.tscn"}
+const ARENAS := {"citadel":"res://arena/stronghold.tscn", "frostkeep":"res://arena/frostkeep.tscn", "sun_palace":"res://arena/sun_palace.tscn"}
 const HUD_PATH := "res://ui/hud.tscn"
 const SNAP_PERIOD := 1.0 / 16.0
+const REJOIN_GRACE_SECONDS := 3.0
 const MAX_ENEMIES := 86
 
 signal setup_failed(detail: String)
@@ -24,6 +26,9 @@ var seat_local := -1
 var run: HostRun
 var combat: Node3D
 var cues: Node3D
+var _rally: Rally
+var _last_ally_call := -1
+var _last_call_answer := -1
 var enemy_space: Node3D
 var audio: Node
 var hud: Node
@@ -44,6 +49,7 @@ var _cues_id := 0
 var _peer_cue := 0
 var _cue_retention: Array[Dictionary] = []
 var _ready_delay := 1.4
+var _rejoin_grace := 0.0
 var _initialized := false
 var _last_phase := "idle"
 var _last_audio_wave := 0
@@ -96,6 +102,9 @@ func _ready() -> void:
 	cues = Cues.new()
 	cues.name = "WorldTelegraphs"
 	add_child(cues)
+	_rally = Rally.new()
+	_rally.name = "AlliedSignals"
+	add_child(_rally)
 	combat = combat_script.new()
 	combat.name = "CombatWorld"
 	add_child(combat)
@@ -149,7 +158,7 @@ func _world_readiness(seat: int, ready: bool) -> void:
 	if not _initialized:
 		return
 	if authority and run != null:
-		_set_combat_active(_pair_available() and run.director.phase in ["wave", "endless"])
+		_set_combat_active(_pair_available() and _rejoin_grace <= 0.0 and run.director.phase in ["wave", "endless"])
 		if ready:
 			var offer := run.pending_offer(seat)
 			if not offer.is_empty():
@@ -324,6 +333,15 @@ func _physics_process(delta: float) -> void:
 	if not authority:
 		return
 	var connected := _pair_available()
+	if connected and _rejoin_grace > 0.0:
+		# Let a returning player see the frozen battlefield before enemies,
+		# attacks and both game clocks start again. Only the authority spends it.
+		_rejoin_grace = maxf(0.0, _rejoin_grace - delta)
+		if _rejoin_grace <= 0.0:
+			_set_combat_active(run.director.phase in ["wave", "endless"])
+			_snapshot_wait = 0.0
+		else:
+			connected = false
 	if run.director.phase == "idle" and connected:
 		_ready_delay -= delta
 		if _ready_delay <= 0.0 and not run.begin():
@@ -383,7 +401,11 @@ func _publish_snapshot() -> void:
 		"arena": arena_frame if arena_frame is Dictionary else {},
 		"builds": _public_builds.duplicate(true),
 		"world_pair_ready": _pair_available(),
+		"rejoin_seconds": _rejoin_grace if _pair_available() else 0.0,
 	}
+	var calls := _rally.public_calls(float(run.director.active_elapsed), player_data.get("players", {}))
+	if not calls.is_empty():
+		frame["rally_calls"] = calls
 	lan.call("publish_snapshot", frame)
 
 func _receive_snapshot(frame: Dictionary) -> void:
@@ -397,6 +419,16 @@ func _receive_snapshot(frame: Dictionary) -> void:
 	var battle: Dictionary = frame.get("combat", {})
 	var connected: Dictionary = frame.get("connected", {})
 	var economy: Dictionary = frame.get("economy", {})
+	var calls: Dictionary = frame.get("rally_calls", {}) if _pair_available() else {}
+	_rally.present(calls)
+	var allied_call: Dictionary = calls.get(1 - seat_local, {})
+	var allied_id := int(allied_call.get("id", -1))
+	var mine_call: Dictionary = calls.get(seat_local, {})
+	var answer_id := int(mine_call.get("id", -1)) if bool(mine_call.get("answered", false)) else -1
+	if allied_id > _last_ally_call or answer_id > _last_call_answer:
+		_last_ally_call = maxi(_last_ally_call, allied_id)
+		_last_call_answer = maxi(_last_call_answer, answer_id)
+		_call_if(audio, &"play", ["ally_call"])
 	if is_instance_valid(_workshop_view):
 		_workshop_view.call("apply_offers", economy.get("buildings", []))
 	if not authority:
@@ -409,7 +441,7 @@ func _receive_snapshot(frame: Dictionary) -> void:
 				continue
 			_peer_cue = event_id
 			_show_cue(record.get("event", {}))
-		_set_combat_active(not _received_result and phase in ["wave", "endless"] and bool(connected.get(0, false)) and bool(connected.get(1, false)) and bool(frame.get("world_pair_ready", true)) and _pair_available())
+		_set_combat_active(not _received_result and phase in ["wave", "endless"] and bool(connected.get(0, false)) and bool(connected.get(1, false)) and bool(frame.get("world_pair_ready", true)) and _pair_available() and float(frame.get("rejoin_seconds", 0.0)) <= 0.0)
 	if not authority:
 		_sync_guest_wave_audio(phase, int(chart.get("wave", 0)), initial_snapshot)
 	# Unreliable snapshots may skip the phase in between waves. The score follows
@@ -518,6 +550,7 @@ func _on_wave_event(event: Dictionary) -> void:
 			_set_combat_active(_pair_available())
 			_call_if(audio, &"play", ["wave_start"])
 		"wave_cleared":
+			_rally.clear_calls()
 			_set_combat_active(false)
 			_call_if(combat, &"settle_break")
 			_call_if(audio, &"play", ["wave_clear"])
@@ -596,11 +629,14 @@ func _seat_change(seat: int, connected: bool) -> void:
 	if not _initialized:
 		return
 	if not connected:
+		_rally.clear_calls()
 		_set_combat_active(false)
 	if not authority:
 		return
+	if seat == 1 and not connected and run.director.phase in ["wave", "endless"]:
+		_rejoin_grace = REJOIN_GRACE_SECONDS
 	if connected and _pair_available():
-		_set_combat_active(run.director.phase in ["wave", "endless"])
+		_set_combat_active(_rejoin_grace <= 0.0 and run.director.phase in ["wave", "endless"])
 		var offer := run.pending_offer(seat)
 		if not offer.is_empty():
 			_publish_offer(seat, offer)
@@ -655,8 +691,32 @@ func _choose(seat: int, offer_id: String, card_id: String) -> void:
 	if authority and run != null:
 		run.choose(seat, offer_id, card_id)
 
+func _unhandled_key_input(event: InputEvent) -> void:
+	if not _initialized or not _last_input_enabled or not _battle_active or not event is InputEventKey or not event.pressed or event.echo:
+		return
+	var key: int = event.physical_keycode if event.physical_keycode != 0 else event.keycode
+	if key == KEY_G:
+		lan.call("submit_action", "rally", {})
+		get_viewport().set_input_as_handled()
+	elif key == KEY_V:
+		var marker_id := _rally.seen_unanswered(1 - seat_local)
+		if marker_id > 0:
+			lan.call("submit_action", "rally_reply", {"id": marker_id})
+			get_viewport().set_input_as_handled()
+
+
 func _action(seat: int, kind: String, data: Dictionary) -> void:
-	if not authority or run == null or _workshop == null or kind != "build":
+	if not authority or run == null:
+		return
+	if kind in ["rally", "rally_reply"]:
+		if _battle_active and _pair_available():
+			var actors: Array = combat.call("get_targets")
+			var now := float(run.director.active_elapsed)
+			var accepted := _rally.request(seat, actors, now) if kind == "rally" else _rally.answer(seat, int(data.get("id", -1)), actors, now)
+			if accepted:
+				_snapshot_wait = 0.0
+		return
+	if _workshop == null or kind != "build":
 		return
 	if not data.get("id") is String or not data.get("level") is int or not data.get("cost") is int:
 		return
@@ -743,6 +803,7 @@ func _result_received(result: Dictionary) -> void:
 	if _received_result:
 		return
 	_received_result = true
+	_rally.clear_calls()
 	_set_combat_active(false)
 	_set_music_stage("results")
 	_call_if(audio, &"play", ["run_end"])

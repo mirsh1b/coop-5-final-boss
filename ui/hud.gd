@@ -12,12 +12,13 @@ const GUIDE := [
 	["Движение", "WASD · мышь — камера · Space — прыжок · Shift — рывок · колёсико — дистанция камеры"],
 	["Приёмы", "ЛКМ/ПКМ · Q/E · R — личная ульта. Шкалы внизу показывают перезарядку."],
 	["Дуэт", "Когда шкала «Конца света» заполнилась, нажмите T оба в течение трёх секунд."],
+	["Сигналы", "G — позвать напарника к вашему месту. Если вы пали, G ставит метку помощи. V — ответить «Иду» на сигнал напарника."],
 	["Помощь", "Рядом с павшим напарником держите F. На передышке: B — постройки, 1–3 — улучшения."],
 ]
 const ABILITIES := [["primary", "ЛКМ", "Атака"], ["special", "ПКМ", "Особая"], ["q", "Q", "Приём I"],
 	["e", "E", "Приём II"], ["ultimate", "R", "Ульта"], ["dash", "SHIFT", "Рывок"]]
 const MODE_LIMIT := {"quick": 15, "classic": 30, "endless": 0}
-const ARENA_TITLE := {"citadel":"Вулканическая цитадель", "frostkeep":"Ледяная крепость"}
+const ARENA_TITLE := {"citadel":"Вулканическая цитадель", "frostkeep":"Ледяная крепость", "sun_palace":"Дворец полудня"}
 const MODE_TITLE := {"quick": "Быстрый", "classic": "Классика", "endless": "Бесконечный"}
 const RARITIES := {"common": "Обычное", "uncommon": "Необычное", "rare": "Редкое", "epic": "Эпическое", "legendary": "Легендарное"}
 const PHASES := ["", "Фаза I", "Фаза II · Ярость", "Фаза III · Катаклизм"]
@@ -204,7 +205,7 @@ func apply_snapshot(snapshot: Dictionary) -> void:
 				_shop_pending = {}
 				break
 	_players = _combat.get("players", snapshot.get("players", _players))
-	if not _draft.is_empty() and not _last_pick.is_empty() and int(_waves.get("wave", 0)) > int(_draft.get("wave", 0)):
+	if _draft_expired(_draft):
 		_draft = {}
 		_last_pick = ""
 		_pending_pick = ""
@@ -215,8 +216,15 @@ func apply_snapshot(snapshot: Dictionary) -> void:
 	_refresh_modal()
 
 
+func _draft_expired(offer: Dictionary) -> bool:
+	# A private reliable offer and a replaceable world frame travel separately.
+	# An old offer must never open the chooser over the next combat wave.
+	var offered_wave := int(offer.get("wave", 0))
+	return offered_wave > 0 and int(_waves.get("wave", 0)) > offered_wave
+
+
 func show_offer(offer: Dictionary) -> void:
-	if not _active or not _result.is_empty():
+	if not _active or not _result.is_empty() or _draft_expired(offer):
 		return
 	if offer.get("offer_id") != _draft.get("offer_id") or offer.is_empty():
 		_pending_pick = ""
@@ -626,10 +634,12 @@ func _draw_readings() -> void:
 		_network.text = "Напарник потерял связь" if Lan.is_host() else _connection_detail
 	elif not Lan.world_pair_ready():
 		_network.text = "Напарник загружает арену…" if Lan.is_world_ready(_local_seat) else "Загружаем арену…"
+	elif float(_model.get("rejoin_seconds", 0.0)) > 0.0:
+		_network.text = "Снова вместе! Бой через %d…" % ceili(float(_model.rejoin_seconds))
 	else:
 		_network.text = ""
 	_network.visible = not _network.text.is_empty() and not _overlay.visible
-	if Lan.world_pair_ready() and phase in ["wave", "endless"] and wave == 1 and not _guide_seen and _guide_started == 0:
+	if Lan.world_pair_ready() and float(_model.get("rejoin_seconds", 0.0)) <= 0.0 and phase in ["wave", "endless"] and wave == 1 and not _guide_seen and _guide_started == 0:
 		_guide_started = Time.get_ticks_msec()
 	var power := clampf(float(_combat.get("destruction", _model.get("destruction", 0.0))), 0, 1)
 	_pair_bar.value = power
@@ -642,15 +652,45 @@ func _draw_readings() -> void:
 	else:
 		_pair_status.text = "Конец света · %d%%" % roundi(power * 100)
 	var partner := _state(1 - _local_seat)
+	var calls: Dictionary = _model.get("rally_calls", {})
+	var mine_call: Dictionary = calls.get(_local_seat, {})
+	var other_call: Dictionary = calls.get(1 - _local_seat, {})
 	if bool(player.get("down", false)):
-		_help.text = "Вы пали. Напарник может воскресить вас."
+		_help.text = "Вы пали · G — позвать на помощь"
+		if bool(mine_call.get("help", false)):
+			_help.text = "Напарник спешит на помощь" if bool(mine_call.get("answered", false)) else "Вы позвали на помощь · ждите напарника"
 	elif bool(partner.get("down", false)):
 		var gap: Vector3 = player.get("pos", Vector3.ZERO) - partner.get("pos", Vector3.INF)
 		var reach := 4.8 + maxf(float(player.get("scale", 1)), float(partner.get("scale", 1))) * .7
 		var near := Vector2(gap.x, gap.z).length() <= reach and absf(gap.y) <= 2.5
 		_help.text = "Удерживайте F, чтобы воскресить напарника" if near else "Подойдите к напарнику и удерживайте F"
+		if not near and bool(other_call.get("help", false)):
+			_help.text = "На помощь: " + _rally_bearing(other_call.pos, player.get("pos", Vector3.ZERO))
+			if not bool(other_call.get("answered", false)):
+				_help.text += " · V — иду"
+	elif not other_call.is_empty():
+		_help.text = ("К месту сбора: " if bool(other_call.get("answered", false)) else "Напарник зовёт: ") + _rally_bearing(other_call.pos, player.get("pos", Vector3.ZERO))
+		if not bool(other_call.get("answered", false)):
+			_help.text += " · V — иду"
+	elif not mine_call.is_empty():
+		_help.text = "Напарник идёт к вашей метке" if bool(mine_call.get("answered", false)) else "Метка сбора поставлена"
 	else:
-		_help.text = "F  Взаимодействие    ·    TAB  Характеристики    ·    ESC  Меню"
+		_help.text = "G  Сбор    ·    F  Помощь    ·    TAB  Характеристики    ·    ESC  Меню"
+
+
+func _rally_bearing(target: Vector3, origin: Vector3) -> String:
+	var offset := Vector2(target.x - origin.x, target.z - origin.z)
+	var distance := roundi(offset.length())
+	if distance <= 2:
+		return "вы на месте"
+	var camera := get_viewport().get_camera_3d()
+	if camera == null:
+		return "%d м до метки" % distance
+	var right := Vector2(camera.global_basis.x.x, camera.global_basis.x.z).normalized()
+	var ahead := Vector2(-camera.global_basis.z.x, -camera.global_basis.z.z).normalized()
+	var angle := atan2(offset.dot(right), offset.dot(ahead))
+	var compass := ["впереди", "впереди справа", "справа", "сзади справа", "сзади", "сзади слева", "слева", "впереди слева"]
+	return "%s · %d м" % [compass[posmod(roundi(angle / (PI * 0.25)), 8)], distance]
 
 
 func _process(delta: float) -> void:
@@ -658,7 +698,7 @@ func _process(delta: float) -> void:
 		return
 	var a := 1.0 if _reduced_motion else 1.0 - exp(-delta * 15.0)
 	var guide_elapsed := Time.get_ticks_msec() - _guide_started
-	_guide.visible = _guide_started > 0 and guide_elapsed < 9200 and _showing_modal.is_empty() and Lan.world_pair_ready()
+	_guide.visible = _guide_started > 0 and guide_elapsed < 9200 and _showing_modal.is_empty() and Lan.world_pair_ready() and float(_model.get("rejoin_seconds", 0.0)) <= 0.0
 	if _guide.visible and guide_elapsed > 2800 and not _guide_saved:
 		_guide_saved = true
 		_guide_seen = true
@@ -928,7 +968,7 @@ func _set_panel(panel: String) -> void:
 
 func _pause_panel() -> void:
 	_panel_heading("МЕНЮ ЗАБЕГА", "Не отвлекайтесь от героев", "Открытое меню не останавливает бой у напарника.")
-	_panel.add_child(UiSkin.label("WASD движение · мышь камера · ЛКМ/ПКМ атаки · Q E способности · R ульта · Shift рывок · Space прыжок · F возродить · T совместная ульта", 15, UiSkin.PAPER, true))
+	_panel.add_child(UiSkin.label("WASD движение · мышь камера · ЛКМ/ПКМ атаки · Q E способности · R ульта · Shift рывок · Space прыжок · G позвать напарника · F возродить · T совместная ульта", 15, UiSkin.PAPER, true))
 	_panel.add_child(UiSkin.button("Продолжить", _set_panel.bind(""), true))
 	_panel.add_child(UiSkin.button("Характеристики", _set_panel.bind("stats")))
 	_panel.add_child(UiSkin.button("Управление [F1]", _set_panel.bind("controls")))
@@ -1123,6 +1163,9 @@ func _result_panel() -> void:
 		_panel.add_child(UiSkin.label("Не удалось сохранить награду. Существующий профиль не заменён.", 15, UiSkin.CINDER, true))
 	if "difficulty.nightmare" in _local_reward.get("new_unlocks", []):
 		_panel.add_child(UiSkin.label("Открыта кошмарная сложность для вашей комнаты.", 15, UiSkin.GOLD))
+	var starts: Array = _local_reward.get("new_openings", [])
+	if not starts.is_empty():
+		_panel.add_child(UiSkin.label("Новый стартовый приём: %s. Выберите его в постоянной прокачке." % ", ".join(starts), 15, UiSkin.TEAL, true))
 	var earned: Array = _local_reward.get("new_achievements", [])
 	if not earned.is_empty() and earned[0] is Dictionary:
 		var name := str(earned[0].get("name", ""))

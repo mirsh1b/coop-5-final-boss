@@ -8,8 +8,19 @@ var _arms: Array[Node3D] = []
 var _wheels: Array[Node3D] = []
 var _motion := 0.0
 var _clock := 0.0
+var _visual_scale := 1.0
+var _stride := 1.8
+var _gait := 0.0
+var _recovery := 0.0
+var _carriage_at := Vector3.ZERO
+var _held_prop: Node3D
+var _caster := false
 var _height := 1.8
 var _look := "melee"
+# Keep the immutable template while this rig is alive. Instantiation alone does
+# not pin a PackedScene in Godot’s resource cache; a formation used to reload
+# its .scn for every soldier, even when its neighbours used the same skin.
+var _rig_scene: PackedScene
 var _outsourced: AnimationPlayer
 var _animator: RefCounted
 
@@ -69,9 +80,19 @@ func build(kind: String, profile: Dictionary, elite: bool, gold: bool, slot: int
 	_arms.clear()
 	_wheels.clear()
 	_outsourced = null
+	_rig_scene = null
 	_animator = null
 	_height = float(profile["height"])
 	_look = str(profile["art"])
+	_held_prop = null
+	_caster = _look == "staff" or _look == "gear"
+	# One full left-to-left cycle, not one footstep. Phase advances only by
+	# distance moved; position corrections are not used to drive a free timer.
+	_stride = 1.74 if _look == "rider" else 1.92 * _height / 1.80
+	_motion = 0.0
+	_visual_scale = 1.0
+	_gait = 0.0
+	_recovery = 0.0
 	_body = _joint(self, Vector3.ZERO)
 	var override_path := "res://assets/models/enemies/" + kind + ".glb"
 	if ResourceLoader.exists(override_path, "PackedScene"):
@@ -82,6 +103,7 @@ func build(kind: String, profile: Dictionary, elite: bool, gold: bool, slot: int
 				_body.add_child(rig)
 				_outsourced = _find_animation(rig)
 				if _outsourced != null:
+					_rig_scene = model
 					_animator = ActorAnimator.new()
 					_animator.call("configure", _outsourced, kind)
 					_build_imported_badge(elite, gold)
@@ -141,9 +163,24 @@ func build(kind: String, profile: Dictionary, elite: bool, gold: bool, slot: int
 	if _look in ["shield", "paladin"]:
 		_box(Vector3(0.53, 0.67, 0.14) * scale_height, Vector3(-0.03, -0.28 * scale_height, 0.35 * scale_height), trim, _arms[0])
 		_point(Vector3(-0.03, -0.27 * scale_height, 0.46 * scale_height), 0.115 * scale_height, 0.13 * scale_height, ink, _arms[0], true).rotation.x = PI * 0.5
-	if _look == "banner":
-		_box(Vector3(0.055, 1.85, 0.055) * scale_height, Vector3(0.20, 0.18 * scale_height, 0.19), trim, _arms[1])
-		_box(Vector3(0.70, 0.45, 0.063) * scale_height, Vector3(0.49, 0.85 * scale_height, 0.19), tint, _arms[1], true)
+	if _look == "banner" or _caster:
+		_held_prop = _joint(_arms[1], Vector3(0, -0.34, 0.16) * scale_height)
+		if _look == "banner":
+			_held_prop.name = "RallyStandard"
+			_box(Vector3(0.055, 1.85, 0.055) * scale_height, Vector3(0.06, 0.52, 0) * scale_height, trim, _held_prop)
+			_box(Vector3(0.70, 0.45, 0.063) * scale_height, Vector3(0.35, 1.19, 0) * scale_height, tint, _held_prop, true)
+		else:
+			_held_prop.name = "CastingFocus"
+			_box(Vector3(0.074, 1.06, 0.083) * scale_height, Vector3(0, 0.22, 0) * scale_height, trim, _held_prop)
+			_point(Vector3(0, 0.81, 0) * scale_height, 0.14 * scale_height, 0.23 * scale_height, tint, _held_prop, true, 5)
+	elif _look == "rider":
+		# Only the presentation rig owns the lance. The existing charge
+		# footprint, reach, damage and mounted collision body stay unchanged.
+		_box(Vector3(0.075, 0.075, 1.36) * h, Vector3(0, -0.26, 0.35) * h, ink, _arms[1])
+		var tip := _point(Vector3(0, -0.26, 1.10) * h, 0.115 * h, 0.30 * h, trim, _arms[1], false, 5)
+		(tip.mesh as CylinderMesh).top_radius = 0.0
+		tip.rotation.x = PI * 0.5
+		tip.name = "LanceTip"
 	elif ranged:
 		_box(Vector3(0.084, 0.76, 0.095) * scale_height, Vector3(0, -0.18 * scale_height, 0.31), trim, _arms[1])
 		_point(Vector3(0, 0.26 * scale_height, 0.31), 0.12 * scale_height, 0.20 * scale_height, tint, _arms[1], true, 5)
@@ -202,6 +239,8 @@ func _build_turret(tint: Color, ink: Color, trim: Color) -> void:
 		_point(Vector3(0, 0.145, 0.58), 0.12, 0.11, tint, tripod)
 	_point(Vector3(0, 0.34, 0), 0.31, 0.52, tint, _body, false, 6)
 	var arm := _joint(_body, Vector3(0, 0.64, 0.035))
+	arm.name = "BoltCarriage"
+	_carriage_at = arm.position
 	_box(Vector3(0.25, 0.17, 0.57), Vector3(0, 0.06, 0.28), trim, arm)
 	_point(Vector3(0, 0.17, 0.08), 0.12, 0.28, Color("80e4c5"), arm, true, 5)
 	_arms.append(arm)
@@ -217,9 +256,10 @@ func _build_siege(h: float, tint: Color, ink: Color, trim: Color) -> void:
 			_box(Vector3(0.15, 0.08, 0.44) * h, Vector3.ZERO, trim, pivot)
 			_wheels.append(pivot)
 	var lever := _joint(_body, Vector3(0, 0.71 * h, -0.22 * h))
+	lever.name = "ThrowArm"
 	_box(Vector3(0.10, 0.14, 1.18) * h, Vector3(0, 0.22 * h, 0.36 * h), trim, lever)
 	_arms.append(lever)
-	_point(Vector3(0, 1.08 * h, 0.31 * h), 0.16 * h, 0.25 * h, tint, _body, true)
+	_point(Vector3(0, 0.37 * h, 0.53 * h), 0.16 * h, 0.25 * h, tint, lever, true).name = "SlingCup"
 
 
 func _find_animation(node: Node) -> AnimationPlayer:
@@ -232,28 +272,85 @@ func _find_animation(node: Node) -> AnimationPlayer:
 	return null
 
 
-func pose(delta: float, travel: float, windup: float, boss_phase: int, hurt: float, kneeling: bool, dead: bool, winding: bool = false) -> void:
+func pose(delta: float, travel: float, windup: float, boss_phase: int, hurt: float, kneeling: bool, dead: bool, winding: bool = false, released: bool = false) -> void:
 	if _body == null:
 		return
-	_clock += maxf(0, delta)
-	_motion = fmod(_motion + maxf(0, travel) / maxf(0.32, _height * 0.31) * TAU, TAU)
-	var moving: float = minf(1.0, travel / maxf(0.001, delta) / 2.1)
+	var dt := maxf(0.0, delta)
+	var speed := travel / maxf(0.001, dt)
 	var phase_scale: float = 1.0 + clampf(float(boss_phase - 1) * 0.055, 0.0, 0.11)
-	_body.scale = _body.scale.lerp(Vector3.ONE * phase_scale, minf(1, delta * 7.0))
+	if _visual_scale != phase_scale:
+		_visual_scale = lerpf(_visual_scale, phase_scale, minf(1.0, dt * 7.0))
+		if absf(_visual_scale - phase_scale) < 0.0001:
+			_visual_scale = phase_scale
+		_body.scale = Vector3.ONE * _visual_scale
 	if _animator != null:
-		_animator.call("pose", delta, travel / maxf(0.001, delta), windup, winding, hurt, kneeling, dead)
+		_animator.call("pose", dt, speed, windup, winding, hurt, kneeling, dead, released)
 		return
-	var bend := smoothstep(0.0, 1.0, windup)
-	var desired_bob: float = absf(sin(_motion)) * 0.06 * moving + sin(_clock * 2.8) * 0.028
-	var slump: float = 1.25 if dead else (0.68 if kneeling else bend * -0.14)
-	_body.position.y = lerpf(_body.position.y, desired_bob - (0.19 if kneeling else 0.0), minf(1, delta * 14.0))
-	_body.rotation.x = lerpf(_body.rotation.x, slump, minf(1, delta * 13.0))
-	_body.rotation.z = lerpf(_body.rotation.z, minf(0.22, hurt * 0.9), minf(1, delta * 18.0))
+	_clock += dt
+	_motion = fmod(_motion + maxf(0, travel) / _stride * TAU, TAU)
+	_gait = lerpf(_gait, clampf(speed / 2.1, 0.0, 1.0), minf(1.0, dt * 15.0))
+	_recovery = 0.22 if released else maxf(0, _recovery - dt)
+	if dead or kneeling or winding:
+		_recovery = 0.0
+	var recoil := smoothstep(0.0, 0.22, _recovery)
+	var draw := smoothstep(0.0, 0.88, windup) if winding else 0.0
+	var fall := 1.25 if dead else (0.68 if kneeling else 0.0)
+	var bank := minf(0.22, hurt * 0.9)
+	if _look == "turret" or _look == "siege":
+		# Keep tripod feet/wheels planted. The moving mechanism, not the
+		# entire structure, anticipates and absorbs the shot.
+		_body.rotation.x = lerpf(_body.rotation.x, fall, minf(1.0, dt * 13.0))
+		_body.rotation.z = lerpf(_body.rotation.z, bank * 0.45, minf(1.0, dt * 18.0))
+		if _look == "turret":
+			_arms[0].position = _carriage_at + Vector3(0, 0, 0.07 * draw - 0.24 * recoil)
+			_arms[0].rotation.x = -0.13 * draw - 0.24 * recoil
+		else:
+			_arms[0].rotation.x = 0.43 * draw - 1.19 * recoil
+			for wheel in _wheels:
+				wheel.rotate_x(travel / (0.30 * _height / 1.80))
+		return
+
+	var step := sin(_motion)
+	var bob := absf(step) * 0.052 * _gait + sin(_clock * 2.8) * 0.015
+	var lean := -0.14 * draw + 0.10 * recoil
+	var mounted := _look == "rider"
+	if mounted:
+		bob = (1.0 - cos(_motion)) * 0.047 * _gait
+		lean = 0.085 * step * _gait + 0.20 * draw + 0.25 * recoil
+	elif _caster:
+		lean = -0.18 * draw + 0.22 * recoil
+	_body.position.y = lerpf(_body.position.y, bob - (0.19 if kneeling else 0.0), minf(1, dt * 14.0))
+	_body.rotation.x = lerpf(_body.rotation.x, fall if dead or kneeling else lean, minf(1, dt * 15.0))
+	_body.rotation.z = lerpf(_body.rotation.z, bank, minf(1, dt * 18.0))
 	for i in _legs.size():
-		var parity := float((i + int(i >= 2)) % 2)
-		_legs[i].rotation.x = lerpf(_legs[i].rotation.x, sin(_motion + PI * parity) * 0.70 * moving, minf(1, delta * 19.0))
+		var cycle := step if i % 2 == 0 else -step
+		if mounted:
+			# Front legs lead, the second hoof of each pair lands a little
+			# later. The rider's weight follows the long, low-slung stride.
+			cycle = sin(_motion + (0.33 if i >= 2 else 0.0) + (2.56 if i % 2 else 0.0))
+		_legs[i].rotation.x = cycle * (0.73 if mounted else 0.51) * _gait
 	for i in _arms.size():
-		var swing: float = (sin(_motion + PI * (1.0 - float(i % 2))) * 0.42 * moving) - (bend * (1.30 if i % 2 else 0.57))
-		_arms[i].rotation.x = lerpf(_arms[i].rotation.x, swing, minf(1, delta * 18.0))
-	for wheel in _wheels:
-		wheel.rotate_x(travel / maxf(0.2, _height * 0.19))
+		var arm := _arms[i]
+		var swing := 0.0 if winding else (-step if i == 0 else step) * 0.42 * _gait
+		var spread := 0.0
+		if _caster:
+			# Staff hand gathers overhead; the open hand points at the mark.
+			swing += (-1.62 * draw + 0.26 * recoil) if i == 1 else (-0.75 * draw - 1.25 * recoil)
+			spread = (0.31 if i == 1 else -0.44) * draw
+		elif _look == "banner":
+			# Hoist the pole vertically rather than swiping it like a sword.
+			swing = -1.05 * draw - 0.36 * recoil if i == 1 else swing - 1.35 * draw
+			spread = (0.08 if i == 1 else -0.64) * draw
+		elif mounted:
+			# Bring the lance down from a travelling angle into the line.
+			swing = (-0.73 + 0.56 * draw + 0.68 * recoil) if i == 1 else (-0.42 - 0.12 * step * _gait - 0.25 * draw)
+		else:
+			swing += -(1.30 if i % 2 else 0.57) * draw + (0.43 if i % 2 else -0.17) * recoil
+		# Use the progress directly during the action: a held windup has
+		# a held arm pose, independent of how fast either peer renders.
+		arm.rotation.x = swing if winding or _recovery > 0.0 else lerpf(arm.rotation.x, swing, minf(1, dt * 18.0))
+		arm.rotation.z = spread if winding else lerpf(arm.rotation.z, 0.0, minf(1, dt * 18.0))
+	if _held_prop != null:
+		# Counter-rotate the wrist so the gem/standard clears its owner's
+		# head. A strong recoil points the caster's focus downfield.
+		_held_prop.rotation.x = -_arms[1].rotation.x * 0.9 + (0.80 * recoil if _caster else 0.0)

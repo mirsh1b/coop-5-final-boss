@@ -54,9 +54,9 @@ func _ready() -> void:
 	_goal = int(args[3])
 	_difficulty = int(args[4])
 	var selected: String = OS.get_environment("BB_TEST_ARENA")
-	if selected == "frostkeep":
+	if selected in ["frostkeep", "sun_palace"]:
 		_arena_id = selected
-		_expected_path = "res://arena/frostkeep.tscn"
+		_expected_path = "res://arena/%s.tscn" % selected
 	elif selected not in ["", "citadel"]:
 		push_error("Unknown test arena")
 		get_tree().quit(2)
@@ -90,7 +90,7 @@ func _ready() -> void:
 func _match_started(config: Dictionary) -> void:
 	_local = Lan.local_seat()
 	var match_scene: Node = _app.get_node_or_null("LanMatch")
-	if _local not in [0, 1] or match_scene == null or str(config.get("arena_id", "citadel")) != _arena_id:
+	if _local not in [0, 1] or match_scene == null or str(config.get("arena_id", "citadel")) != _arena_id or str(config.get("mode", "")) != _mode or int(config.get("difficulty", -1)) != _difficulty:
 		push_error("PACER did not receive expected main app match/config")
 		get_tree().quit(2)
 		return

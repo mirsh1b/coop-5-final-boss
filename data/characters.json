@@ -11,6 +11,10 @@
   "characters": {
     "vulkan": {
       "id": "vulkan",
+      "mastery_openings": [
+        {"level":10,"variant":"forge_breath"},
+        {"level":25,"variant":"crater_seal","requires_pack":"draft.ember_ledger"}
+      ],
       "name": "Вулкан",
       "role": "Огненный авангард",
       "description": "Врывается в строй, собирает врагов у себя и превращает тесные группы в огненные цепочки.",
@@ -225,6 +229,10 @@
     },
     "mortis": {
       "id": "mortis",
+      "mastery_openings": [
+        {"level":10,"variant":"borrowed_breath"},
+        {"level":25,"variant":"grave_warden","requires_pack":"draft.bone_registry"}
+      ],
       "name": "Мортис",
       "role": "Некромант и командир",
       "description": "Держит дистанцию, возвращает здоровье из толпы и оставляет перед собой верных костяных телохранителей.",
@@ -443,6 +451,10 @@
     },
     "gromm": {
       "id": "gromm",
+      "mastery_openings": [
+        {"level":10,"variant":"siege_anchor"},
+        {"level":25,"variant":"rolling_quarry"}
+      ],
       "name": "Громм",
       "role": "Каменный таран",
       "description": "Пережидает шквал, а потом сотрясает пол там, где рядом уже некуда отступить.",
@@ -680,6 +692,10 @@
     },
     "zevron": {
       "id": "zevron",
+      "mastery_openings": [
+        {"level":10,"variant":"grounded_step"},
+        {"level":25,"variant":"sky_needle"}
+      ],
       "name": "Зеврон",
       "role": "Ловчий грозы",
       "description": "Быстро перебирает позиции и ценит плотные группы, между которыми разряд перескакивает сам.",
@@ -920,6 +936,10 @@
     },
     "drakar": {
       "id": "drakar",
+      "mastery_openings": [
+        {"level":10,"variant":"embers_nest"},
+        {"level":25,"variant":"sun_spear"}
+      ],
       "name": "Дракар",
       "role": "Древний дракон",
       "description": "Он набирает массу, но умеет ненадолго уйти с земли. Лучшие окна — длинные линии противников.",
@@ -1133,6 +1153,10 @@
     },
     "glups": {
       "id": "glups",
+      "mastery_openings": [
+        {"level":10,"variant":"silt_field"},
+        {"level":25,"variant":"borrowed_bubbles"}
+      ],
       "name": "Глупс",
       "role": "Король вязких неприятностей",
       "description": "Там, где другие стоят на месте, Глупс прыгает, делится и заедает свои ошибки.",

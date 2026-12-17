@@ -19,7 +19,7 @@ ROOT = Path(__file__).resolve().parents[1]
 def _options() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--mode", choices=("quick", "classic"), default="quick")
-    parser.add_argument("--arena", choices=("citadel", "frostkeep"), default="citadel")
+    parser.add_argument("--arena", choices=("citadel", "frostkeep", "sun_palace"), default="citadel")
     parser.add_argument("--difficulty", type=int, choices=(1, 2, 3), default=2)
     parser.add_argument("--speed", type=float, choices=(1.0, 2.0, 3.0), default=1.0)
     parser.add_argument("--target-wave", type=int, help="Optional shorter gameplay checkpoint")

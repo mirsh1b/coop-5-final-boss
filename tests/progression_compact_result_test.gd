@@ -64,7 +64,21 @@ func _go() -> void:
 			_check(_label(hud._panel,"Можно открыть") == null, "no unsaved/disputed next-boss claim")
 			lan.leave(false)
 
-	_check(profile.purchase("hero.gromm").ok, "the hinted hero really is purchasable at cost 32")
+	var menu: Variant = (load("res://ui/main_menu.tscn") as PackedScene).instantiate()
+	menu.bind_profile(profile)
+	vp.add_child(menu)
+	menu._show_page("profile")
+	await _layout()
+	var buy: Button
+	for candidate: Node in menu._content.find_children("*", "Button", true, false):
+		if candidate.text == "32 кристаллов":
+			buy = candidate as Button
+			break
+	if _check_result(buy != null and not buy.disabled, "the result hint leads to the actual affordable shop button"):
+		buy.pressed.emit()
+	await _layout()
+	var visible_shop: Rect2 = menu._scroller.get_global_rect().intersection(Rect2(Vector2.ZERO,Vector2(SIZE)))
+	_check(profile.can_select_boss("gromm") and _in_view(_label(menu._content,"Достижение: Третий претендент"), visible_shop), "paid hero unlock announces its badge in the compact viewport")
 	var after_buy: String = hud.get_script()._next_boss_hint({"ok":true,"profile":profile.summary()})
 	_check(after_buy == "Зеврон: ещё 41 крист. до открытия.", "after purchase, skip unlocked hero and reflect actual balance")
 	var no_heroes: Dictionary = profile.summary()
@@ -74,9 +88,6 @@ func _go() -> void:
 	_check(hud.get_script()._next_boss_hint({"ok":true,"profile":no_heroes}).is_empty(), "no obsolete prompt after unlocking every boss")
 	hud.queue_free()
 	await _layout()
-	var menu: Variant = (load("res://ui/main_menu.tscn") as PackedScene).instantiate()
-	menu.bind_profile(profile)
-	vp.add_child(menu)
 	menu._show_page("profile")
 	await _layout()
 	var menu_view: Rect2 = menu._scroller.get_global_rect().intersection(Rect2(Vector2.ZERO,Vector2(SIZE)))

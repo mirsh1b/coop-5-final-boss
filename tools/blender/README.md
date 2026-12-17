@@ -170,3 +170,16 @@ blender -b --python-exit-code 2 -t 2 -P tools/blender/build_sky_galleon.py --
 python3 tools/blender/check_props.py assets/models/arena/citadel/sky_galleon.glb
 godot4 --headless --path . --script tools/blender/check_frostkeep.gd -- citadel sky_galleon
 ```
+
+## Court of Noon
+
+The eight original static meshes in `assets/models/arena/sun_palace/` dress the
+new courtyard and its real destructible cover. All eight together are under 400 KB.
+Each has one opaque vertex-colored surface, no texture bundle, skeleton or baked
+physics. Placement, room authority, collision and flat traversable paving belong
+to the Godot arena. Build and validate the originals with:
+
+```sh
+blender -b --python-exit-code 2 -t 2 -P tools/blender/build_sun_palace.py --
+python3 tools/blender/check_props.py assets/models/arena/sun_palace/*.glb
+```

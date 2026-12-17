@@ -42,6 +42,22 @@ func _delta_movement(before: Array[Quaternion], after: Array[Quaternion]) -> flo
 	return total
 
 
+func _check_shared_template(kind: String, path: String) -> void:
+	var first := VisualRig.new()
+	var second := VisualRig.new()
+	root.add_child(first)
+	root.add_child(second)
+	first.build(kind, Catalog.get_profile(kind), false, false)
+	_check(ResourceLoader.has_cached(path), kind + " live skin keeps its immutable template warm")
+	second.build(kind, Catalog.get_profile(kind), false, false)
+	_check(first._rig_scene != null and first._rig_scene == second._rig_scene, kind + " siblings reuse one decoded scene")
+	_check(first._outsourced != second._outsourced and _skeleton(first) != _skeleton(second), kind + " siblings own separate playback and bones")
+	first.free()
+	_check(ResourceLoader.has_cached(path), kind + " remaining sibling keeps the template")
+	second.free()
+	_check(not ResourceLoader.has_cached(path), kind + " last despawn releases the template without a global cache")
+
+
 func _run() -> void:
 	var strict := "--require-imported" in OS.get_cmdline_user_args()
 	var loaded := 0
@@ -51,6 +67,7 @@ func _run() -> void:
 			if strict:
 				_check(false, name + " imported model unavailable")
 			continue
+		_check_shared_template(name, path)
 		var body := VisualRig.new()
 		root.add_child(body)
 		body.build(name, Catalog.get_profile(name), name == "shieldbearer", name == "archer")
@@ -83,8 +100,16 @@ func _run() -> void:
 		body.pose(0.05, 0, 1.0, 3, 0.0, false, false, true)
 		_check(absf(anim.current_animation_position - float(timing[0])) < 0.008, name + " contact frame")
 		_check(_delta_movement(windup_bones, _joint_rotations(skeleton)) > 0.035, name + " contact actually moves bones")
+		# The real host can cross the end in one coarse physics step; a
+		# confirmed release must still sample the authored contact exactly.
+		body.pose(0.09, 0, 0.86, 3, 0.0, false, false, true)
+		body.pose(0.09, 0, 0.0, 3, 0.0, false, false, false, true)
+		_check(absf(anim.current_animation_position - float(timing[0])) < 0.008, name + " coarse step still lands on authored contact")
 		body.pose(0.045, 0, 0.0, 3, 0.0, false, false)
 		_check(anim.current_animation == attack and anim.current_animation_position > float(timing[0]), name + " short follow-through")
+		body.pose(0.05, 0, 0.78, 3, 0.0, false, false, true)
+		body.pose(0.05, 0, 0.0, 3, 0.0, false, false)
+		_check(anim.current_animation != attack, name + " canceled windup isn't played as an impact")
 		var expected_badge := "EliteBadge" if name == "shieldbearer" else ("GoldBadge" if name == "archer" else "")
 		if not expected_badge.is_empty():
 			_check(body.find_child(expected_badge, true, false) != null, name + " retains a visible status badge with imported skin")

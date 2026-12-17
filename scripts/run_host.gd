@@ -28,6 +28,7 @@ var builds: Dictionary = {}
 var statistics: Dictionary = {}
 var unlocked_drafts: Dictionary = {}
 var _counted_units: Dictionary = {}
+var _gold_fractions: Array[float] = [0.0, 0.0]
 var _started := false
 var _ended := false
 var _finished_victory := false
@@ -54,6 +55,10 @@ func configure(config: Dictionary, allow_test_practice := false) -> bool:
 		if label.is_empty():
 			label = "Ведущий" if seat == 0 else "Напарник"
 		usable[seat] = {"boss": hero, "nickname": label}
+		# Keep daily runs on their common opening. Legacy/ordinary configurations
+		# without a selection use precisely the original kit.
+		if not config.has("challenge_day") and member.get("opening_style") is String:
+			usable[seat]["opening_style"] = member.opening_style
 		var packs: Variant = member.get("draft_unlocks", [])
 		var safe: Array[String] = []
 		if packs is Array:
@@ -67,11 +72,14 @@ func configure(config: Dictionary, allow_test_practice := false) -> bool:
 	seed_value = int(config.get("seed", 1))
 	run_id = Crypto.new().generate_random_bytes(16).hex_encode()
 	team_gold = 0
+	_gold_fractions = [0.0, 0.0]
 	players = usable
 	director.configure(_wave_limit(), difficulty, seed_value)
 	draft.configure(seed_value, run_id)
 	for seat: int in SEATS:
-		builds[seat] = Build.new(str(players[seat]["boss"]))
+		var model: Build = Build.new(str(players[seat]["boss"]))
+		model.install_mastery_opening(str(players[seat].get("opening_style", "")))
+		builds[seat] = model
 		statistics[seat] = {"kills": 0, "damage": 0.0, "healing": 0.0, "revives": 0, "downs": 0}
 	return true
 
@@ -192,8 +200,15 @@ func record_kill(entity_id: int, seat: int, gold: int) -> bool:
 	if seat in SEATS:
 		var row: Dictionary = statistics[seat]
 		row["kills"] = int(row["kills"]) + 1
-	var multiplier := float(build_for(seat).get("gold", 1.0))
-	team_gold = mini(MAX_GOLD, team_gold + roundi(float(clampi(gold, 0, 100)) * clampf(multiplier, 1.0, 4.0)))
+	var payout := clampi(gold, 0, 100)
+	if seat in SEATS:
+		var multiplier := clampf(float(build_for(seat).get("gold", 1.0)), 1.0, 4.0)
+		# An ordinary drop is 2 gold. Rounding each 2 × 1.18 back to 2 made a
+		# whole wave of the advertised perk worthless; rounding upward overpaid others.
+		var earned := float(payout) * multiplier + _gold_fractions[seat]
+		payout = floori(earned + 0.000001)
+		_gold_fractions[seat] = maxf(0.0, earned - float(payout))
+	team_gold = mini(MAX_GOLD, team_gold + payout)
 	return true
 
 func tally(seat: int, key: String, value: float) -> void:

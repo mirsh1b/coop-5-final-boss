@@ -40,7 +40,9 @@ static func checked_number(value: Variant, max_value: int = MAX_NUMBER, integral
 	var number: float = float(value)
 	if number < 0.0 or number > float(max_value) or (integral and number != floorf(number)):
 		return -1
-	return roundi(number)
+	# A progress requirement is a lower bound: 999.9 HP is not 1000 HP.
+	# Keep integer storage so profiles written by earlier v1 builds still work.
+	return floori(number)
 
 static func normalize(raw: Variant) -> Dictionary:
 	if not raw is Dictionary:
@@ -99,7 +101,8 @@ static func normalize(raw: Variant) -> Dictionary:
 	return safe
 
 static func _eligible_pair(a: String, b: String) -> bool:
-	return a != b and Catalog.has_character(a) and Catalog.has_character(b)
+	# Mirrored duos are legal in the lobby and have a working pair attack.
+	return Catalog.has_character(a) and Catalog.has_character(b)
 
 static func _pair_key(a: String, b: String) -> String:
 	return a + "+" + b if a < b else b + "+" + a
@@ -127,7 +130,7 @@ static func record(store: Dictionary, reward: Dictionary, receipt: Dictionary) -
 	# Round up durations to avoid crediting a faster clear at the exact cutoff.
 	var time_value: Variant = receipt.get("active_seconds", -1)
 	var seconds: int = -1
-	if checked_number(time_value, MAX_NUMBER, false) > 0:
+	if checked_number(time_value, MAX_NUMBER, false) >= 0 and float(time_value) > 0.0:
 		seconds = ceili(float(time_value))
 		store.totals["active_seconds"] = _inc(store.totals.active_seconds, seconds)
 	if not bool(reward.won):

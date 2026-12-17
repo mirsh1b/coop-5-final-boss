@@ -1,6 +1,7 @@
 extends SceneTree
 const Citadel = preload("res://arena/stronghold.tscn")
 const Frostkeep = preload("res://arena/frostkeep.tscn")
+const SunPalace = preload("res://arena/sun_palace.tscn")
 const WORLD := "res://scripts/combat/combat_world.gd"
 const CATALOG := "res://scripts/progression/boss_catalog.gd"
 const SHOP := "res://scripts/citadel/workshop_view.gd"
@@ -45,6 +46,7 @@ func _run() -> void:
 			max_height = height
 	await _probe(Citadel, actors, shop_factory, widest, tallest)
 	await _probe(Frostkeep, actors, shop_factory, widest, tallest)
+	await _probe(SunPalace, actors, shop_factory, widest, tallest)
 	print("Grown boss paths: %d checks, %d failures" % [_checks, _fail])
 	quit(1 if _fail else 0)
 

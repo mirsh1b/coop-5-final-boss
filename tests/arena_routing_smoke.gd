@@ -1,6 +1,7 @@
 extends SceneTree
 const Stronghold = preload("res://arena/stronghold.tscn")
 const Frostkeep = preload("res://arena/frostkeep.tscn")
+const SunPalace = preload("res://arena/sun_palace.tscn")
 const Actor = preload("res://enemies/enemy_agent.gd")
 const DESTINATIONS := [Vector3(-3, 0, 2), Vector3(7, 0, -7), Vector3(-7, 0, 7)]
 const ACTORS := ["swordsman", "shieldbearer", "golem", "archer", "healer", "siege"]
@@ -14,7 +15,8 @@ func _initialize() -> void:
 func _run() -> void:
 	var baseline_ok: bool = await _probe_layout(Stronghold)
 	var frost_ok: bool = await _probe_layout(Frostkeep)
-	quit(0 if baseline_ok and frost_ok else 1)
+	var palace_ok: bool = await _probe_layout(SunPalace)
+	quit(0 if baseline_ok and frost_ok and palace_ok else 1)
 
 
 func _probe_layout(scene: PackedScene) -> bool:

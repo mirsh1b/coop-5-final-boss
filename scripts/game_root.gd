@@ -217,7 +217,9 @@ func _record_result(result: Dictionary) -> void:
 	for key: String in ["kills", "damage", "healing", "revives", "downs"]:
 		var value: Variant = member.get(key)
 		if (value is int or value is float) and is_finite(float(value)):
-			stats[key] = int(value) if key in ["kills", "revives", "downs"] else float(value)
+			# The ledger validates count integrality. Do not silently turn a malformed
+			# fractional down count into evidence for a flawless win.
+			stats[key] = value
 	if not stats.is_empty():
 		receipt["stats"] = stats
 	var local_reward: Dictionary = _profile.call("award_run", receipt)

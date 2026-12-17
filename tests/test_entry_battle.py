@@ -62,8 +62,10 @@ def main():
             resumed = launch("return", "guest")
             wait(host, "ENTRY EXACT SEAT REJOIN", 18)
             wait(resumed, "ENTRY RETURN SAW SAME WAVE", 18)
+            wait(host, "ENTRY SHARED RESUME host", 12)
+            wait(resumed, "ENTRY SHARED RESUME return", 12)
             assert resumed[0].wait(timeout=8) == 0 and host[0].wait(timeout=8) == 0
-            print(f"PASS real game entry and LAN UDP {port}: two bosses, enemies, ability input, private build drafts, wave advancement and fresh-process resume.")
+            print(f"PASS real game entry and LAN UDP {port}: two bosses, enemies, ability input, private build drafts, wave advancement, fresh-process resume and synchronized countdown on both HUDs.")
         except BaseException:
             for _, log in clients:
                 print("---", log.name, "\n", log.read_text(errors="replace"))

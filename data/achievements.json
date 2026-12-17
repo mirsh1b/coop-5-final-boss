@@ -18,7 +18,7 @@
     {"id":"full_roster","name":"Полный совет","description":"Откройте всех четырёх дополнительных боссов.","metric":"heroes_bought","target":4,"group":"variety"},
     {"id":"three_masks","name":"Три лица власти","description":"Победите тремя разными боссами. Повторная победа тем же боссом не считается новой.","metric":"winning_heroes","target":3,"group":"variety"},
     {"id":"crown_for_all","name":"Каждому по короне","description":"Одержите хотя бы одну победу каждым из шести боссов.","metric":"winning_heroes","target":6,"group":"variety"},
-    {"id":"trio_of_duets","name":"Договориться с тремя","description":"Одержите победы тремя разными парами боссов. Перестановка мест не меняет пару.","metric":"winning_pairs","target":3,"group":"variety"},
+    {"id":"trio_of_duets","name":"Договориться с тремя","description":"Победите тремя разными составами дуэта. Два одинаковых босса тоже состав; смена мест не даёт нового состава.","metric":"winning_pairs","target":3,"group":"variety"},
     {"id":"twelve_minutes","name":"До последнего удара часов","description":"Выиграйте короткий поход за 15 минут боевого времени на Нормальной сложности или выше. Перерывы не считаются.","metric":"speed_clear","target":1,"group":"challenge"},
     {"id":"craft","name":"Хозяин своего ремесла","description":"Доведите мастерство любого босса до 20-го уровня.","metric":"top_mastery","target":20,"group":"mastery"},
     {"id":"last_mastery","name":"Легенда своего трона","description":"Достигните 50-го уровня мастерства одним боссом.","metric":"top_mastery","target":50,"group":"mastery"},

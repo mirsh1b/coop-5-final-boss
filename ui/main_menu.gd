@@ -23,7 +23,7 @@ const MODES := [
 	["classic", "Классика · 30 волн (стандарт)"],
 	["endless", "Бесконечный · без лимита"],
 ]
-const ARENA_NAMES := {"citadel": "Вулканическая цитадель", "frostkeep": "Ледяная крепость"}
+const ARENA_NAMES := {"citadel": "Вулканическая цитадель", "frostkeep": "Ледяная крепость", "sun_palace": "Дворец полудня"}
 const DIFFICULTIES := ["Лёгкая", "Нормальная", "Высокая", "Кошмарная"]
 const KEYBOARD := "WASD движение · мышь камера · ЛКМ атака · ПКМ особая · Q E способности · R ульта · Shift рывок · Space прыжок · F взаимодействие · Tab характеристики · T совместная ульта"
 
@@ -63,6 +63,8 @@ var _catalog: Script
 var _profile: Variant
 var _profile_info: Dictionary = {}
 var _career_filter := "all"
+var _profile_feedback: Label
+var _opening_hero := ""
 var _settings: Dictionary = {"camera_sensitivity": 1.0, "master_volume": 0.8, "music_volume": 0.65, "effects_volume": 0.8,
 	"shake": true, "reduced_motion": false, "damage_numbers": true, "quality": "balanced", "fullscreen": false, "regalia": "original"}
 var _status_code := "offline"
@@ -135,7 +137,8 @@ func _sync_lobby_profile() -> void:
 		var packs: Array[String] = []
 		if readable:
 			packs.assign(_profile.draft_unlocks())
-		Lan.set_draft_unlocks(packs)
+		var starts: Dictionary = _profile.opening_styles() if readable and _profile.has_method("opening_styles") else {}
+		Lan.set_local_loadout(packs, starts)
 	Lan.set_nightmare_unlocked(readable and bool(_profile_info.get("nightmare_unlocked", false)))
 	Lan.set_endless_unlocked(readable and int(_profile_info.get("wins", 0)) > 0)
 
@@ -238,6 +241,7 @@ func _show_page(page: String) -> void:
 		"heroes": _heroes()
 		"profile": _profile_page()
 		"career": _career_page()
+		"openings": _openings_page()
 		"settings": _settings_page()
 		"help": _help_page()
 	_fit()
@@ -897,6 +901,9 @@ func _profile_page() -> void:
 		broken.add_child(UiSkin.button("В главное меню", func() -> void: _show_page("home")))
 		_content.add_child(UiSkin.card(broken, Color("#241926"), UiSkin.CINDER))
 		return
+	_profile_feedback = UiSkin.label("", 15, UiSkin.TEAL, true)
+	_profile_feedback.hide()
+	_content.add_child(_profile_feedback)
 	var career: Dictionary = _profile_info.get("career", {})
 	if not career.is_empty():
 		var snapshot := UiSkin.column(5)
@@ -926,6 +933,11 @@ func _profile_page() -> void:
 	var mastery_card := UiSkin.card(mastery, Color("#171325f5"), UiSkin.LINE)
 	_content.add_child(mastery_card)
 	mastery.add_child(UiSkin.title("Мастерство", 23))
+	if _profile and _profile.has_method("set_opening_style"):
+		var start_button := UiSkin.button("Стартовые приёмы", func() -> void: _show_page("openings"))
+		start_button.size_flags_horizontal = Control.SIZE_SHRINK_BEGIN
+		mastery.add_child(start_button)
+		mastery.add_child(UiSkin.label("С 10-го уровня мастерства можно изменить одну способность ещё до первой волны.", 14, UiSkin.DIM, true))
 	for entry: Dictionary in _available():
 		var record: Dictionary = by_hero.get(entry.id, {})
 		mastery.add_child(UiSkin.label("%s · Уровень %d / 50 · Лучшая волна %d" % [entry.name, int(record.get("level", 1)), int(record.get("best_wave", 0))], 15, UiSkin.PAPER, true))
@@ -994,7 +1006,23 @@ func _purchase(id: String) -> void:
 		return
 	var receipt: Dictionary = _profile.purchase(id)
 	if not receipt.get("ok", false):
-		_set_note("Не удалось открыть награду. Проверьте кристаллы и доступность.")
+		_profile_notice("Не удалось открыть награду. Проверьте кристаллы и доступность.", true)
+		return
+	var message := "Открыто: %s." % str(receipt.get("name", id))
+	for badge: Dictionary in receipt.get("new_achievements", []):
+		message += " Достижение: %s." % str(badge.name)
+	_profile_notice(message)
+
+
+func _profile_notice(message: String, is_error := false) -> void:
+	# A successful transaction rebuilds the page at its top. Keep its confirmation
+	# there instead of below the entire shop, particularly at 680 × 440.
+	if _page in ["profile", "openings"] and is_instance_valid(_profile_feedback) and _profile_feedback.is_inside_tree():
+		_profile_feedback.text = message
+		_profile_feedback.add_theme_color_override("font_color", UiSkin.CINDER if is_error else UiSkin.TEAL)
+		_profile_feedback.show()
+	else:
+		_set_note(message)
 
 
 func _equip_pack(id: String, enabled: bool) -> void:
@@ -1008,8 +1036,67 @@ func _equip_pack(id: String, enabled: bool) -> void:
 func _profile_changed(profile: Dictionary) -> void:
 	_profile_info = profile
 	_sync_lobby_profile()
-	if _page in ["profile", "career"]:
+	if _page in ["profile", "career", "openings"]:
 		_show_page(_page)
+
+
+func _openings_page() -> void:
+	_heading("Стартовые приёмы", "Замените одну способность с первой волны следующего забега. Других бонусов нет. В испытании дня старт всегда обычный.")
+	_profile_feedback = UiSkin.label("", 15, UiSkin.TEAL, true)
+	_profile_feedback.hide()
+	_content.add_child(_profile_feedback)
+	var chooser := OptionButton.new()
+	chooser.custom_minimum_size.y = 40
+	var owned: Array[String] = []
+	for hero: Dictionary in _available():
+		if _profile and _profile.can_select_boss(str(hero.id)):
+			owned.append(str(hero.id))
+			chooser.add_item(str(hero.name))
+			chooser.set_item_metadata(chooser.item_count - 1, str(hero.id))
+	if owned.is_empty():
+		_content.add_child(UiSkin.button("К постоянной прокачке", func() -> void: _show_page("profile")))
+		return
+	if _opening_hero not in owned:
+		_opening_hero = _boss_id if _boss_id in owned else owned[0]
+	_select_metadata(chooser, _opening_hero)
+	chooser.item_selected.connect(func(index: int) -> void:
+		_opening_hero = str(chooser.get_item_metadata(index))
+		_show_page("openings"))
+	_content.add_child(chooser)
+	var mastery: Dictionary = _profile_info.get("mastery", {}).get(_opening_hero, {})
+	var style := str(mastery.get("opening_style", ""))
+	var base := UiSkin.button("Обычный набор · выбран" if style.is_empty() else "Вернуть обычный набор", _pick_opening.bind(_opening_hero, ""))
+	base.disabled = style.is_empty()
+	_content.add_child(base)
+	for option: Dictionary in mastery.get("openings", []):
+		var box := UiSkin.column(5)
+		box.add_child(UiSkin.title("%s · %s → %s" % [option.key, option.from, option.name], 17))
+		box.add_child(UiSkin.label(str(option.description), 14, UiSkin.DIM, true))
+		var selected := style == str(option.id)
+		var available := bool(option.get("available", false))
+		var detail := "Выбран с первой волны" if selected else "Взять с первой волны"
+		if not available:
+			detail = "Мастерство %d / %d" % [mini(int(mastery.get("level", 1)), int(option.level)), int(option.level)]
+			var pack := str(option.get("pack_missing", ""))
+			if not pack.is_empty():
+				box.add_child(UiSkin.label("Также нужен набор: " + pack, 14, UiSkin.GOLD, true))
+		var pick := UiSkin.button(detail, _pick_opening.bind(_opening_hero, str(option.id)), available and not selected)
+		pick.disabled = not available or selected
+		box.add_child(pick)
+		_content.add_child(UiSkin.card(box, Color("#1b1529f8"), UiSkin.TEAL if selected else UiSkin.LINE, 9, 3))
+	var back := UiSkin.button("К постоянной прокачке", func() -> void: _show_page("profile"))
+	back.size_flags_horizontal = Control.SIZE_SHRINK_BEGIN
+	_content.add_child(back)
+
+
+func _pick_opening(hero: String, style: String) -> void:
+	if not _profile or not _profile.has_method("set_opening_style"):
+		return
+	var result: Dictionary = _profile.set_opening_style(hero, style)
+	if not bool(result.get("ok", false)):
+		_profile_notice("Не удалось изменить стартовый приём. Проверьте мастерство и сохранение.", true)
+		return
+	_profile_notice("Обычный набор возвращён." if style.is_empty() else "Стартовый приём выбран для следующего забега.")
 
 
 func _career_page() -> void:
@@ -1282,7 +1369,7 @@ func _unhandled_key_input(event: InputEvent) -> void:
 		_cancel_setup()
 	elif _page == "lobby":
 		return
-	elif _page == "career":
+	elif _page in ["career", "openings"]:
 		_show_page("profile")
 	elif _page != "home":
 		_show_page("home")

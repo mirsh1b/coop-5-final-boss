@@ -31,3 +31,9 @@ exports/
 qa-output/
 .env
 .env.*
+
+# Python tooling and local one-click player packages
+__pycache__/
+*.py[cod]
+.pytest_cache/
+BOSS-BROTHERS*.zip

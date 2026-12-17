@@ -1,6 +1,7 @@
 extends Node3D
 ## Gameplay effects are disposable and only consume host events on a guest.
 
+const ProjectileVisual = preload("res://scripts/combat/projectile_visual.gd")
 const COLORS := {"fire": Color("#ff873c"), "bone": Color("#75ffd2"), "stone": Color("#ffc272"),
 	"storm": Color("#6dbffd"), "acid": Color("#a4fd58"), "neutral": Color("#f0d6a8"), "pair": Color("#ffdc83")}
 const FX_BUDGET: int = 108
@@ -8,6 +9,7 @@ const OVERLAY_BUDGET: int = 17
 const NUMBER_COMFORT_DEPTH: float = 6.0
 const SPARK_POOL_LIMIT: int = 24
 const SPARK_PALETTE_LIMIT: int = 24
+var _projectile_visuals := ProjectileVisual.new()
 var _idle_sparks: Array[MeshInstance3D] = []
 var _spark_mesh: BoxMesh
 var _spark_palette: Dictionary = {}
@@ -58,6 +60,11 @@ func play_event(event: Dictionary, slot: int, local_position: Vector3, age: floa
 			var orb: Node3D
 			if style == "fire_wave":
 				orb = _wave_shard(current, heading, tone, radius)
+			elif StringName(style) in ProjectileVisual.STYLES:
+				orb = _projectile_visuals.make(StringName(style), tone, radius)
+				add_child(orb)
+				orb.position = current
+				orb.look_at(current + heading, Vector3.UP)
 			else:
 				orb = _crystal(current, tone, 0.18 + radius * (0.45 if style == "boulder" else 0.32))
 				orb.look_at(current + heading, Vector3.UP)

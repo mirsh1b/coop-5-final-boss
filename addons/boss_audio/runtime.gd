@@ -15,6 +15,7 @@ const SCORE := {
 # Files, trim dB, interval ms, priority, duck dB, and hold ms.
 const CUES := {
 	"ui_confirm": [[ROOT+"sfx/ui_confirm.wav"], -1.0, 88, 1, 0.0, 0],
+	"ally_call": [[ROOT+"sfx/ui_confirm.wav"], -3.2, 180, 3, 0.0, 0],
 	"hit": [[ROOT+"sfx/hit.wav",ROOT+"sfx/variants/hit_alt.wav"], -6.5, 93, 1, 0.0, 0],
 	"wave_start": [[ROOT+"sfx/wave_start.wav"], -2.6, 330, 4, -3.3, 360],
 	"wave_clear": [[ROOT+"sfx/wave_clear.wav"], -4.1, 330, 4, -3.3, 330],

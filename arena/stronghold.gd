@@ -268,11 +268,16 @@ func _make_importance_marks() -> void:
 		gate.name = "Gate" + str(lane)
 		gate.position = SpawnPlan.point_in_lane(lane, 0, 1)
 		markers.add_child(gate)
-	for slot in BUILD_SPOTS.size():
+	var places := build_spots()
+	for slot in places.size():
 		var build := Marker3D.new()
 		build.name = "Build" + str(slot)
-		build.position = BUILD_SPOTS[slot]
+		build.position = places[slot]
 		markers.add_child(build)
+
+
+func _new_breakable() -> StaticBody3D:
+	return Breakable.new()
 
 
 func _make_props() -> void:
@@ -282,8 +287,10 @@ func _make_props() -> void:
 	var layout: Array = _prop_layout()
 	for i in layout.size():
 		var data: Array = layout[i]
-		var piece = Breakable.new()
+		var piece: Variant = _new_breakable()
 		piece.setup(i + 1, data[0], data[1], _authority)
+		if data.size() > 2:
+			piece.rotation.y = float(data[2])
 		piece.name = "Prop" + str(i + 1)
 		piece.broke.connect(func(id: int, at: Vector3, prop_kind: String) -> void: prop_broken.emit(id, at, prop_kind))
 		group.add_child(piece)

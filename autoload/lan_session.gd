@@ -18,16 +18,17 @@ signal action_received(seat: int, kind: String, data: Dictionary)
 signal match_ended(result: Dictionary)
 
 const PORT := 7777
-const PROTOCOL := 2
+const PROTOCOL := 3
 const DAILY_RULE_SALT := "boss-brothers.daily.rules-1"
 const DAILY_ARENA := "citadel"
 const SERVER := 1
 const MODES := ["quick", "classic", "endless"]
-const ARENAS := ["citadel", "frostkeep"]
+const ARENAS := ["citadel", "frostkeep", "sun_palace"]
 const FROSTKEEP_RESOURCE := "res://arena/frostkeep.tscn"
+const SUN_PALACE_RESOURCE := "res://arena/sun_palace.tscn"
 const BOSS_IDS := ["vulkan", "mortis", "gromm", "zevron", "drakar", "glups"]
 const INPUT_COUNTERS := ["primary", "special", "q", "e", "ultimate", "dash", "jump", "pair"]
-const ACTIONS := ["build", "endless", "reroll", "world_ready"]
+const ACTIONS := ["build", "endless", "reroll", "world_ready", "rally", "rally_reply"]
 const DRAFT_PACKS := ["draft.ember_ledger", "draft.bone_registry", "draft.half_throne", "draft.storm_mason"]
 const STATE_BYTES := 196608
 const CHUNK_BYTES := 900
@@ -49,6 +50,8 @@ var _kick_at: Dictionary = {}
 var _playable: Array[String] = ["vulkan", "mortis"]
 var _lobby_revision := 0
 var _local_drafts: Array[String] = []
+var _local_openings: Dictionary = {}
+var _opening_rules: Dictionary = {}
 var _nightmare_unlocked := false
 var _endless_unlocked := false
 var _players: Dictionary = {}
@@ -72,7 +75,7 @@ var _seen_snapshot := -1
 var _host_input_sequence := -1
 var _peer_input_sequence := -1
 var _next_input_at := 0
-var _next_action_at := 0
+var _next_action_at: Dictionary = {}
 var _next_control_at := 0
 var _room_id := ""
 var _host_token := ""
@@ -120,6 +123,13 @@ func _ready() -> void:
 			for boss: String in BOSS_IDS:
 				if bool(catalog.characters.get(boss, {}).get("enabled", false)):
 					available.append(boss)
+					var permitted: Array[String] = []
+					var spec: Dictionary = catalog.characters[boss]
+					for rule: Dictionary in spec.get("mastery_openings", []):
+						var variant := str(rule.get("variant", ""))
+						if bool(spec.get("alternates", {}).get(variant, {}).get("enabled", false)):
+							permitted.append(variant)
+					_opening_rules[boss] = permitted
 			if not available.is_empty():
 				_playable = available
 
@@ -286,6 +296,8 @@ static func available_arenas() -> Array[String]:
 	var arenas: Array[String] = ["citadel"]
 	if ResourceLoader.exists(FROSTKEEP_RESOURCE, "PackedScene"):
 		arenas.append("frostkeep")
+	if ResourceLoader.exists(SUN_PALACE_RESOURCE, "PackedScene"):
+		arenas.append("sun_palace")
 	return arenas
 
 
@@ -376,14 +388,49 @@ func set_endless_unlocked(unlocked: bool) -> void:
 
 
 func set_draft_unlocks(ids: Array[String]) -> bool:
-	if not _match.is_empty() or not _valid_packs(ids):
+	return set_local_loadout(ids, _local_openings)
+
+
+func set_local_loadout(packs: Array[String], openings: Dictionary) -> bool:
+	if not _match.is_empty() or not _valid_packs(packs) or openings.size() > BOSS_IDS.size():
 		return false
-	_local_drafts = ids.duplicate()
+	for hero: Variant in openings:
+		if not hero is String or not openings[hero] is String or not _opening_rules.get(hero, []).has(openings[hero]):
+			return false
+	_local_drafts = packs.duplicate()
+	_local_openings = openings.duplicate()
 	if is_host():
-		_host_set_packs(0, _local_drafts)
+		_host_set_packs(0, _wire_loadout(str(_players[0].boss)))
 	elif _role == Role.GUEST and _admitted:
-		_guest_packs.rpc_id(SERVER, _local_drafts)
+		_guest_packs.rpc_id(SERVER, _wire_loadout(_boss))
 	return true
+
+
+# Old/standard loadouts remain a simple array of zero to two pack IDs. An
+# explicit mastery selection appends just the active hero's choice to the same
+# private reliable payload; never send a player's other heroes or XP.
+func _wire_loadout(hero: String) -> Array:
+	var wire: Array = []
+	wire.append_array(_local_drafts)
+	var selected := str(_local_openings.get(hero, ""))
+	if not selected.is_empty():
+		wire.append({"opening_style": selected})
+	return wire
+
+
+func _decode_loadout(wire: Array, hero: String) -> Dictionary:
+	if wire.size() > 3:
+		return {}
+	var packs: Array = wire.duplicate()
+	var style := ""
+	if not packs.is_empty() and packs.back() is Dictionary:
+		var choice: Dictionary = packs.pop_back()
+		if choice.size() != 1 or not choice.get("opening_style") is String or not _opening_rules.get(hero, []).has(choice.opening_style):
+			return {}
+		style = str(choice.opening_style)
+	if not _valid_packs(packs):
+		return {}
+	return {"draft_unlocks": packs, "opening_style": style}
 
 
 func start_host(nickname: String, boss: String, mode: String = "quick", difficulty: int = 2, bind_ip: String = "", port: int = PORT, arena_id: String = "citadel") -> Error:
@@ -416,7 +463,7 @@ func start_host(nickname: String, boss: String, mode: String = "quick", difficul
 	_arena_id = arena_id
 	_difficulty = difficulty
 	_room_id = Crypto.new().generate_random_bytes(12).hex_encode()
-	_players[0] = _member(clean, boss, _local_drafts)
+	_players[0] = _member(clean, boss, _wire_loadout(boss))
 	_players[1] = {}
 	_attach(net)
 	_emit_status("hosting", "Лобби открыто. Отправьте напарнику адрес " + invite_address() + ".")
@@ -502,6 +549,10 @@ func set_identity(nickname: String, boss: String) -> bool:
 	if not _admitted:
 		return false
 	_guest_identity.rpc_id(SERVER, clean, boss)
+	# Same reliable channel: validate against the new hero. The host already
+	# clears the old selection on an accepted boss change.
+	if _local_openings.has(boss):
+		_guest_packs.rpc_id(SERVER, _wire_loadout(boss))
 	return true
 
 
@@ -561,7 +612,7 @@ func request_start() -> bool:
 	_host_input_sequence = -1
 	_peer_input_sequence = -1
 	_next_input_at = 0
-	_next_action_at = 0
+	_next_action_at.clear()
 	_broadcast_lobby()
 	_match_remote.rpc_id(_guest_peer, _guest_config())
 	_emit_status("match", "")
@@ -828,12 +879,17 @@ func _process(_delta: float) -> void:
 
 
 func _member(nickname: String, boss: String, drafts: Array = []) -> Dictionary:
-	return {"nickname": nickname, "boss": boss, "ready": false, "draft_unlocks": drafts.duplicate()}
+	var member: Dictionary = _decode_loadout(drafts, boss)
+	member.merge({"nickname": nickname, "boss": boss, "ready": false})
+	return member
 
 
 func _match_player(seat: int) -> Dictionary:
 	var player := _public_player(seat)
-	player["draft_unlocks"] = _players.get(seat, {}).get("draft_unlocks", []).duplicate()
+	var stored: Dictionary = _players.get(seat, {})
+	player["draft_unlocks"] = stored.get("draft_unlocks", []).duplicate()
+	if not _daily and not str(stored.get("opening_style", "")).is_empty():
+		player["opening_style"] = stored.opening_style
 	return player
 
 
@@ -857,11 +913,14 @@ static func _valid_packs(ids: Array) -> bool:
 
 
 func _host_set_packs(seat: int, ids: Array) -> bool:
-	if not _match.is_empty() or not seat_connected(seat) or not _valid_packs(ids):
+	if not _match.is_empty() or not seat_connected(seat):
 		return false
 	var player: Dictionary = _players.get(seat, {})
-	if not player.is_empty() and player.get("draft_unlocks", []) != ids:
-		player["draft_unlocks"] = ids.duplicate()
+	var loadout := _decode_loadout(ids, str(player.get("boss", "")))
+	if player.is_empty() or loadout.is_empty():
+		return false
+	if player.get("draft_unlocks", []) != loadout.draft_unlocks or str(player.get("opening_style", "")) != str(loadout.opening_style):
+		player.merge(loadout, true)
 		player.ready = false
 		_lobby_revision += 1
 		_broadcast_lobby()
@@ -872,6 +931,7 @@ func _public_player(seat: int) -> Dictionary:
 	var ret: Dictionary = _players.get(seat, {}).duplicate()
 	if not ret.is_empty():
 		ret.erase("draft_unlocks")
+		ret.erase("opening_style")
 		ret["connected"] = seat_connected(seat)
 		ret["ping_ms"] = 0 if seat == 0 else _ping()
 	return ret
@@ -913,7 +973,12 @@ func _host_set_identity(seat: int, clean: String, boss: String) -> bool:
 	if not _match.is_empty() or not seat_connected(seat) or clean.is_empty() or not _playable.has(boss):
 		return false
 	if _players[seat].nickname != clean or _players[seat].boss != boss:
-		_players[seat] = _member(clean, boss, _players[seat].get("draft_unlocks", []))
+		var player: Dictionary = _players[seat]
+		if player.boss != boss:
+			player["opening_style"] = str(_local_openings.get(boss, "")) if seat == 0 else ""
+		player.nickname = clean
+		player.boss = boss
+		player.ready = false
 		_lobby_revision += 1
 		var other: Dictionary = _players.get(1 - seat, {})
 		if not other.is_empty():
@@ -988,7 +1053,7 @@ func _reset_room() -> void:
 	_host_input_sequence = -1
 	_peer_input_sequence = -1
 	_next_input_at = 0
-	_next_action_at = 0
+	_next_action_at.clear()
 	_next_control_at = 0
 	_round = 0
 	_recover_until = 0
@@ -1057,7 +1122,7 @@ func _on_connected() -> void:
 	if _role != Role.GUEST or _peer == null:
 		return
 	_tune_peer(SERVER)
-	_hello.rpc_id(SERVER, PROTOCOL, _nick, _boss, _guest_token, _local_drafts, _resume_only)
+	_hello.rpc_id(SERVER, PROTOCOL, _nick, _boss, _guest_token, _wire_loadout(_boss), _resume_only)
 
 
 func _on_connection_failed() -> void:
@@ -1077,6 +1142,11 @@ func _on_server_disconnected() -> void:
 		if _world_loaded[seat]:
 			_world_loaded[seat] = false
 			world_readiness_changed.emit(seat, false)
+	# A reliable pick may still be queued on the dead connection. The old
+	# HUD must not keep waiting for it or offer it again before the host
+	# confirms whether this private offer is still open on the new link.
+	var had_offer := not _offer.is_empty() or not _offer_pending.is_empty()
+	_offer.clear()
 	_offer_pending = ""
 	_clear_assembly()
 	_drop_transport()
@@ -1085,6 +1155,8 @@ func _on_server_disconnected() -> void:
 	seat_status_changed.emit(0, false)
 	seat_status_changed.emit(1, false)
 	_emit_status("recovering", "Связь потеряна. Ищем прежнюю комнату…")
+	if had_offer:
+		offer_received.emit({})
 
 
 func _fail_join(detail: String, recover: bool) -> void:
@@ -1115,7 +1187,7 @@ func _guest_disconnected(release: bool) -> void:
 		world_readiness_changed.emit(1, false)
 	_peer_input_sequence = -1
 	_next_input_at = 0
-	_next_action_at = 0
+	_next_action_at.clear()
 	if _players.has(1) and not _players[1].is_empty():
 		_players[1].ready = false
 	if _match.is_empty():
@@ -1191,8 +1263,10 @@ static func _valid_input(data: Dictionary) -> bool:
 static func _valid_action(kind: String, data: Dictionary) -> bool:
 	if not ACTIONS.has(kind) or data.size() > 5:
 		return false
-	if kind == "world_ready":
+	if kind in ["world_ready", "rally"]:
 		return data.is_empty()
+	if kind == "rally_reply":
+		return data.size() == 1 and data.get("id") is int and int(data.id) > 0 and int(data.id) <= 2_000_000_000
 	for key: Variant in data:
 		if not key is String or key.length() > 24:
 			return false
@@ -1253,7 +1327,7 @@ func _hello(version: int, nickname: String, boss: String, token: String, drafts:
 		_reject_peer(id, "Место напарника сохранено за прежним игроком. Используйте его «Переподключиться».")
 		return
 	var clean := sanitize_nickname(nickname)
-	if not returning and (clean.is_empty() or not _playable.has(boss) or not _valid_packs(drafts)):
+	if not returning and (clean.is_empty() or not _playable.has(boss) or _decode_loadout(drafts, boss).is_empty()):
 		_reject_peer(id, "Некорректное имя или выбранный босс.")
 		return
 	if not returning:
@@ -1262,7 +1336,7 @@ func _hello(version: int, nickname: String, boss: String, token: String, drafts:
 	_guest_peer = id
 	_peer_input_sequence = -1
 	_next_input_at = 0
-	_next_action_at = 0
+	_next_action_at.clear()
 	_next_control_at = 0
 	_reserve_until = 0
 	_welcome.rpc_id(id, _make_lobby(), _host_token, _guest_config(), returning)
@@ -1466,8 +1540,11 @@ func _action_remote(match_id: String, kind: String, data: Dictionary) -> void:
 		_host_world_ready(1)
 		return
 	var now := Time.get_ticks_msec()
-	if now >= _next_action_at:
-		_next_action_at = now + 150
+	# Calling and acknowledging the other player's call are independent
+	# intents. A rapid reply should not discard a valid purchase or call.
+	var bucket := kind if kind in ["rally", "rally_reply"] else "other"
+	if now >= int(_next_action_at.get(bucket, 0)):
+		_next_action_at[bucket] = now + 150
 		action_received.emit(1, kind, data)
 
 

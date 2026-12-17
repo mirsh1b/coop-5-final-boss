@@ -1,9 +1,11 @@
 extends MeshInstance3D
 ## World-space floor marker with separate high-contrast border and filled shape.
 const Draw = preload("res://enemies/warning_geometry.gd")
+const FOOTPRINT_FIELDS := [&"shape", &"pos", &"end", &"radius", &"angle", &"width", &"forward", &"support", &"flavor"]
 var _fill := StandardMaterial3D.new()
 var _edge := StandardMaterial3D.new()
-var _signature := ""
+var _last_intent: Dictionary = {}
+var _tint := Color.WHITE
 
 
 func _ready() -> void:
@@ -23,21 +25,31 @@ func update_marker(intent: Dictionary, progress: float) -> void:
 	if not is_inside_tree():
 		return
 	if intent.is_empty():
-		hide()
-		_signature = ""
+		if visible:
+			hide()
+			_last_intent = {}
 		return
-	var supportive: bool = bool(intent.get("support", false))
-	var color := Color("80e4c5") if supportive else Color("f96569")
-	if str(intent.get("flavor", "")) in ["ice", "moon"] and not supportive:
-		color = Color("ef8dcc")
-	_fill.albedo_color = Color(color.r, color.g, color.b, lerpf(0.16, 0.36, clampf(progress, 0.0, 1.0)))
-	_edge.albedo_color = Color(color.r, color.g, color.b, 0.91)
-	var signature: String = str([intent.get("shape"), intent.get("pos"), intent.get("end"), intent.get("radius"),
-		intent.get("angle"), intent.get("width"), intent.get("forward"), supportive, intent.get("flavor")])
-	if signature != _signature:
-		_signature = signature
-		_reset_mesh(intent)
-	show()
+	# The host usually presents precisely the same intent for many ticks;
+	# the guest receives equivalent dictionaries in fresh snapshots. Native
+	# value comparison avoids rebuilding a formatted string of 3D vectors
+	# at render/physics rate. Keep a copy to catch in-place geometry edits.
+	if intent != _last_intent:
+		var changed := not visible
+		if not changed:
+			for key: StringName in FOOTPRINT_FIELDS:
+				if intent.get(key) != _last_intent.get(key):
+					changed = true
+					break
+		_last_intent = intent.duplicate()
+		if changed:
+			var supportive := bool(intent.get("support", false))
+			_tint = Color("80e4c5") if supportive else Color("f96569")
+			if not supportive and str(intent.get("flavor", "")) in ["ice", "moon"]:
+				_tint = Color("ef8dcc")
+			_edge.albedo_color = Color(_tint, 0.91)
+			_reset_mesh(intent)
+			show()
+	_fill.albedo_color = Color(_tint, lerpf(0.16, 0.36, clampf(progress, 0.0, 1.0)))
 
 
 func _reset_mesh(intent: Dictionary) -> void:

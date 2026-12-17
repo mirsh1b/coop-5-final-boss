@@ -47,7 +47,7 @@ func _play(clip: StringName, blend: float) -> bool:
 	return true
 
 
-func pose(delta: float, measured_speed: float, windup: float, winding: bool, hurt: float, kneeling: bool, dead: bool) -> void:
+func pose(delta: float, measured_speed: float, windup: float, winding: bool, hurt: float, kneeling: bool, dead: bool, released: bool = false) -> void:
 	var dt: float = clampf(delta, 0, 0.15)
 	_speed = lerpf(_speed, clampf(measured_speed, 0, 9.0), 1.0 - exp(-13.5 * dt))
 	if (dead or kneeling) and _play(&"death", 0.10):
@@ -71,7 +71,15 @@ func pose(delta: float, measured_speed: float, windup: float, winding: bool, hur
 		# A stun keeps that progress fixed instead of letting the hand finish the hit.
 		_player.advance(minf(dt, maxf(0.0, animation.length - _player.current_animation_position - 0.002)))
 		_player.seek(clampf(windup, 0, 1) * contact, true)
-		_follow = minf(0.27, maxf(0, animation.length - contact - 0.004))
+		_follow = 0.0
+		return
+	if released and _play(_attack, 0.0):
+		# A physics step may cross the end from (say) 88% rather than
+		# sampling exactly 100%. Land on the authored contact either way.
+		var clip := _player.get_animation(_attack)
+		var contact := minf(float(_timing[0]), clip.length - 0.004)
+		_player.seek(contact, true)
+		_follow = minf(0.27, maxf(0.0, clip.length - contact - 0.004))
 		return
 	if _follow > 0 and _active == _attack and hurt < 0.16:
 		_follow = maxf(0, _follow - dt)

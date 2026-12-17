@@ -59,6 +59,20 @@ func _init(chosen_character: String = "vulkan") -> void:
 	_recipes = Catalog.resonances()
 	_feature_support = _kit_features(_variants)
 
+## Called only for a host-validated mastery selection before the first wave. This
+## occupies the original action slot; no extra card, stat, relic or pick is awarded.
+func install_mastery_opening(variant_id: String) -> bool:
+	if variant_id.is_empty() or _revision != 0 or _completed_wave != 0 or not _variants.is_empty():
+		return false
+	for rule: Dictionary in Catalog.mastery_openings(character_id):
+		if str(rule.id) == variant_id:
+			_variants[str(rule.slot)] = variant_id
+			_feature_support = _kit_features(_variants)
+			_revision += 1
+			_invalidate_stats()
+			return true
+	return false
+
 static func milestones(max_waves: int) -> Array[int]:
 	if max_waves > 0 and max_waves <= 15:
 		return [AWAKEN_AFTER, 8, 12]
@@ -149,6 +163,32 @@ func _links_for_upgrade(id: String) -> Array[Dictionary]:
 			links.append(_resonance_label(recipe))
 	return links
 
+## Cards that are exactly one pick from a new, mechanically effective link. The dealer
+## still has to enforce pack, character, wave, stack and rarity eligibility itself.
+func resonance_finishers() -> Dictionary:
+	var candidates: Dictionary = {}
+	for recipe: Dictionary in _recipes:
+		var heroes: Array = recipe.get("characters", [])
+		if not heroes.is_empty() and not heroes.has(character_id):
+			continue
+		var missing := ""
+		var debt := 0
+		for id: String in recipe.get("requires", {}):
+			var needed := maxi(0, int(recipe.requires[id]) - owned_count(id))
+			if needed > 0:
+				missing = id
+				debt += needed
+		if debt == 1:
+			candidates[missing] = true
+	for id: String in candidates.keys():
+		# An ordinary card may still help the build while its advertised combo
+		# bonus is completely saturated, or was lost with a replaced ability.
+		var before_link := _calculate(id, false, false)
+		var after_link := _calculate(id, false)
+		if not _material_gain(before_link, after_link):
+			candidates.erase(id)
+	return candidates
+
 func owned_count(id: String) -> int:
 	return int(_owned.get(id, 0))
 
@@ -168,7 +208,7 @@ func _limit(key: String, value: float, temporary: bool = false) -> float:
 		range_pair = TEMPORARY_LIMITS[key]
 	return clampf(value, range_pair.x, range_pair.y)
 
-func _calculate(extra_id: String = "", include_boon: bool = true) -> Dictionary:
+func _calculate(extra_id: String = "", include_boon: bool = true, include_new_links: bool = true) -> Dictionary:
 	var multipliers: Dictionary = {}
 	var increments: Dictionary = {}
 	if _awakened:
@@ -183,7 +223,7 @@ func _calculate(extra_id: String = "", include_boon: bool = true) -> Dictionary:
 	ids.sort()
 	for id: Variant in ids:
 		_accumulate(multipliers, increments, Catalog.get_upgrade(str(id)), int(counts[id]))
-	for recipe: Dictionary in _active_resonances(counts):
+	for recipe: Dictionary in _active_resonances(counts if include_new_links else _owned):
 		_accumulate(multipliers, increments, recipe)
 	var support: Dictionary = _feature_support
 	if not extra_id.is_empty():
@@ -267,31 +307,37 @@ func can_apply_definition(upgrade: Dictionary, completed_wave: int = -1) -> bool
 		return not _relics.has(relic) and not Catalog.get_relic(relic).is_empty()
 	# Do not show a permanent card once all its effective stats have reached their caps.
 	# Compare the true stack solution (not a rounded UI preview) even for mixed trade-offs.
-	var mul: Dictionary = upgrade.get("multiply", {})
 	var inc: Dictionary = upgrade.get("add", {})
 	for key: String in STYLE_FEATURES:
 		# Once the hero gave up the relevant cast, don't offer a card with an advertised dead bonus.
 		if not _feature_support.get(key, false) and float(inc.get(key, 0)) > 0.0:
 			return false
-	var before: Dictionary = _base_values()
-	var after: Dictionary = _calculate(id, false)
-	for key: Variant in mul:
-		if not before.has(key):
-			continue
-		var factor: float = float(mul[key])
-		if factor < 1.0 and key == "cooldown" and float(after[key]) < float(before[key]) - .00001:
+	return _material_gain(_base_values(), _calculate(id, false))
+
+## A paid choice must change today's kit, not merely move a capped float. Read actual
+## post-cap totals, including any newly triggered resonance. Each branch is a different
+## use in play: uptime, survivable incoming damage, expected crits, economy or bodies.
+static func _material_gain(before: Dictionary, after: Dictionary) -> bool:
+	const E := 0.00001
+	for key: String in ["damage", "radius", "move", "health"]:
+		if float(after[key]) >= float(before[key]) * 1.05 - E:
 			return true
-		if factor > 1.0 and key != "cooldown" and float(after[key]) > float(before[key]) + .00001:
+	if float(after.gold) >= float(before.gold) * 1.08 - E or float(after.scale) >= float(before.scale) * 1.08 - E:
+		return true
+	if float(after.cooldown) <= float(before.cooldown) * .95 + E:
+		return true
+	var damage_taken := 1.0 - float(after.armor)
+	var old_damage_taken := 1.0 - float(before.armor)
+	if damage_taken <= old_damage_taken * .95 + E or float(after.health) / damage_taken >= float(before.health) / old_damage_taken * 1.05 - E:
+		return true
+	for key: String in INTEGER_KEYS:
+		if int(after[key]) > int(before[key]):
 			return true
-	for key: Variant in inc:
-		if before.has(key) and float(inc[key]) > 0.0 and float(after[key]) > float(before[key]) + .00001:
-			return true
-	if not _links_for_upgrade(id).is_empty():
-		for key: Variant in before:
-			var delta: float = float(after[key]) - float(before[key])
-			if (key == "cooldown" and delta < -.00001) or (key != "cooldown" and delta > .00001):
-				return true
-	return false
+	var crit_average := 1.0 + float(after.crit_chance) * (float(after.crit_power) - 1.0)
+	var base_crit_average := 1.0 + float(before.crit_chance) * (float(before.crit_power) - 1.0)
+	if crit_average >= base_crit_average * 1.05 - E:
+		return true
+	return float(after.lifesteal) - float(before.lifesteal) >= .02 - E or float(after.double_cast) - float(before.double_cast) >= .05 - E or float(after.berserk) - float(before.berserk) >= .06 - E
 
 static func _signed(value: float) -> String:
 	return ("+" if value >= 0.0 else "−") + ("%.1f" % absf(value)).trim_suffix(".0").replace(".", ",")

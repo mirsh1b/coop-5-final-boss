@@ -115,6 +115,13 @@ func _check_cache(cone: Dictionary) -> void:
 	turned["forward"] = -Vector3(cone["forward"])
 	warning.update_marker(turned, 0.93)
 	_check(warning.mesh != first, "same center and angle but new direction invalidates the drawing cache")
+	var second := warning.mesh
+	turned["damage"] = 801.0
+	warning.update_marker(turned, 0.99)
+	_check(warning.mesh == second, "nonvisual payload change does not rebuild geometry")
+	turned["angle"] = 0.5 * float(turned["angle"])
+	warning.update_marker(turned, 0.99)
+	_check(warning.mesh != second, "in-place footprint edits invalidate the cached geometry")
 	warning.queue_free()
 
 

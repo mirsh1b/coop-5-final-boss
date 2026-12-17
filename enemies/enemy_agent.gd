@@ -81,6 +81,10 @@ var _role_tag := "idle"
 var _remote_goal := Vector3.ZERO
 var _remote_yaw := 0.0
 var _received := false
+# Presentation only. Recovery reacts to a confirmed end, never to a local
+# prediction of damage. No extra network field or combat timer is needed.
+var _proxy_released := false
+var _proxy_frame_age := 0.0
 
 
 func configure(spec: Dictionary, targets: Callable = Callable(), hurt_player: Callable = Callable()) -> void:
@@ -754,11 +758,13 @@ func step_host(delta: float) -> void:
 		return
 
 	if not _intent.is_empty():
+		var released := false
 		if _stun <= 0.0:
 			_intent_time -= dt
 			if _intent_time <= 0.0:
 				_land_cast()
-		_present(dt, _travel(dt, Vector3.ZERO, 0))
+				released = true
+		_present(dt, _travel(dt, Vector3.ZERO, 0), released)
 		return
 	_cooldown = maxf(0.0, _cooldown - dt)
 	_thought -= dt
@@ -803,10 +809,10 @@ func step_host(delta: float) -> void:
 	_present(dt, travelled)
 
 
-func _present(delta: float, moved: float) -> void:
+func _present(delta: float, moved: float, released: bool = false) -> void:
 	var windup: float = 0.0 if _intent.is_empty() else clampf(1.0 - _intent_time / maxf(0.01, float(_intent.get("duration", 1.0))), 0, 1)
 	if _skin != null:
-		_skin.call("pose", delta, moved, windup, boss_phase, _hurt, twin_down, _dead, not _intent.is_empty())
+		_skin.call("pose", delta, moved, windup, boss_phase, _hurt, twin_down, _dead, not _intent.is_empty(), released)
 	if _marker != null:
 		_marker.call("update_marker", _intent, windup)
 	if _ward_left > 0 and _ward_visual == null and is_inside_tree():
@@ -853,10 +859,17 @@ func apply_snapshot(data: Dictionary) -> void:
 	twin_down = bool(data.get("twin_down", false))
 	twin_wait = float(data.get("twin_wait", 0.0))
 	_hurt = maxf(0, float(data.get("hurt", 0.0)))
+	var previous_phase := boss_phase
 	boss_phase = clampi(int(data.get("boss_phase", data.get("phase", 1))), 1, 3)
 	_role_tag = str(data.get("mode", "idle"))
 	var incoming: Variant = data.get("telegraph", {})
+	var was_winding := not _intent.is_empty()
 	_intent = incoming.duplicate(true) if incoming is Dictionary else {}
+	if not _intent.is_empty() or _dead or twin_down or previous_phase != boss_phase:
+		_proxy_released = false
+	elif was_winding:
+		_proxy_released = true
+	_proxy_frame_age = 0.0
 	_intent_time = maxf(0, float(data.get("windup", 0)))
 	_ward_left = 0.0
 	var ward: Variant = data.get("ward", {})
@@ -879,7 +892,11 @@ func _process(delta: float) -> void:
 	rotation.y = lerp_angle(rotation.y, _remote_yaw, blend)
 	_hurt = maxf(0, _hurt - delta)
 	_ward_left = maxf(0.0, _ward_left - delta)
+	_proxy_frame_age += delta
 	_intent_time = maxf(0, _intent_time - delta)
-	if _intent_time <= 0.0:
+	# A stun can hold the cast: wait for the next host snapshot before
+	# playing its release. Don't leave a stale marker on a dead connection.
+	if _intent_time <= 0.0 and _proxy_frame_age > 0.24:
 		_intent.clear()
-	_present(delta, before.distance_to(_pos()))
+	_present(delta, before.distance_to(_pos()), _proxy_released)
+	_proxy_released = false

@@ -30,7 +30,7 @@ func _initialize() -> void:
 	var history: Dictionary = clean.award_run(normal)
 	_check(history.ok and history.crystals == 39 and history.xp == 590 and history.profile.crystals == 87, "stats don't alter established economy")
 	_check(history.profile.nightmare_unlocked and not history.has("new_unlocks"), "legacy victory already unlocked Nightmare, do not announce it again on migration")
-	_check(_value(history.profile, "best_damage") == 12401 and _value(history.profile, "best_healing") == 1004 and _value(history.profile, "best_revives") == 1, "correct record rounded from real per-seat metrics")
+	_check(_value(history.profile, "best_damage") == 12400 and _value(history.profile, "best_healing") == 1004 and _value(history.profile, "best_revives") == 1, "whole HP actually reached in personal records")
 	_check(_value(history.profile, "fastest_quick") == 892 and _goal(history.profile, "twelve_minutes").unlocked, "combat seconds, rounded up, meet the real record")
 	_check(_goal(history.profile, "trio_of_duets").progress == 1 and _goal(history.profile, "three_masks").progress == 1, "won with a recorded distinct boss pair")
 	_check(not _goal(history.profile, "unscathed").unlocked, "downs avoid flawless badge")
@@ -46,7 +46,7 @@ func _initialize() -> void:
 	var second: Dictionary = clean.award_run(modified)
 	_check(second.ok and _goal(second.profile, "classic_clear").unlocked and _goal(second.profile, "hard_clear").unlocked, "normal, classic and hard milestones are separate real results")
 	_check(_goal(second.profile, "trio_of_duets").progress == 1, "mirroring positions doesn't invent a new pair")
-	_check(_value(second.profile, "best_damage") == 12401 and _value(second.profile, "best_revives") == 1 and not _goal(second.profile, "unscathed").unlocked, "unknown/non-finite metrics don't poison the valid wallet or fake flawlessness")
+	_check(_value(second.profile, "best_damage") == 12400 and _value(second.profile, "best_revives") == 1 and not _goal(second.profile, "unscathed").unlocked, "unknown/non-finite metrics don't poison the valid wallet or fake flawlessness")
 	var third: Dictionary = _receipt("earned-3", "gromm", "quick", 4, 15)
 	third["partner_boss"] = "mortis"
 	third["stats"] = {"downs": 0}
@@ -76,6 +76,24 @@ func _initialize() -> void:
 	var exact: Dictionary = _receipt("normal-exact", "vulkan", "quick", 2, 15)
 	exact["active_seconds"] = 900.0
 	_check(_goal(timing.award_run(exact).profile, "twelve_minutes").unlocked, "exact Normal threshold earned")
+	var mirror: Dictionary = _receipt("legal-mirror", "vulkan", "quick", 2, 15)
+	mirror["partner_boss"] = "vulkan"
+	mirror["stats"] = {"damage":11999.75, "healing":999.9}
+	var shared: Dictionary = timing.award_run(mirror)
+	_check(_goal(shared.profile, "trio_of_duets").progress == 1, "two of the same boss are one genuine duet")
+	_check(not _goal(shared.profile, "battle_surgeon").unlocked and not _goal(shared.profile, "storm_of_steel").unlocked, "near misses do not round up into threshold badges")
+	var saved_mirror: Dictionary = Profile.new(speed_path).load_from_disk()
+	_check(_goal(saved_mirror, "trio_of_duets").progress == 1, "legal mirror survives save/reload")
+	mirror.run_id = "legal-mirror-again"
+	var repeated: Dictionary = timing.award_run(mirror)
+	_check(_goal(repeated.profile, "trio_of_duets").progress == 1, "same duet on another run is still one composition")
+	var roster: Dictionary = timing.purchase("hero.gromm")
+	var bought_badges: Array = (roster.new_achievements as Array).map(func(badge: Dictionary) -> String: return str(badge.id))
+	_check(bought_badges == ["new_face"] and roster.name == "Громм", "first paid hero reports the newly earned badge in that same transaction")
+	var credit_again: Dictionary = timing.purchase("hero.gromm")
+	_check(not credit_again.ok and not credit_again.has("new_achievements"), "retrying a purchase cannot re-announce or re-spend")
+	var after_shop: Dictionary = timing.award_run(_receipt("after-shop", "gromm", "quick", 2, 15))
+	_check(not (after_shop.new_achievements as Array).any(func(badge: Dictionary) -> bool: return badge.id == "new_face"), "later game cannot duplicate the purchase award")
 	var corrupt: String = '{"version":1,"crystals":100,"career":{"modes":{"quick":{"wins":1,"runs":0}}}}'
 	_write(damaged_path, corrupt)
 	var damaged: Profile = Profile.new(damaged_path)

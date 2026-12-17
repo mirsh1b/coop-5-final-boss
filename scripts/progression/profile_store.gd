@@ -31,7 +31,7 @@ func _init(path: String = PATH, draft_packs_enabled: bool = true) -> void:
 	_state = _fresh()
 
 static func _fresh() -> Dictionary:
-	return {"version": VERSION, "crystals": 0, "mastery": {}, "unlocks": [], "equipped_packs": [], "total_runs": 0, "wins": 0, "receipts": [], "career": Career.fresh()}
+	return {"version": VERSION, "crystals": 0, "mastery": {}, "unlocks": [], "equipped_packs": [], "opening_styles": {}, "total_runs": 0, "wins": 0, "receipts": [], "career": Career.fresh()}
 
 static func _valid_id(id: String, limit: int = 90) -> bool:
 	if id.is_empty() or id.length() > limit:
@@ -180,6 +180,15 @@ func _read_disk() -> Dictionary:
 				return {"ok": false, "error": "profile_unreadable"}
 			row[field] = int(number)
 		state.mastery[boss] = row
+	var starters: Variant = raw.get("opening_styles", {})
+	if not starters is Dictionary or starters.size() > 64:
+		return {"ok": false, "error": "profile_unreadable"}
+	for hero: Variant in starters:
+		var style: Variant = starters[hero]
+		if not hero is String or not _valid_id(hero, 48) or not style is String or not _valid_id(style, 48):
+			return {"ok": false, "error": "profile_unreadable"}
+		# Preserve an unrecognized well-formed preference, but never activate it.
+		state.opening_styles[hero] = style
 	var career: Dictionary = Career.normalize(raw.get("career", {}))
 	if career.is_empty():
 		return {"ok": false, "error": "profile_unreadable"}
@@ -210,9 +219,43 @@ static func _mastery_summary(raw: Dictionary) -> Dictionary:
 			"milestone": milestone}
 	return values
 
+static func _can_select_in(state: Dictionary, hero: String) -> bool:
+	var spec: Dictionary = Catalog.get_character(hero)
+	return bool(spec.get("enabled", false)) and (bool(spec.get("starter", false)) or state.unlocks.has("hero." + hero))
+
+static func _opening_allowed(state: Dictionary, hero: String, option: Dictionary) -> bool:
+	if not _can_select_in(state, hero):
+		return false
+	var required_pack := str(option.get("requires_pack", ""))
+	return int(state.mastery.get(hero, {}).get("xp", 0)) >= xp_for_level(int(option.level)) and (required_pack.is_empty() or state.unlocks.has(required_pack))
+
+## Only the explicitly selected, eligible openings leave this computer. The peer
+## never receives wallet, mastery totals, or unselected options.
+func opening_styles() -> Dictionary:
+	var out: Dictionary = {}
+	if not _read_error.is_empty():
+		return out
+	for hero: String in _state.opening_styles:
+		for option: Dictionary in Catalog.mastery_openings(hero):
+			if str(option.id) == str(_state.opening_styles[hero]) and _opening_allowed(_state, hero, option):
+				out[hero] = str(option.id)
+	return out
+
 func summary() -> Dictionary:
 	var values: Dictionary = _mastery_summary(_state.mastery)
 	var goods: Array[Dictionary] = read_meta_catalog(_draft_packs_enabled)
+	var pack_labels: Dictionary = {}
+	for item: Dictionary in goods:
+		if item.category == "draft_pack":
+			pack_labels[str(item.id)] = str(item.name)
+	var starts: Dictionary = opening_styles()
+	for hero: String in values:
+		var options := Catalog.mastery_openings(hero)
+		for option: Dictionary in options:
+			option["available"] = _read_error.is_empty() and _opening_allowed(_state, hero, option)
+			option["pack_missing"] = str(pack_labels.get(option.requires_pack, "")) if not _state.unlocks.has(option.requires_pack) else ""
+		values[hero]["openings"] = options
+		values[hero]["opening_style"] = str(starts.get(hero, ""))
 	for item: Dictionary in goods:
 		item["unlocked"] = is_unlocked(str(item.id))
 		item["equipped"] = (_state.equipped_packs as Array).has(str(item.id))
@@ -280,11 +323,25 @@ func _write_locked(state: Dictionary) -> bool:
 		return false
 	return true
 
-func _finish_success(candidate: Dictionary, result: Dictionary) -> Dictionary:
+func _earned_ids(state: Dictionary) -> Dictionary:
+	var ids: Dictionary = {}
+	var goals: Dictionary = Career.summarize(state, _mastery_summary(state.mastery))
+	for goal: Dictionary in goals.achievements:
+		if bool(goal.unlocked):
+			ids[str(goal.id)] = true
+	return ids
+
+func _finish_success(candidate: Dictionary, result: Dictionary, earned_before: Variant = null) -> Dictionary:
 	_state = candidate
 	_read_error = ""
 	var view: Dictionary = summary()
 	result["profile"] = view
+	if earned_before is Dictionary:
+		var earned_now: Array[Dictionary] = []
+		for goal: Dictionary in view.career.achievements:
+			if bool(goal.unlocked) and not earned_before.has(str(goal.id)):
+				earned_now.append({"id": str(goal.id), "name": str(goal.name)})
+		result["new_achievements"] = earned_now
 	changed.emit(view.duplicate(true))
 	return result
 
@@ -314,6 +371,7 @@ func purchase(id: String) -> Dictionary:
 		DirAccess.remove_absolute(lock_path)
 		_state = candidate
 		return {"ok": false, "error": "not_enough_crystals"}
+	var earned_before: Dictionary = _earned_ids(candidate)
 	candidate.crystals = int(candidate.crystals) - cost
 	candidate.unlocks.append(id)
 	var equipped: bool = str(item.get("category", "")) == "draft_pack" and (candidate.equipped_packs as Array).size() < EQUIPPED_PACK_SLOTS
@@ -323,7 +381,7 @@ func purchase(id: String) -> Dictionary:
 	DirAccess.remove_absolute(lock_path)
 	if not written:
 		return {"ok": false, "error": "write_failed"}
-	return _finish_success(candidate, {"ok": true, "id": id, "cost": cost, "equipped": equipped})
+	return _finish_success(candidate, {"ok": true, "id": id, "name": str(item.name), "cost": cost, "equipped": equipped}, earned_before)
 
 func set_draft_pack(id: String, enabled: bool) -> Dictionary:
 	var known: bool = false
@@ -363,6 +421,42 @@ func set_draft_pack(id: String, enabled: bool) -> Dictionary:
 		return {"ok": false, "error": "write_failed"}
 	return _finish_success(candidate, {"ok": true, "id": id, "equipped": enabled})
 
+## One mutually exclusive starting move per boss. The empty ID restores the base
+## kit. Validate against disk under the same lock as awards and shop purchases.
+func set_opening_style(hero: String, requested: String) -> Dictionary:
+	if not Catalog.is_enabled(hero):
+		return {"ok": false, "error": "unknown_boss"}
+	var lock_path: String = _lock()
+	if lock_path.is_empty():
+		return {"ok": false, "error": "profile_busy"}
+	var disk: Dictionary = _read_disk()
+	if not disk.ok:
+		DirAccess.remove_absolute(lock_path)
+		_read_error = str(disk.error)
+		return disk
+	var candidate: Dictionary = disk.profile
+	var allowed: bool = requested.is_empty() and _can_select_in(candidate, hero)
+	for option: Dictionary in Catalog.mastery_openings(hero):
+		if requested == str(option.id) and _opening_allowed(candidate, hero, option):
+			allowed = true
+	if not allowed:
+		DirAccess.remove_absolute(lock_path)
+		return {"ok": false, "error": "opening_locked"}
+	if str(candidate.opening_styles.get(hero, "")) == requested:
+		DirAccess.remove_absolute(lock_path)
+		_state = candidate
+		_read_error = ""
+		return {"ok": true, "opening_style": requested, "profile": summary()}
+	if requested.is_empty():
+		candidate.opening_styles.erase(hero)
+	else:
+		candidate.opening_styles[hero] = requested
+	var written: bool = _write_locked(candidate)
+	DirAccess.remove_absolute(lock_path)
+	if not written:
+		return {"ok": false, "error": "write_failed"}
+	return _finish_success(candidate, {"ok": true, "opening_style": requested})
+
 func award_run(receipt: Dictionary) -> Dictionary:
 	var reward: Dictionary = reward_for(receipt)
 	if not reward.ok:
@@ -383,11 +477,7 @@ func award_run(receipt: Dictionary) -> Dictionary:
 	if (candidate.receipts as Array).size() >= MAX_RECEIPTS:
 		DirAccess.remove_absolute(lock_path)
 		return {"ok": false, "error": "receipt_history_full"}
-	var before_goals: Dictionary = Career.summarize(candidate, _mastery_summary(candidate.mastery))
-	var earned_before: Dictionary = {}
-	for goal: Dictionary in before_goals.achievements:
-		if bool(goal.unlocked):
-			earned_before[str(goal.id)] = true
+	var earned_before: Dictionary = _earned_ids(candidate)
 	var id: String = str(reward.boss)
 	var progress: Dictionary = candidate.mastery.get(id, {"xp": 0, "runs": 0, "best_wave": 0})
 	var previous: int = int(progress.get("xp", 0))
@@ -406,12 +496,6 @@ func award_run(receipt: Dictionary) -> Dictionary:
 			if not inherited_win:
 				reward["new_unlocks"] = ["difficulty.nightmare"]
 	Career.record(candidate.career, reward, receipt)
-	var earned_now: Array[Dictionary] = []
-	var after_goals: Dictionary = Career.summarize(candidate, _mastery_summary(candidate.mastery))
-	for goal: Dictionary in after_goals.achievements:
-		if bool(goal.unlocked) and not earned_before.has(str(goal.id)):
-			earned_now.append({"id": str(goal.id), "name": str(goal.name)})
-	reward["new_achievements"] = earned_now
 	candidate.receipts.append(str(reward.run_id))
 	var written: bool = _write_locked(candidate)
 	DirAccess.remove_absolute(lock_path)
@@ -419,4 +503,9 @@ func award_run(receipt: Dictionary) -> Dictionary:
 		return {"ok": false, "error": "write_failed"}
 	reward["xp"] = int(progress.xp) - previous
 	reward["mastery_level"] = mastery_level(int(progress.xp))
-	return _finish_success(candidate, reward)
+	var new_openings: Array[String] = []
+	for option: Dictionary in Catalog.mastery_openings(id):
+		if previous < xp_for_level(int(option.level)) and _opening_allowed(candidate, id, option):
+			new_openings.append(str(option.name))
+	reward["new_openings"] = new_openings
+	return _finish_success(candidate, reward, earned_before)

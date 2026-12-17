@@ -21,6 +21,24 @@ static func _read(path: String) -> Dictionary:
 		_cache[path] = parsed
 	return _cache[path]
 
+## Native alternate casts that can be chosen before a run. A start is a replacement,
+## never a copy of a card's scalar effects or a skill added on top of the original.
+static func mastery_openings(id: String) -> Array[Dictionary]:
+	var rows: Array[Dictionary] = []
+	var character: Dictionary = _read(CHARACTER_PATH).get("characters", {}).get(id, {})
+	var keys := {"primary":"ЛКМ", "special":"ПКМ", "q":"Q", "e":"E", "ultimate":"R", "dash":"Shift"}
+	for rule: Dictionary in character.get("mastery_openings", []):
+		var variant := str(rule.get("variant", ""))
+		var option: Dictionary = character.get("alternates", {}).get(variant, {})
+		var slot := str(option.get("slot", ""))
+		var base: Dictionary = character.get("abilities", {}).get(slot, {})
+		var cast: Dictionary = option.get("ability", {})
+		if not bool(option.get("enabled", false)) or not SLOTS.has(slot) or base.is_empty() or cast.is_empty() or str(cast.get("style", "")) == str(base.get("style", "")):
+			continue
+		rows.append({"id":variant, "level":int(rule.level), "requires_pack":str(rule.get("requires_pack", "")),
+			"slot":slot, "key":str(keys[slot]), "from":str(base.label), "name":str(cast.label), "description":str(option.get("description", ""))})
+	return rows
+
 static func has_character(id: String) -> bool:
 	var catalog: Dictionary = _read(CHARACTER_PATH).get("characters", {})
 	return catalog.has(id)

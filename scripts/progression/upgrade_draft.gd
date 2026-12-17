@@ -7,6 +7,8 @@ const BuildModel = preload("res://scripts/progression/run_build.gd")
 const ORDER: Array[String] = ["common", "uncommon", "rare", "epic", "legendary"]
 const WEIGHTS: Array[int] = [50, 25, 15, 8, 2]
 const CHOICES: int = 3
+const LINK_INTERVAL := 4
+const FIRST_LINK_BREAK := 3
 
 var _seed: int = 1
 var _run_key: String = ""
@@ -103,6 +105,21 @@ func _focused(pool: Array[Dictionary], used_families: Array[String], completed_w
 					preferred.append(def)
 	return preferred if not preferred.is_empty() else available
 
+## This is an option, not an extra pick or a rarity promotion. Keep the two natural
+## alternatives and their family diversity, especially the first/timeout card.
+func _link_alternative(rolled: Dictionary, allowed: Array[Dictionary], shown: Array[Dictionary], build: BuildModel, rng: RandomNumberGenerator) -> Dictionary:
+	var finishers := build.resonance_finishers()
+	if finishers.is_empty() or finishers.has(rolled.id):
+		return rolled
+	for card: Dictionary in shown:
+		if finishers.has(card.id):
+			return rolled
+	var matched: Array[Dictionary] = []
+	for candidate: Dictionary in allowed:
+		if candidate.rarity == rolled.rarity and finishers.has(candidate.id):
+			matched.append(candidate)
+	return rolled if matched.is_empty() else matched[rng.randi_range(0, matched.size() - 1)]
+
 func open_offer(seat: int, completed_wave: int, build: BuildModel, unlock_ids: Array = []) -> Dictionary:
 	if seat not in [0, 1] or completed_wave < 1 or not is_instance_valid(build):
 		return {}
@@ -138,6 +155,8 @@ func open_offer(seat: int, completed_wave: int, build: BuildModel, unlock_ids: A
 			break
 		var allowed: Array[Dictionary] = _focused(current_pool, families, completed_wave, slot)
 		var chosen: Dictionary = _weighted(allowed, rng)
+		if slot == CHOICES - 1 and completed_wave % LINK_INTERVAL == FIRST_LINK_BREAK and not pool.is_empty():
+			chosen = _link_alternative(chosen, allowed, cards, build, rng)
 		var card: Dictionary = Catalog.card_summary(str(chosen.id))
 		if not card.is_empty():
 			card.merge(build.preview_upgrade(str(chosen.id)), true)

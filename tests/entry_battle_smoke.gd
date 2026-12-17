@@ -28,6 +28,10 @@ var kind_start: int
 var shop_attempted := false
 var requested_arena := "citadel"
 var comfort_done := false
+var rejoin_clock := -1.0
+var rejoin_combat_clock := -1.0
+var rejoin_digits := {}
+var rejoin_cleared := false
 
 func _ready() -> void:
 	var argv := OS.get_cmdline_user_args()
@@ -36,7 +40,10 @@ func _ready() -> void:
 		return
 	role = argv[0]
 	port = int(argv[1])
-	requested_arena = "frostkeep" if OS.get_environment("BB_TEST_ARENA") == "frostkeep" else "citadel"
+	var selected_arena := OS.get_environment("BB_TEST_ARENA")
+	if not selected_arena.is_empty():
+		check(Lan.available_arenas().has(selected_arena), "requested test arena is actually installed")
+		requested_arena = selected_arena
 	if role == "host" and OS.get_environment("BB_TEST_COMFORT") == "1":
 		var older := ConfigFile.new()
 		older.set_value("older_release", "keep", "present")
@@ -87,6 +94,7 @@ func _process(step: float) -> void:
 		return
 	if not session_live:
 		return
+	_check_rejoin_clock()
 	if role == "host" and paused_at >= 0.0 and not confirmed_pause and not Lan.seat_connected(1):
 		var w: Dictionary = received.get("wave", {})
 		var elapsed := float(w.get("active_elapsed", -99.0))
@@ -185,7 +193,6 @@ func _frame(state: Dictionary) -> void:
 		print("ENTRY WAVE TWO")
 		if role == "return":
 			print("ENTRY RETURN SAW SAME WAVE")
-			get_tree().create_timer(2.5, true, false, true).timeout.connect(func(): game.call("request_quit"))
 
 func _comfort_probe() -> void:
 	var match_node: Variant = game.get_node_or_null("LanMatch")
@@ -273,13 +280,44 @@ func _offer(record: Dictionary) -> void:
 func _seat(idx: int, connected: bool) -> void:
 	if role != "host" or idx != 1 or not wave_two:
 		return
-	if not connected and paused_at < 0.0:
+	if not connected and rejoin_cleared:
+		game.request_quit.call_deferred()
+	elif not connected and paused_at < 0.0:
 		paused_at = float(received.get("wave", {}).get("active_elapsed", 0.0))
 		once["pause"] = clock
 		print("ENTRY GUEST GAP")
 	elif connected and confirmed_pause:
 		print("ENTRY EXACT SEAT REJOIN")
-		get_tree().create_timer(4.0, true, false, true).timeout.connect(func(): game.call("request_quit"))
+		# Each side exits after independently observing the hold and live resume.
+
+func _check_rejoin_clock() -> void:
+	var scene: Variant = game.get_node_or_null("LanMatch")
+	if not is_instance_valid(scene) or not wave_two or rejoin_cleared:
+		return
+	var seconds := float(received.get("rejoin_seconds", 0.0))
+	var wave: Dictionary = received.get("wave", {})
+	var timeline := float(wave.get("active_elapsed", 0.0))
+	var sim := float(received.get("combat", {}).get("t", 0.0))
+	if seconds > 0.0:
+		if rejoin_clock < 0.0:
+			rejoin_clock = timeline
+			rejoin_combat_clock = sim
+		check(is_equal_approx(timeline, rejoin_clock) and is_equal_approx(sim, rejoin_combat_clock),
+			"neither the director nor actor simulation spends time during shared rejoin grace")
+		check(not bool(scene._last_input_enabled) and not bool(scene.combat.enabled) and Lan.world_pair_ready(),
+			"both real worlds are loaded while combat is held")
+		var n := ceili(seconds)
+		check(scene.hud._network.is_visible_in_tree() and str(scene.hud._network.text).contains("Бой через %d" % n),
+			"the readable local HUD displays countdown %d: text=%s visible=%s modal=%s offline=%s model=%s" % [n, scene.hud._network.text, scene.hud._network.is_visible_in_tree(), scene.hud._showing_modal, scene.hud._offline, scene.hud._model.get("rejoin_seconds")])
+		rejoin_digits[n] = true
+	elif rejoin_clock >= 0.0 and timeline > rejoin_clock + 0.18:
+		check(rejoin_digits.has(2) and rejoin_digits.has(1), "multiple countdown seconds reached this seat")
+		check(bool(scene.combat.enabled) and bool(scene._last_input_enabled) and sim > rejoin_combat_clock,
+			"the correct player's controls and combat resumed after the countdown")
+		rejoin_cleared = true
+		print("ENTRY SHARED RESUME ", role)
+		if role == "return":
+			get_tree().create_timer(0.35, true, false, true).timeout.connect(func(): game.call("request_quit"))
 
 func check(good: bool, reason: String) -> void:
 	if not good:
