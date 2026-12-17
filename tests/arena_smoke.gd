@@ -1,0 +1,82 @@
+extends SceneTree
+const Arena = preload("res://arena/stronghold.tscn")
+const Enemy = preload("res://enemies/enemy_agent.gd")
+var _stage: Node3D
+var _checks := 0
+var _errors := 0
+
+func _initialize() -> void:
+	call_deferred("_run")
+
+func _expect(ok: bool, why: String) -> void:
+	_checks += 1
+	if not ok:
+		_errors += 1
+		push_error(why)
+
+func _clear_at(p: Vector3, radius: float = 0.42) -> bool:
+	var sphere := SphereShape3D.new()
+	sphere.radius = radius
+	var query := PhysicsShapeQueryParameters3D.new()
+	query.shape = sphere
+	query.transform = Transform3D(Basis(), p + Vector3.UP * 0.69)
+	query.collision_mask = 1
+	return _stage.get_world_3d().direct_space_state.intersect_shape(query, 1).is_empty()
+
+func _run() -> void:
+	_stage = Arena.instantiate()
+	root.add_child(_stage)
+	await physics_frame
+	await physics_frame
+	var direct: PhysicsDirectSpaceState3D = _stage.get_world_3d().direct_space_state
+	var ray := PhysicsRayQueryParameters3D.create(Vector3(3, 3, 2), Vector3(3, -2, 2), 1)
+	var floor_hit := direct.intersect_ray(ray)
+	_expect(not floor_hit.is_empty() and absf((floor_hit.get("position", Vector3.INF) as Vector3).y) < 0.01, "foot level is exactly y=0")
+	_expect(_stage.player_spawn(0) == Vector3(-3, 0, 2) and _stage.player_spawn(1) == Vector3(3, 0, 2), "ordered player seats")
+	for lane in 8:
+		for slot in 8:
+			var p: Vector3 = _stage.spawn_at(lane, slot, 8)
+			_expect(_clear_at(p, 0.64), "large spawn shape clear in every ring lane")
+	var origin := Vector3(-9, 0, 7)
+	_expect(not _clear_at(origin), "physical column cover before destruction")
+	_expect(_stage.damage_at(origin, 0.7, 35).is_empty(), "weak hit not enough to destroy")
+	_expect(_stage.impact_terrain(origin, 0.8, 1.0) == [1], "king strength destroys covered column")
+	await physics_frame
+	await physics_frame
+	_expect(_clear_at(origin) and _stage.broken_prop_ids() == [1], "real collidable lane opens after break")
+	_expect(_stage.impact_terrain(origin, 0.8, 1.0).is_empty(), "no duplicate prop consequence")
+	_stage.reset_props()
+	await physics_frame
+	await physics_frame
+	_expect(not _clear_at(origin) and _stage.broken_prop_ids().is_empty(), "arena reset restores cover for next run")
+	_stage.set_host_mode(false)
+	_expect(_stage.impact_terrain(origin, 1.2, 1.0).is_empty(), "guest cannot author destruction")
+	_stage.apply_snapshot({"broken_props": [1], "milestone": 25})
+	await physics_frame
+	await physics_frame
+	_expect(_clear_at(origin) and _stage.broken_prop_ids() == [1], "guest collision follows authoritative rubble")
+	_expect(_stage.get_node("SkyGalleon").visible, "milestone ship has actual visible scene actor")
+	_stage.apply_snapshot({"broken_props": [], "milestone": 30})
+	await physics_frame
+	await physics_frame
+	_expect(not _clear_at(origin) and not _stage.get_node("SkyGalleon").visible, "snapshot restores stage and hides old landmark")
+	_stage.set_host_mode(true)
+	await _check_walk()
+	print("Stronghold: %d checks, %d failures" % [_checks, _errors])
+	quit(1 if _errors else 0)
+
+
+func _check_walk() -> void:
+	var enemy = Enemy.new()
+	var p := Vector3(-5, 0, 7)
+	enemy.configure({"kind": "swordsman", "id": 9, "pos": Vector3(-14, 0, 7)},
+		func() -> Array: return [{"id": 0, "position": p, "alive": true, "hp": 200, "max_hp": 200}],
+		Callable())
+	_stage.add_child(enemy)
+	var visited_side := false
+	for _i in 185:
+		await physics_frame
+		enemy.step_host(1.0 / 60.0)
+		visited_side = visited_side or absf(enemy.position.z - 7.0) > 0.52
+	_expect(visited_side, "enemy actually detours around a standing physical column")
+	_expect(enemy.position.distance_to(p) < 2.65, "enemy reaches readable attack range after detour")

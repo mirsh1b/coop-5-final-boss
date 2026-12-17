@@ -1,0 +1,17 @@
+{
+  "version": 1,
+  "resonances": [
+    {"id":"forge_counterpoint","name":"Пляска лавовых крыльев","description":"Пляска домны раскаляет Горячий горизонт: +12% к радиусу и +8% к урону.","characters":["vulkan"],"requires":{"forge_dance":1,"hot_horizon":1},"multiply":{"radius":1.12,"damage":1.08}},
+    {"id":"court_whisper","name":"Пастырь праха","description":"Верная костяшка и Глоток силы дополняют друг друга: +1 место в призыве, +2 п. п. исцеления от урона.","characters":["mortis"],"requires":{"loyal_rib":1,"small_siphon":1},"add":{"extra_minions":1,"lifesteal":0.02}},
+    {"id":"bone_metronome","name":"Марш без барабана","description":"Костяная почта и Комиссия без жалоб держат темп: +1 место в призыве и +6 п. п. двойного каста.","characters":["mortis","glups"],"requires":{"skeleton_post":1,"blind_commission":1},"add":{"extra_minions":1,"double_cast":0.06}},
+    {"id":"walking_citadel","name":"Ходячая цитадель","description":"Бронзовая кожа держится на Росте панциря: +6 п. п. брони и +6% к скорости.","requires":{"bronze_skin":1,"growing_shell":1},"multiply":{"move":1.06},"add":{"armor":0.06}},
+    {"id":"moving_target","name":"Отметка на бегу","description":"Верный шаг направляет Острое око: шанс крита +8 п. п., урон +9%.","requires":{"sure_step":1,"sharp_eye":1},"multiply":{"damage":1.09},"add":{"crit_chance":0.08}},
+    {"id":"grace_ledger","name":"Золотой реестр","description":"Звон Монетного колокола отражается в Светлой сдаче: +15% золота и +8% здоровья.","requires":{"coin_bell":1,"bright_rebate":1},"multiply":{"gold":1.15,"health":1.08}},
+    {"id":"suture_choir","name":"Мелодия шрамов","description":"Глоток силы усиливает Шёлковую рану: ещё 3 п. п. исцеления и 4 п. п. брони.","requires":{"small_siphon":1,"red_recovery":1},"add":{"lifesteal":0.03,"armor":0.04}},
+    {"id":"giant_echo","name":"Шаг с двойным эхом","description":"Двойной каст следует за Гигантизмом: +12% к радиусу и +4 п. п. к шансу повтора.","requires":{"titan_growth":1,"double_cast":1},"multiply":{"radius":1.12},"add":{"double_cast":0.04}},
+    {"id":"stone_shiver","name":"Резонанс осыпи","description":"Тяжёлая ступень и Цена размера вызывают новый обвал: +12% к урону и +5 п. п. брони.","characters":["gromm"],"requires":{"gravity_foot":1,"vault_breaker":1},"multiply":{"damage":1.12},"add":{"armor":0.05}},
+    {"id":"storm_paper","name":"Третья сторона бури","description":"Лишняя ветвь разгорается от Перегрузки: ещё две цели цепного разряда, перезарядка на 8% короче.","characters":["zevron"],"requires":{"stolen_lightning":1,"arc_apprentice":1},"multiply":{"cooldown":0.92},"add":{"extra_targets":2}},
+    {"id":"ashen_chamber","name":"Обратная тяга","description":"Быстрая печать сворачивает Горячий горизонт в новый вдох: +11% к радиусу и −7% к перезарядке.","characters":["drakar"],"requires":{"hot_horizon":1,"rapid_sigil":1},"multiply":{"radius":1.11,"cooldown":0.93}},
+    {"id":"green_lattice","name":"Двор из пузырей","description":"Костяная почта встречает Прах любит своих: +1 двойник и +8% здоровья.","characters":["glups"],"requires":{"bone_tenderness":1,"skeleton_post":1},"multiply":{"health":1.08},"add":{"extra_minions":1}}
+  ]
+}

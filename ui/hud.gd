@@ -1,0 +1,880 @@
+extends CanvasLayer
+
+signal modal_changed(blocks_input: bool)
+
+const UiSkin := preload("res://ui/skin.gd")
+const Emblem := preload("res://ui/emblem.gd")
+const CATALOG_PATH := "res://scripts/progression/boss_catalog.gd"
+const ABILITIES := [["primary", "ЛКМ", "Атака"], ["special", "ПКМ", "Особая"], ["q", "Q", "Приём I"],
+	["e", "E", "Приём II"], ["ultimate", "R", "Ульта"], ["dash", "SHIFT", "Рывок"]]
+const MODE_LIMIT := {"quick": 15, "classic": 30, "endless": 0}
+const MODE_TITLE := {"quick": "Быстрый", "classic": "Классика", "endless": "Бесконечный"}
+const RARITIES := {"common": "Обычное", "uncommon": "Необычное", "rare": "Редкое", "epic": "Эпическое", "legendary": "Легендарное"}
+const PHASES := ["", "Фаза I", "Фаза II · Ярость", "Фаза III · Катаклизм"]
+const FALLBACK := {
+	"vulkan": {"name":"Вулкан","element":"fire","color":"#e88b67","ability_names":{"primary":"Огненный меч","special":"Огненная волна","q":"Прыжок","e":"Кольцо лавы","ultimate":"Метеоры","dash":"Рывок"}},
+	"mortis": {"name":"Мортис","element":"death","color":"#94d2ae","ability_names":{"primary":"Кости","special":"Жатва","q":"Скелеты","e":"Восстание","ultimate":"Титан","dash":"Рывок"}},
+}
+const STATS := [
+	["Урон", ["damage", "damage_dealt", "dmg"]],
+	["Герои повержены", ["kills", "enemies_killed"]],
+	["Лечение", ["healing", "healed"]],
+	["Воскрешения", ["revives", "revived"]],
+	["Падения", ["downs", "knockdowns", "deaths"]],
+]
+
+var _surface: Control
+var _main: Control
+var _overlay: ColorRect
+var _dialog: PanelContainer
+var _scroll: ScrollContainer
+var _panel: VBoxContainer
+var _wide_dialog_limit := 860.0
+var _wave_label: Label
+var _wave_info: Label
+var _encounter_label: Label
+var _gold: Label
+var _boosts: Label
+var _minions: Label
+var _help: Label
+var _build_hint: Label
+var _pair_bar: ProgressBar
+var _pair_status: Label
+var _network: Label
+var _reticle: Control
+var _combo_line: Label
+var _modal_note: Label
+var _hero_widgets: Array[Dictionary] = []
+var _skills: Dictionary = {}
+var _catalog: Script
+var _model: Dictionary = {}
+var _config: Dictionary = {}
+var _combat: Dictionary = {}
+var _waves: Dictionary = {}
+var _economy: Dictionary = {}
+var _players: Dictionary = {}
+var _draft: Dictionary = {}
+var _result: Dictionary = {}
+var _lookup_cache: Dictionary = {}
+var _pending_pick := ""
+var _last_pick := ""
+var _local_seat := 0
+var _chosen_panel := ""
+var _showing_modal := ""
+var _modal_id := ""
+var _active := false
+var _held_pointer := false
+var _offline := false
+var _connection_code := ""
+var _connection_detail := ""
+var _boot_targets := true
+var _event_seen: Dictionary = {}
+var _combo_until := 0
+var _local_reward: Dictionary = {}
+
+
+func _ready() -> void:
+	process_mode = Node.PROCESS_MODE_ALWAYS
+	_catalog = load(CATALOG_PATH) if ResourceLoader.exists(CATALOG_PATH) else null
+	_create_ui()
+	set_hud_visible(false)
+	Lan.match_started.connect(start_match)
+	Lan.lobby_returned.connect(_closed)
+	Lan.room_closed.connect(func(_why: String) -> void: _closed())
+	Lan.snapshot_received.connect(apply_snapshot)
+	Lan.offer_received.connect(show_offer)
+	Lan.offer_acknowledged.connect(_acknowledge)
+	Lan.match_ended.connect(show_result)
+	Lan.seat_status_changed.connect(_seat_changed)
+	Lan.connection_status_changed.connect(_status_changed)
+	_surface.resized.connect(_refit)
+
+
+func set_hud_visible(enabled: bool) -> void:
+	_active = enabled
+	if is_instance_valid(_surface):
+		_surface.visible = enabled
+		if not enabled:
+			_chosen_panel = ""
+			_showing_modal = ""
+			_modal_id = ""
+			_overlay.hide()
+			_held_pointer = false
+			modal_changed.emit(false)
+		else:
+			_refresh_modal()
+
+
+func blocks_gameplay_input() -> bool:
+	return _active and not _showing_modal.is_empty()
+
+
+func start_match(config: Dictionary) -> void:
+	if _active and not str(config.get("match_id", "")).is_empty() and config.get("match_id") == _config.get("match_id"):
+		return
+	_config = config
+	_local_seat = maxi(0, Lan.local_seat())
+	_players = config.get("players", {})
+	_draft = {}
+	_result = {}
+	_local_reward = {}
+	_model = {}
+	_waves = {}
+	_economy = {}
+	_combat = {}
+	_pending_pick = ""
+	_last_pick = ""
+	_chosen_panel = ""
+	_offline = not Lan.seat_connected(1)
+	_boot_targets = true
+	_event_seen.clear()
+	_combo_until = 0
+	_combo_line.hide()
+	set_hud_visible(true)
+	_draw_readings()
+
+
+func _closed() -> void:
+	_draft = {}
+	_result = {}
+	_config = {}
+	_combo_until = 0
+	_combo_line.hide()
+	set_hud_visible(false)
+
+
+func apply_snapshot(snapshot: Dictionary) -> void:
+	if not _active or not _result.is_empty():
+		return
+	_model = snapshot
+	var battle: Variant = snapshot.get("combat", snapshot)
+	_combat = battle if battle is Dictionary else snapshot
+	var timeline: Variant = snapshot.get("waves", snapshot.get("wave_state", snapshot.get("wave", snapshot)))
+	_waves = timeline if timeline is Dictionary else snapshot
+	var treasury: Variant = snapshot.get("economy", snapshot)
+	_economy = treasury if treasury is Dictionary else snapshot
+	_players = _combat.get("players", snapshot.get("players", _players))
+	if not _draft.is_empty() and not _last_pick.is_empty() and int(_waves.get("wave", 0)) > int(_draft.get("wave", 0)):
+		_draft = {}
+		_last_pick = ""
+		_pending_pick = ""
+	for cue: Variant in _combat.get("events", []):
+		if cue is Dictionary:
+			present_event(cue)
+	_draw_readings()
+	_refresh_modal()
+
+
+func show_offer(offer: Dictionary) -> void:
+	if not _active or not _result.is_empty():
+		return
+	if offer.get("offer_id") != _draft.get("offer_id") or offer.is_empty():
+		_pending_pick = ""
+		_last_pick = ""
+	_draft = offer
+	if not _draft.is_empty() and not _chosen_panel.is_empty() and _chosen_panel != "leave":
+		_chosen_panel = ""
+	_refresh_modal()
+
+
+func _acknowledge(offer_id: String, card_id: String) -> void:
+	if _draft.get("offer_id") == offer_id:
+		_pending_pick = ""
+		_last_pick = card_id
+		_refresh_modal()
+
+
+func show_result(result: Dictionary) -> void:
+	if not _active:
+		return
+	_result = result
+	_draft = {}
+	_chosen_panel = ""
+	_combo_until = 0
+	_combo_line.hide()
+	_refresh_modal()
+
+
+func set_local_reward(receipt: Dictionary) -> void:
+	_local_reward = receipt.duplicate(true)
+	if not _result.is_empty():
+		_modal_id = ""
+		_refresh_modal()
+
+
+func _seat_changed(_seat: int, _connected: bool) -> void:
+	if _active:
+		_offline = not Lan.seat_connected(1) or not Lan.seat_connected(0)
+		_draw_readings()
+		_refresh_modal()
+
+
+func _status_changed(code: String, detail: String) -> void:
+	_connection_code = code
+	_connection_detail = detail
+	if _active:
+		_offline = not Lan.seat_connected(1) or not Lan.seat_connected(0) or code in ["recovering", "unreachable"]
+		_draw_readings()
+		_refresh_modal()
+
+
+func _style_ignore(node: Control) -> void:
+	node.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	for child in node.get_children():
+		if child is Control and not child is Button:
+			_style_ignore(child)
+
+
+func _create_ui() -> void:
+	_surface = Control.new()
+	_surface.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	_surface.theme = UiSkin.palette()
+	_surface.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	add_child(_surface)
+	_main = Control.new()
+	_main.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	_surface.add_child(_main)
+	var top := UiSkin.row(8)
+	top.set_anchors_and_offsets_preset(Control.PRESET_TOP_WIDE)
+	top.offset_left = 17
+	top.offset_right = -17
+	top.offset_top = 13
+	_main.add_child(top)
+	top.add_child(_make_boss_panel(0))
+
+	var wave := UiSkin.column(0)
+	wave.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
+	var wave_kicker := UiSkin.label("КОРОЛЕВСКАЯ ОСАДА", 11, UiSkin.GOLD)
+	wave_kicker.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	wave.add_child(wave_kicker)
+	_wave_label = UiSkin.title("ВОЛНА  1", 22)
+	_wave_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	wave.add_child(_wave_label)
+	_wave_info = UiSkin.label("Ожидаем героев", 13, UiSkin.DIM)
+	_wave_info.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	wave.add_child(_wave_info)
+	_encounter_label = UiSkin.label("", 13, UiSkin.GOLD)
+	_encounter_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_encounter_label.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+	wave.add_child(_encounter_label)
+	var ward := UiSkin.card(wave, Color("#1b172bea"), Color("#ad805e"), 9, 4)
+	ward.custom_minimum_size.x = 155
+	ward.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
+	top.add_child(ward)
+	top.add_child(_make_boss_panel(1))
+
+	var left := UiSkin.column(5)
+	_minions = UiSkin.label("", 15, UiSkin.PAPER)
+	_minions.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+	left.add_child(UiSkin.label("СВИТА", 11, UiSkin.GOLD))
+	left.add_child(_minions)
+	var followers := UiSkin.card(left, Color("#181528e6"), Color("#5e5369"), 8, 2)
+	followers.set_anchors_and_offsets_preset(Control.PRESET_TOP_LEFT)
+	followers.position = Vector2(17, 108)
+	followers.custom_minimum_size.x = 119
+	_main.add_child(followers)
+
+	var right := UiSkin.column(4)
+	_gold = UiSkin.label("0 золота", 16, UiSkin.GOLD)
+	_boosts = UiSkin.label("", 13, UiSkin.DIM)
+	_build_hint = UiSkin.label("", 13, UiSkin.TEAL)
+	_gold.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
+	_boosts.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
+	_build_hint.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
+	right.add_child(_gold)
+	right.add_child(_boosts)
+	right.add_child(_build_hint)
+	var treasury := UiSkin.card(right, Color("#181528e6"), Color("#7c6259"), 8, 2)
+	treasury.set_anchors_and_offsets_preset(Control.PRESET_TOP_RIGHT)
+	treasury.offset_top = 108
+	treasury.offset_right = -17
+	treasury.offset_left = -174
+	_main.add_child(treasury)
+
+	_network = UiSkin.outlined(UiSkin.label("", 16, UiSkin.CINDER), 6)
+	_network.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_network.set_anchors_and_offsets_preset(Control.PRESET_TOP_WIDE)
+	_network.offset_top = 118
+	_main.add_child(_network)
+
+	var foot := UiSkin.column(4)
+	var bottom := CenterContainer.new()
+	bottom.set_anchors_and_offsets_preset(Control.PRESET_BOTTOM_WIDE)
+	bottom.offset_left = 12
+	bottom.offset_right = -12
+	bottom.offset_top = -155
+	bottom.offset_bottom = -8
+	bottom.use_top_left = false
+	bottom.add_child(foot)
+	_main.add_child(bottom)
+
+	var pair_panel := UiSkin.column(2)
+	_pair_status = UiSkin.label("T вместе · Конец света", 13, UiSkin.GOLD)
+	_pair_status.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	pair_panel.add_child(_pair_status)
+	_pair_bar = UiSkin.bar(Color("#de9cee"), 6.0)
+	pair_panel.add_child(_pair_bar)
+	var pair_card := UiSkin.card(pair_panel, Color("#171427ec"), Color("#926885"), 5, 2)
+	pair_card.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
+	pair_card.custom_minimum_size.x = 240
+	foot.add_child(pair_card)
+
+	var abilities := UiSkin.row(5)
+	foot.add_child(abilities)
+	for config: Array in ABILITIES:
+		abilities.add_child(_ability_card(config))
+
+	_help = UiSkin.outlined(UiSkin.label("F  Взаимодействие    ·    TAB  Характеристики    ·    ESC  Меню", 13, UiSkin.PAPER), 5)
+	_help.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	foot.add_child(_help)
+
+	_reticle = Control.new()
+	_reticle.set_anchors_and_offsets_preset(Control.PRESET_CENTER)
+	for dims: Vector2 in [Vector2(10, 1.0), Vector2(1.0, 10)]:
+		var beam := ColorRect.new()
+		beam.color = Color("#f2ddc68a")
+		beam.position = -dims * .5
+		beam.size = dims
+		_reticle.add_child(beam)
+	_main.add_child(_reticle)
+
+	_combo_line = UiSkin.outlined(UiSkin.title("", 22, UiSkin.GOLD), 5)
+	_combo_line.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_combo_line.set_anchors_and_offsets_preset(Control.PRESET_TOP_WIDE)
+	_combo_line.offset_top = 144
+	_main.add_child(_combo_line)
+	_combo_line.hide()
+	_style_ignore(_main)
+
+	_overlay = ColorRect.new()
+	_overlay.color = Color("#0a0714cf")
+	_overlay.mouse_filter = Control.MOUSE_FILTER_STOP
+	_overlay.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	_surface.add_child(_overlay)
+	var center := CenterContainer.new()
+	center.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	_overlay.add_child(center)
+	_scroll = ScrollContainer.new()
+	_scroll.follow_focus = true
+	_scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	_panel = UiSkin.column(13)
+	_dialog = UiSkin.card(_panel, Color("#1e172e"), Color("#b1896c"), 20, 10)
+	_scroll.add_child(_dialog)
+	center.add_child(_scroll)
+	_overlay.hide()
+	_refit()
+
+
+func _make_boss_panel(seat: int) -> PanelContainer:
+	var card := UiSkin.column(2)
+	var head := UiSkin.row(7)
+	card.add_child(head)
+	var portrait := Emblem.new()
+	portrait.custom_minimum_size = Vector2(39, 40)
+	head.add_child(portrait)
+	var names := UiSkin.column(0)
+	head.add_child(names)
+	var nickname := UiSkin.title("Ведущий" if seat == 0 else "Напарник", 18)
+	nickname.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+	names.add_child(nickname)
+	var status := UiSkin.label("Подготовка", 12, UiSkin.DIM)
+	status.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+	names.add_child(status)
+	var numbers := UiSkin.label("— / —", 12, UiSkin.PAPER)
+	numbers.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+	head.add_child(numbers)
+	var bar := UiSkin.bar(UiSkin.CINDER if seat == 0 else UiSkin.TEAL, 10.0)
+	card.add_child(bar)
+	_hero_widgets.append({"nickname": nickname, "status": status, "hp": numbers, "bar": bar, "portrait": portrait, "target": 1.0, "hero": ""})
+	var panel := UiSkin.card(card, Color("#1b162bea"), Color("#86645c") if seat == 0 else Color("#597e77"), 8, 5)
+	panel.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	return panel
+
+
+func _ability_card(entry: Array) -> PanelContainer:
+	var column := UiSkin.column(0)
+	var key := UiSkin.label(str(entry[1]), 14, UiSkin.GOLD)
+	key.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	column.add_child(key)
+	var action := UiSkin.label(str(entry[2]), 13, UiSkin.PAPER)
+	action.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	action.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+	column.add_child(action)
+	var seconds := UiSkin.label("Готово", 12, UiSkin.TEAL)
+	seconds.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	column.add_child(seconds)
+	var bar := UiSkin.bar(Color("#a882da"), 4)
+	column.add_child(bar)
+	var caption := UiSkin.card(column, Color("#211936ec"), Color("#77618c"), 5, 3)
+	caption.custom_minimum_size = Vector2(86, 67)
+	_skills[entry[0]] = {"name": action, "time": seconds, "bar": bar, "base": str(entry[2]), "target": .0}
+	return caption
+
+
+func _refit() -> void:
+	if not is_instance_valid(_scroll):
+		return
+	var viewport_size := _surface.size
+	if viewport_size.x <= 0:
+		viewport_size = get_viewport().get_visible_rect().size
+	var width := clampf(viewport_size.x - 42, 430, _wide_dialog_limit)
+	_scroll.custom_minimum_size = Vector2(width, minf(viewport_size.y - 36, 490))
+	_dialog.custom_minimum_size.x = width - 39
+
+
+func _lookup(id: String) -> Dictionary:
+	if not _lookup_cache.has(id):
+		_lookup_cache[id] = _catalog.get_character(id) if _catalog else FALLBACK.get(id, {})
+	return _lookup_cache[id]
+
+
+func _state(seat: int) -> Dictionary:
+	var found: Dictionary = _players.get(seat, _players.get(str(seat), {}))
+	if found.is_empty():
+		found = _config.get("players", {}).get(seat, {})
+	return found
+
+
+func _draw_readings() -> void:
+	for seat in [0, 1]:
+		var hero := _state(seat)
+		var controls: Dictionary = _hero_widgets[seat]
+		var id := str(hero.get("boss", hero.get("hero", "")))
+		var spec := _lookup(id)
+		if id != controls.hero:
+			controls.hero = id
+			controls.portrait.ink = Color.from_string(str(spec.get("color", "")), UiSkin.DIM)
+			controls.portrait.element = str(spec.get("element", "fire"))
+			controls.portrait.queue_redraw()
+		controls.nickname.text = str(hero.get("nickname", hero.get("nick", "Ведущий" if seat == 0 else "Напарник")))
+		var hp := maxf(0, float(hero.get("hp", hero.get("max_hp", 1.0))))
+		var cap := maxf(1, float(hero.get("max_hp", 1.0)))
+		controls.hp.text = "%d / %d" % [ceili(hp), roundi(cap)] if hero.has("max_hp") else "— / —"
+		var paused := not Lan.seat_connected(seat)
+		var down := bool(hero.get("down", hero.get("dead", false)))
+		var progress := float(hero.get("revive_progress", 0))
+		var phase := clampi(int(hero.get("phase", 1)), 1, 3)
+		controls.status.text = "%s · %s" % [str(spec.get("name", "Босс")), "Нет связи" if paused else (
+			"Воскрешение %d%%" % roundi(progress * 100.0) if down and progress > 0 else ("Пал · держите F рядом" if down else PHASES[phase]))]
+		controls.status.add_theme_color_override("font_color", UiSkin.CINDER if down or paused else (UiSkin.GOLD if phase > 1 else UiSkin.DIM))
+		controls.target = clampf(hp / cap, 0, 1)
+		if _boot_targets:
+			controls.bar.value = controls.target
+
+	var player := _state(_local_seat)
+	var mine := _lookup(str(player.get("boss", player.get("hero", ""))))
+	var names: Dictionary = mine.get("ability_names", {})
+	var abilities: Dictionary = mine.get("abilities", {})
+	var left: Dictionary = player.get("cooldown_seconds", {})
+	var load: Dictionary = player.get("cooldowns", {})
+	for id: String in _skills:
+		var skill: Dictionary = _skills[id]
+		var ability: Dictionary = abilities.get(id, {})
+		skill.name.text = str(names.get(id, ability.get("name", skill.base)))
+		var frac := clampf(float(load.get(id, .0)), .0, 1.0)
+		skill.target = frac
+		var t := float(left.get(id, .0))
+		skill.time.text = "%.1f с" % t if t >= .045 else ("…" if frac > .02 else "Готово")
+		skill.time.add_theme_color_override("font_color", UiSkin.DIM if frac > .02 else UiSkin.TEAL)
+		if _boot_targets or frac > float(skill.bar.value) + .45:
+			skill.bar.value = frac
+	_boot_targets = false
+
+	var wave := maxi(1, int(_waves.get("wave", 1)))
+	var limit := int(_waves.get("max_waves", MODE_LIMIT.get(str(_config.get("mode", "quick")), 15)))
+	var phase := str(_waves.get("phase", "idle"))
+	_wave_label.text = "ВОЛНА  %d / %s" % [wave, ("∞" if limit <= 0 or bool(_waves.get("endless", false)) else str(limit))]
+	var remain := int(_waves.get("enemies_remaining", _waves.get("remaining", 0)))
+	var clock := maxf(0, float(_waves.get("seconds_left", .0)))
+	if phase in ["break", "draft", "intermission"]:
+		_wave_info.text = "Передышка · %ds" % ceili(clock) if clock > .0 else "Передышка"
+	elif phase in ["victory", "win", "complete"]:
+		_wave_info.text = "Осада отражена"
+	elif phase in ["wave", "endless", "combat"]:
+		_wave_info.text = "Героев осталось: %d" % remain
+	else:
+		_wave_info.text = "Готовимся к осаде"
+	var encounter := str(_waves.get("encounter_name", ""))
+	_encounter_label.text = encounter if phase in ["wave", "endless", "combat"] else ""
+	_encounter_label.visible = not _encounter_label.text.is_empty()
+
+	var gold := int(_economy.get("team_gold", _economy.get("gold", _model.get("team_gold", 0))))
+	_gold.text = "%d золота" % gold
+	var build: Dictionary = player.get("build", {})
+	var perks: Variant = player.get("upgrades", build.get("upgrades", []))
+	var boost_count := int(player.get("upgrades_count", perks.size() if perks is Array or perks is Dictionary else 0))
+	_boosts.text = "Усилений: %d" % boost_count
+	var minion_count: Variant = player.get("minion_count", player.get("minions", _combat.get("minion_count", 0)))
+	if minion_count is Array or minion_count is Dictionary:
+		minion_count = minion_count.size()
+	_minions.text = "%d в бою" % int(minion_count)
+	_build_hint.text = "B · Постройки" if _construction_available() else ""
+	_build_hint.visible = not _build_hint.text.is_empty()
+	_network.text = "" if not _offline else ("Напарник потерял связь" if Lan.is_host() else _connection_detail)
+	_network.visible = not _network.text.is_empty() and not _overlay.visible
+	var power := clampf(float(_combat.get("destruction", _model.get("destruction", 0.0))), 0, 1)
+	_pair_bar.value = power
+	var timer := float(_combat.get("pair_window", 0))
+	var armed_by := int(_combat.get("pair_armed", -1))
+	if timer > .0:
+		_pair_status.text = "%s · T · %.1f с" % ["Вы готовы" if armed_by == _local_seat else "Напарник готов", timer]
+	elif bool(_combat.get("pair_ready", false)):
+		_pair_status.text = "КОНЕЦ СВЕТА · нажмите T оба"
+	else:
+		_pair_status.text = "Конец света · %d%%" % roundi(power * 100)
+	var partner := _state(1 - _local_seat)
+	if bool(player.get("down", false)):
+		_help.text = "Вы пали. Напарник может воскресить вас."
+	elif bool(partner.get("down", false)):
+		var near := (player.get("pos", Vector3.ZERO) as Vector3).distance_to(partner.get("pos", Vector3.INF)) <= 4.8
+		_help.text = "Удерживайте F, чтобы воскресить напарника" if near else "Подойдите к напарнику и удерживайте F"
+	else:
+		_help.text = "F  Взаимодействие    ·    TAB  Характеристики    ·    ESC  Меню"
+
+
+func _process(delta: float) -> void:
+	if not _active:
+		return
+	var a := 1.0 - exp(-delta * 15.0)
+	for hero: Dictionary in _hero_widgets:
+		hero.bar.value = lerpf(float(hero.bar.value), float(hero.target), a)
+	for label: Dictionary in _skills.values():
+		label.bar.value = lerpf(float(label.bar.value), float(label.target), a)
+	if _combo_until > 0 and Time.get_ticks_msec() >= _combo_until:
+		_combo_line.hide()
+		_combo_until = 0
+	_update_note()
+
+
+func _construction_available() -> bool:
+	return str(_waves.get("phase", "")) in ["break", "draft", "intermission"] and not buildings().is_empty()
+
+
+func buildings() -> Array:
+	var value: Variant = _economy.get("buildings", _model.get("buildings", []))
+	if value is Dictionary:
+		return value.values()
+	return value if value is Array else []
+
+
+func _panel_name() -> String:
+	if not _result.is_empty():
+		return "result"
+	if _chosen_panel == "leave":
+		return "leave"
+	if _offline:
+		return "lost"
+	if _chosen_panel == "build" and _construction_available() and (_draft.is_empty() or not _last_pick.is_empty()):
+		return "build"
+	if not _draft.is_empty():
+		return "draft"
+	return _chosen_panel
+
+
+func _refresh_modal() -> void:
+	if not _active:
+		return
+	var next := _panel_name()
+	var identity := next
+	match next:
+		"draft":
+			identity += str(_draft.get("offer_id", "")) + _pending_pick + _last_pick
+		"lost":
+			identity += _connection_code
+		"result":
+			identity += str(_result.get("match_id", ""))
+		"build":
+			identity += str(_economy.get("team_gold", _economy.get("gold", 0))) + str(buildings())
+	if identity == _modal_id:
+		return
+	var was_open := not _showing_modal.is_empty()
+	_showing_modal = next
+	_modal_id = identity
+	var blocks := not next.is_empty()
+	_overlay.visible = blocks
+	_reticle.visible = not blocks
+	_network.visible = not _network.text.is_empty() and not blocks
+	if blocks and not was_open:
+		_held_pointer = Input.mouse_mode == Input.MOUSE_MODE_CAPTURED
+		Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
+		modal_changed.emit(true)
+	elif was_open and not blocks:
+		if _held_pointer and _active:
+			Input.mouse_mode = Input.MOUSE_MODE_CAPTURED
+		_held_pointer = false
+		modal_changed.emit(false)
+	for child in _panel.get_children():
+		_panel.remove_child(child)
+		child.queue_free()
+	_modal_note = null
+	if not blocks:
+		return
+	_scroll.set_deferred("scroll_vertical", 0)
+	match next:
+		"stats": _stats_panel()
+		"draft": _draft_panel()
+		"lost": _lost_panel()
+		"result": _result_panel()
+		"build": _build_panel()
+		"leave": _leave_panel()
+		_: _pause_panel()
+
+
+func _panel_heading(kicker: String, title: String, subtitle: String) -> void:
+	_panel.add_child(UiSkin.tag(kicker, UiSkin.GOLD))
+	_panel.add_child(UiSkin.title(title, 29))
+	_panel.add_child(UiSkin.label(subtitle, 16, UiSkin.DIM, true))
+
+
+func _draft_panel() -> void:
+	_panel_heading("ДАР ПОСЛЕ ВОЛНЫ", "Выберите одно улучшение", "Ваш выбор независим. Напарнику показаны его собственные карты.")
+	if not _last_pick.is_empty():
+		var selected := str(_last_pick)
+		for card: Dictionary in _draft.get("cards", []):
+			if card.get("id") == _last_pick:
+				selected = str(card.get("title", card.get("name", _last_pick)))
+		_panel.add_child(UiSkin.tag(selected, UiSkin.TEAL))
+		_panel.add_child(UiSkin.label("Улучшение получено. Ожидаем напарника и следующую волну.", 17, UiSkin.PAPER, true))
+		if _construction_available():
+			_panel.add_child(UiSkin.button("Постройки [B]", _set_panel.bind("build")))
+	else:
+		var grid := HFlowContainer.new()
+		grid.add_theme_constant_override("h_separation", 9)
+		grid.add_theme_constant_override("v_separation", 8)
+		_panel.add_child(grid)
+		var cards: Array = _draft.get("cards", [])
+		for i in range(mini(3, cards.size())):
+			grid.add_child(_upgrade_card(cards[i], i))
+	_modal_note = UiSkin.label("", 15, UiSkin.GOLD, true)
+	_panel.add_child(_modal_note)
+	_update_note()
+
+
+func _upgrade_card(card: Dictionary, index: int) -> Button:
+	var rarity := str(card.get("rarity", "common"))
+	var ink := Color.from_string(str(card.get("color", "")), UiSkin.rarity_color(rarity))
+	var button := UiSkin.button("", _choose_card.bind(index))
+	var width := clampf(_dialog.custom_minimum_size.x, 390, 830)
+	button.custom_minimum_size = Vector2(maxf(165, (width - 70) / 3.0), 198)
+	button.disabled = not _pending_pick.is_empty()
+	button.add_theme_stylebox_override("normal", UiSkin.surface(Color("#272038"), ink.darkened(.23), 11, 5, 8))
+	button.add_theme_stylebox_override("hover", UiSkin.surface(Color("#352742"), ink, 11, 5, 10))
+	button.add_theme_stylebox_override("pressed", UiSkin.surface(Color("#482f44"), ink, 11, 5, 9))
+	var margins := MarginContainer.new()
+	margins.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	for edge in ["left", "top", "right", "bottom"]:
+		margins.add_theme_constant_override("margin_" + edge, 10)
+	button.add_child(margins)
+	var info := UiSkin.column(5)
+	margins.add_child(info)
+	var heading := UiSkin.row(3)
+	info.add_child(heading)
+	heading.add_child(UiSkin.label(str(index + 1) + "   " + str(card.get("rarity_label", RARITIES.get(rarity, "Обычное"))), 13, ink))
+	var icon := str(card.get("icon", ""))
+	if not icon.is_empty() and icon.length() <= 10:
+		UiSkin.flex(heading)
+		heading.add_child(UiSkin.label(icon, 15, ink))
+	var name := UiSkin.title(str(card.get("title", card.get("name", "?"))), 18)
+	name.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	info.add_child(name)
+	info.add_child(UiSkin.label(str(card.get("description", "")), 14, UiSkin.DIM, true))
+	var effect := str(card.get("effect_text", ""))
+	if not effect.is_empty():
+		info.add_child(UiSkin.label(effect, 13, UiSkin.PAPER, true))
+	var res: Array = card.get("new_resonances", [])
+	if not res.is_empty():
+		info.add_child(UiSkin.label("Связка: " + str(res[0].get("name", "")), 13, UiSkin.TEAL, true))
+	_style_ignore(margins)
+	button.tooltip_text = "%s · %s" % [name.text, str(card.get("description", ""))]
+	return button
+
+
+func _choose_card(index: int) -> void:
+	var cards: Array = _draft.get("cards", [])
+	if index < 0 or index >= cards.size() or not _pending_pick.is_empty() or not _last_pick.is_empty():
+		return
+	var card_id := str(cards[index].get("id", ""))
+	var offer_id := str(_draft.get("offer_id", ""))
+	if card_id.is_empty() or offer_id.is_empty():
+		return
+	_pending_pick = card_id
+	if not Lan.submit_upgrade(offer_id, card_id):
+		_pending_pick = ""
+		if is_instance_valid(_modal_note):
+			_modal_note.text = "Выбор не принят. Проверьте связь и попробуйте ещё раз."
+		return
+	_refresh_modal()
+
+
+func _update_note() -> void:
+	if not is_instance_valid(_modal_note):
+		return
+	if _showing_modal == "draft":
+		var seconds := float(_waves.get("seconds_left", .0))
+		if not _pending_pick.is_empty():
+			_modal_note.text = "Ведущий подтверждает выбор…"
+		else:
+			_modal_note.text = "Следующая волна через %d с" % ceili(seconds) if seconds > 0 else ("Клавиши 1–3: выбрать карту" if _last_pick.is_empty() else "")
+	elif _showing_modal == "lost":
+		_modal_note.text = _connection_detail if not Lan.is_host() else "Напарнику нужно вернуться в ту же комнату: " + Lan.invite_address()
+
+
+func _lost_panel() -> void:
+	_panel_heading("СЕТЕВАЯ ПАУЗА", "Напарник потерял связь" if Lan.is_host() else "Связь с ведущим потеряна",
+		"Место в забеге сохранено. Закрывать комнату не нужно." if Lan.is_host() else "Состояние забега осталось у ведущего. Ищем вашу прежнюю комнату.")
+	_modal_note = UiSkin.label("", 15, UiSkin.GOLD, true)
+	_panel.add_child(_modal_note)
+	var actions := UiSkin.row()
+	_panel.add_child(actions)
+	if Lan.is_host():
+		actions.add_child(UiSkin.button("Скопировать адрес", func() -> void: DisplayServer.clipboard_set(Lan.invite_address()), true))
+	elif _connection_code == "unreachable":
+		actions.add_child(UiSkin.button("Подключиться снова", func() -> void: Lan.reconnect_last(), true))
+	actions.add_child(UiSkin.button("Покинуть забег", _set_panel.bind("leave")))
+	_update_note()
+
+
+func _set_panel(panel: String) -> void:
+	_chosen_panel = panel
+	_refresh_modal()
+
+
+func _pause_panel() -> void:
+	_panel_heading("МЕНЮ ЗАБЕГА", "Не отвлекайтесь от героев", "Открытое меню не останавливает бой у напарника.")
+	_panel.add_child(UiSkin.label("WASD движение · мышь камера · ЛКМ/ПКМ атаки · Q E способности · R ульта · Shift рывок · Space прыжок · F возродить · T совместная ульта", 15, UiSkin.PAPER, true))
+	_panel.add_child(UiSkin.button("Продолжить", _set_panel.bind(""), true))
+	_panel.add_child(UiSkin.button("Характеристики", _set_panel.bind("stats")))
+	if _construction_available():
+		_panel.add_child(UiSkin.button("Постройки", _set_panel.bind("build")))
+	_panel.add_child(UiSkin.button("Покинуть забег", _set_panel.bind("leave")))
+
+
+func _leave_panel() -> void:
+	_panel_heading("ВЫХОД ИЗ ЗАБЕГА", "Покинуть игру?",
+		"Вы ведущий: закрытие комнаты завершит этот забег для обоих." if Lan.is_host() else "Ваше место останется в забеге. Пока ведущий держит комнату, можно переподключиться.")
+	_panel.add_child(UiSkin.button("Остаться", _set_panel.bind(""), true))
+	_panel.add_child(UiSkin.button("Выйти в главное меню", func() -> void: Lan.leave(true)))
+
+
+func _stats_table(players: Dictionary) -> void:
+	var table := GridContainer.new()
+	table.columns = 3
+	table.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	table.add_theme_constant_override("h_separation", 14)
+	table.add_theme_constant_override("v_separation", 10)
+	_panel.add_child(table)
+	table.add_child(UiSkin.label("Показатель", 15, UiSkin.DIM))
+	var stats: Array[Dictionary] = []
+	for seat in [0, 1]:
+		var data: Dictionary = players.get(seat, players.get(str(seat), {}))
+		var nickname := str(data.get("nickname", data.get("nick", _state(seat).get("nickname", "Босс %d" % (seat + 1)))))
+		var label := UiSkin.title(nickname, 18, UiSkin.GOLD if seat == 0 else UiSkin.TEAL)
+		label.clip_text = true
+		label.custom_minimum_size.x = 140
+		table.add_child(label)
+		stats.append(data.get("stats", data))
+	for line: Array in STATS:
+		table.add_child(UiSkin.label(line[0], 16, UiSkin.PAPER))
+		for seat in [0, 1]:
+			var value: Variant = 0
+			for key: String in line[1]:
+				if stats[seat].has(key):
+					value = stats[seat][key]
+					break
+			table.add_child(UiSkin.label(str(roundi(float(value))), 16, UiSkin.PAPER))
+
+
+func _stats_panel() -> void:
+	_panel_heading("ЛЕТОПИСЬ ДУЭТА", "Характеристики", "У каждого босса свой вклад в оборону трона.")
+	_stats_table(_players)
+	_panel.add_child(UiSkin.button("Вернуться в бой [TAB]", _set_panel.bind(""), true))
+
+
+func _result_panel() -> void:
+	var win := bool(_result.get("victory", _result.get("win", _result.get("won", str(_result.get("outcome", "")) in ["victory", "win"]))))
+	var finished := int(_result.get("completed_waves", _result.get("wave", _waves.get("wave", 1))))
+	var elapsed := maxi(0, roundi(float(_result.get("active_seconds", _waves.get("active_elapsed", 0.0)))))
+	var setting := str(MODE_TITLE.get(_result.get("mode", _config.get("mode", "quick")), "Локальный забег"))
+	_panel_heading("ИТОГИ ОСАДЫ", ("Забег окончен" if bool(_result.get("retired", false)) else ("Трон выстоял" if win else "Трон пал")),
+		"Пройдено волн: %d · %s · %02d:%02d" % [finished, setting, floori(elapsed / 60.0), elapsed % 60])
+	var players: Dictionary = _result.get("players", _result.get("stats", _players))
+	_stats_table(players)
+	var local: Dictionary = players.get(_local_seat, players.get(str(_local_seat), {}))
+	var reward := int(_local_reward.get("crystals", local.get("crystals", _result.get("crystals", 0))))
+	if reward > 0:
+		_panel.add_child(UiSkin.tag("+%d КРИСТАЛЛОВ ВЛАСТИ" % reward, UiSkin.GOLD))
+	var xp := int(_local_reward.get("xp", 0))
+	if xp > 0:
+		_panel.add_child(UiSkin.label("+%d опыта мастерства" % xp, 15, UiSkin.TEAL))
+	if "difficulty.nightmare" in _local_reward.get("new_unlocks", []):
+		_panel.add_child(UiSkin.label("Открыта кошмарная сложность для вашей комнаты.", 15, UiSkin.GOLD))
+	var row := UiSkin.row()
+	_panel.add_child(row)
+	if Lan.is_host():
+		row.add_child(UiSkin.button("Вернуться в лобби", func() -> void: Lan.return_to_lobby(), true))
+	else:
+		_panel.add_child(UiSkin.label("Можно остаться в комнате и дождаться ведущего.", 15, UiSkin.DIM, true))
+	row.add_child(UiSkin.button("В главное меню", func() -> void: Lan.leave(false)))
+
+
+func _build_panel() -> void:
+	_panel_heading("КОРОЛЕВСТВО · ПЕРЕДЫШКА", "Постройки", "Выбирайте вместе: все покупки оплачиваются из общей казны.")
+	_panel.add_child(UiSkin.label(_gold.text, 17, UiSkin.GOLD))
+	for item: Variant in buildings():
+		if not item is Dictionary:
+			continue
+		var cost := int(item.get("cost", item.get("next_cost", 0)))
+		var level := int(item.get("level", 0))
+		var limit := int(item.get("max_level", 5))
+		var id := str(item.get("id", item.get("kind", "")))
+		var row := UiSkin.row(9)
+		var details := UiSkin.column(1)
+		details.add_child(UiSkin.title(str(item.get("name", id)), 19))
+		details.add_child(UiSkin.label("%s · %d / %d" % [str(item.get("description", "")), level, limit], 14, UiSkin.DIM, true))
+		row.add_child(details)
+		var label := ("%d золота" % cost) if level < limit else "Максимум"
+		var purchase := UiSkin.button(label, _buy_building.bind(id), false)
+		purchase.disabled = id.is_empty() or level >= limit or int(_economy.get("team_gold", _economy.get("gold", 0))) < cost
+		purchase.size_flags_horizontal = Control.SIZE_SHRINK_END
+		row.add_child(purchase)
+		_panel.add_child(UiSkin.card(row, Color("#251d36"), UiSkin.LINE, 9, 3))
+	_panel.add_child(UiSkin.button("Назад", _set_panel.bind(""), true))
+
+
+func _buy_building(id: String) -> void:
+	Lan.submit_action("build", {"id": id})
+
+
+func present_event(event: Dictionary) -> void:
+	if not _active or str(event.get("kind", "")) != "pair_combo":
+		return
+	var event_id: Variant = event.get("id", 0)
+	if event_id and _event_seen.has(event_id):
+		return
+	if event_id:
+		if _event_seen.size() > 90:
+			_event_seen.clear()
+		_event_seen[event_id] = true
+	_combo_line.text = str(event.get("label", "Конец света"))
+	_combo_until = Time.get_ticks_msec() + 2400
+	_combo_line.show()
+
+func _input(event: InputEvent) -> void:
+	if not _active or not event is InputEventKey or not event.pressed or event.echo:
+		return
+	var code: int = event.physical_keycode if event.physical_keycode != 0 else event.keycode
+	if _showing_modal == "draft" and code in [KEY_1, KEY_2, KEY_3]:
+		_choose_card(code - KEY_1)
+	elif code == KEY_ESCAPE:
+		if _showing_modal in ["lost", "result", "draft"]:
+			return
+		_set_panel("pause" if _showing_modal.is_empty() else "")
+	elif code == KEY_TAB and _showing_modal in ["", "stats"]:
+		_set_panel("stats" if _showing_modal.is_empty() else "")
+	elif code == KEY_B and _construction_available() and _showing_modal in ["", "build", "draft"]:
+		if _showing_modal == "draft" and _last_pick.is_empty():
+			return
+		_set_panel("build" if _showing_modal != "build" else "")
+	else:
+		return
+	get_viewport().set_input_as_handled()

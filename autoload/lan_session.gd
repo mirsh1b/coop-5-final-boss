@@ -1,0 +1,1158 @@
+extends Node
+## Two logical seats on a literal IPv4 LAN. The ENet peer ID is never a player ID.
+## Control, offers and results are reliable; replaceable input/snapshots have independent channels.
+
+signal lobby_updated(lobby: Dictionary)
+signal connection_status_changed(status: String, detail: String)
+signal seat_status_changed(seat: int, connected: bool)
+signal room_closed(detail: String)
+signal lobby_returned
+signal match_started(config: Dictionary)
+signal snapshot_received(snapshot: Dictionary)
+signal input_received(seat: int, input: Dictionary)
+signal offer_received(offer: Dictionary)
+signal offer_acknowledged(offer_id: String, card_id: String)
+signal upgrade_chosen(seat: int, offer_id: String, card_id: String)
+signal action_received(seat: int, kind: String, data: Dictionary)
+signal match_ended(result: Dictionary)
+
+const PORT := 7777
+const PROTOCOL := 1
+const SERVER := 1
+const MODES := ["quick", "classic", "endless"]
+const BOSS_IDS := ["vulkan", "mortis", "gromm", "zevron", "drakar", "glups"]
+const INPUT_COUNTERS := ["primary", "special", "q", "e", "ultimate", "dash", "jump", "pair"]
+const ACTIONS := ["build", "endless", "reroll"]
+const DRAFT_PACKS := ["draft.ember_ledger", "draft.bone_registry", "draft.half_throne"]
+const STATE_BYTES := 196608
+const HANDSHAKE_MS := 7000
+const RETRY_MS := 33000
+const RESERVATION_MS := 55000
+const TICKET_PATH := "user://lan-seat.cfg"
+enum Role { NONE, HOST, GUEST }
+
+var _role: int = Role.NONE
+var _peer: ENetMultiplayerPeer
+var _guest_peer := 0
+var _waiting: Dictionary = {}
+var _kick_at: Dictionary = {}
+var _playable: Array[String] = ["vulkan", "mortis"]
+var _lobby_revision := 0
+var _local_drafts: Array[String] = []
+var _nightmare_unlocked := false
+var _endless_unlocked := false
+var _players: Dictionary = {}
+var _lobby_cache: Dictionary = {}
+var _match: Dictionary = {}
+var _result: Dictionary = {}
+var _last_snapshot: Dictionary = {}
+var _offers: Dictionary = {}
+var _offer: Dictionary = {}
+var _snapshot_sequence := 0
+var _seen_snapshot := -1
+var _host_input_sequence := -1
+var _peer_input_sequence := -1
+var _next_input_at := 0
+var _next_action_at := 0
+var _next_control_at := 0
+var _room_id := ""
+var _host_token := ""
+var _guest_token := ""
+var _last_status := "offline"
+var _last_detail := ""
+var _nick := ""
+var _boss := "vulkan"
+var _ip := ""
+var _port := PORT
+var _mode := "quick"
+var _difficulty := 2
+var _round := 0
+var _admitted := false
+var _recover_until := 0
+var _retry_at := 0
+var _deadline := 0
+var _reserve_until := 0
+var _next_lobby_at := 0
+var _disk: Dictionary = {}
+
+
+func _ready() -> void:
+	process_mode = Node.PROCESS_MODE_ALWAYS
+	multiplayer.peer_connected.connect(_on_peer_connected)
+	multiplayer.peer_disconnected.connect(_on_peer_disconnected)
+	multiplayer.connected_to_server.connect(_on_connected)
+	multiplayer.connection_failed.connect(_on_connection_failed)
+	multiplayer.server_disconnected.connect(_on_server_disconnected)
+	_disk = _load_ticket()
+	var roster_source := "res://data/characters.json"
+	if FileAccess.file_exists(roster_source):
+		var catalog: Variant = JSON.parse_string(FileAccess.get_file_as_string(roster_source))
+		if catalog is Dictionary and catalog.get("characters") is Dictionary:
+			var available: Array[String] = []
+			for boss: String in BOSS_IDS:
+				if bool(catalog.characters.get(boss, {}).get("enabled", false)):
+					available.append(boss)
+			if not available.is_empty():
+				_playable = available
+
+
+static func parse_endpoint(text: String) -> Dictionary:
+	var parts := text.strip_edges().split(":")
+	if parts.size() > 2 or parts.is_empty():
+		return {}
+	var ip := parts[0]
+	if address_kind(ip).is_empty():
+		return {}
+	var port := PORT
+	if parts.size() == 2:
+		var port_text := parts[1]
+		if not port_text.is_valid_int() or port_text.length() > 5:
+			return {}
+		port = int(port_text)
+		if port < 1 or port > 65535 or str(port) != port_text:
+			return {}
+	return {"ip": ip, "port": port}
+
+
+static func address_kind(text: String) -> String:
+	var parts := text.split(".")
+	if parts.size() != 4:
+		return ""
+	var values: Array[int] = []
+	for octet in parts:
+		if octet.length() > 3 or not octet.is_valid_int():
+			return ""
+		var value := int(octet)
+		if value < 0 or value > 255 or str(value) != octet:
+			return ""
+		values.append(value)
+	var a := values[0]
+	var b := values[1]
+	if a == 127:
+		return "loopback" if values[3] > 0 and values[3] < 255 else ""
+	if a == 26:
+		return "radmin" if text != "26.0.0.0" and text != "26.255.255.255" else ""
+	# Only local/private interfaces: no DNS, hostnames, IPv6, public IP, NAT traversal or relays.
+	if a == 10 or (a == 172 and b >= 16 and b <= 31) or (a == 192 and b == 168) or (a == 169 and b == 254):
+		return "local" if values[3] > 0 and values[3] < 255 else ""
+	return ""
+
+
+static func local_addresses() -> Array[Dictionary]:
+	var choices: Array[Dictionary] = []
+	var seen := {}
+	for iface: Dictionary in IP.get_local_interfaces():
+		var description := str(iface.get("friendly", iface.get("name", "")))
+		var identity := (description + " " + str(iface.get("name", ""))).to_lower()
+		for value: Variant in iface.get("addresses", []):
+			var ip := str(value)
+			var kind := address_kind(ip)
+			if kind.is_empty() or kind == "loopback" or seen.has(ip):
+				continue
+			seen[ip] = true
+			var named := kind == "radmin" and ("radmin" in identity or "famatech" in identity)
+			var label := "Radmin VPN" if named else ("Адрес 26.x (сверьте в Radmin)" if kind == "radmin" else "Локальная сеть")
+			choices.append({"ip": ip, "kind": kind, "confirmed": named, "label": label, "interface": description})
+	choices.sort_custom(func(a: Dictionary, b: Dictionary) -> bool:
+		return _interface_priority(a) < _interface_priority(b) or (_interface_priority(a) == _interface_priority(b) and str(a.ip) < str(b.ip)))
+	choices.append({"ip": "127.0.0.1", "kind": "loopback", "confirmed": false, "label": "Этот компьютер", "interface": ""})
+	return choices
+
+
+static func _interface_priority(entry: Dictionary) -> int:
+	return 0 if bool(entry.confirmed) else (1 if entry.kind == "radmin" else 2)
+
+
+static func recommended_bind() -> String:
+	var addresses := local_addresses()
+	for priority in range(3):
+		var matching := addresses.filter(func(entry: Dictionary) -> bool:
+			return entry.kind != "loopback" and _interface_priority(entry) == priority)
+		if matching.size() == 1:
+			return str(matching[0].ip)
+		if matching.size() > 1:
+			return ""
+	return "127.0.0.1"
+
+
+static func sanitize_nickname(value: String) -> String:
+	var acceptable := ""
+	for i in range(mini(value.length(), 96)):
+		var cp := value.unicode_at(i)
+		if (cp < 32 or (cp >= 127 and cp <= 159) or (cp >= 0x200b and cp <= 0x200f)
+				or (cp >= 0x2028 and cp <= 0x202e) or (cp >= 0x2060 and cp <= 0x206f) or cp == 0xfeff):
+			continue
+		acceptable += char(cp)
+		if acceptable.length() == 24:
+			break
+	return acceptable.strip_edges()
+
+
+func is_host() -> bool:
+	return _role == Role.HOST
+
+
+func is_running() -> bool:
+	return not _match.is_empty() and _result.is_empty()
+
+
+func local_seat() -> int:
+	return 0 if is_host() else (1 if _role == Role.GUEST else -1)
+
+
+func seat_connected(seat: int) -> bool:
+	if is_host():
+		return seat == 0 or (seat == 1 and _guest_peer > 0)
+	if _role != Role.GUEST or not _admitted:
+		return false
+	var player: Dictionary = _lobby_cache.get("players", {}).get(seat, {})
+	return bool(player.get("connected", false))
+
+
+func lobby() -> Dictionary:
+	return _lobby_cache.duplicate(true)
+
+
+func current_offer() -> Dictionary:
+	var selected: Dictionary = _offers.get(0, {}) if is_host() else _offer
+	return selected.duplicate(true)
+
+
+func status() -> String:
+	return _last_status
+
+
+func status_detail() -> String:
+	return _last_detail
+
+
+func invite_address() -> String:
+	return "%s:%d" % [_ip, _port] if is_host() else ""
+
+
+func can_reconnect() -> bool:
+	return not _disk.is_empty() or (_role == Role.GUEST and not _guest_token.is_empty())
+
+
+func reconnect_address() -> String:
+	return "%s:%d" % [_disk.get("ip", ""), _disk.get("port", PORT)] if can_reconnect() else ""
+
+
+func set_nightmare_unlocked(unlocked: bool) -> void:
+	_nightmare_unlocked = unlocked
+	if is_host() and _match.is_empty() and not unlocked and _difficulty == 4:
+		configure(_mode, 3)
+
+
+func set_endless_unlocked(unlocked: bool) -> void:
+	_endless_unlocked = unlocked
+	if is_host() and _match.is_empty() and not unlocked and _mode == "endless":
+		configure("classic", _difficulty)
+
+
+func set_draft_unlocks(ids: Array[String]) -> bool:
+	if not _match.is_empty() or not _valid_packs(ids):
+		return false
+	_local_drafts = ids.duplicate()
+	if is_host():
+		_host_set_packs(0, _local_drafts)
+	elif _role == Role.GUEST and _admitted:
+		_guest_packs.rpc_id(SERVER, _local_drafts)
+	return true
+
+
+func start_host(nickname: String, boss: String, mode: String = "quick", difficulty: int = 2, bind_ip: String = "", port: int = PORT) -> Error:
+	if _role != Role.NONE:
+		return ERR_ALREADY_IN_USE
+	var clean := sanitize_nickname(nickname)
+	if clean.is_empty() or not _playable.has(boss) or not MODES.has(mode) or difficulty < 1 or difficulty > 4:
+		return _problem(ERR_INVALID_PARAMETER, "Укажите имя, босса и сложность.")
+	if difficulty == 4 and not _nightmare_unlocked:
+		return _problem(ERR_UNAUTHORIZED, "Кошмарная сложность откроется после первой победы.")
+	if mode == "endless" and not _endless_unlocked:
+		return _problem(ERR_UNAUTHORIZED, "Бесконечный режим откроется после первой победы.")
+	if bind_ip.is_empty():
+		bind_ip = recommended_bind()
+	if not local_addresses().any(func(entry: Dictionary) -> bool: return entry.ip == bind_ip) or port < 1 or port > 65535:
+		return _problem(ERR_INVALID_PARAMETER, "Выберите IP ведущего. Для Radmin сверьте его в приложении VPN.")
+	var net := ENetMultiplayerPeer.new()
+	net.set_bind_ip(bind_ip)
+	var error := net.create_server(port, 3, 3)
+	if error != OK:
+		return _problem(error, "Не удалось открыть UDP %d на %s. Проверьте, свободен ли порт и подключён ли этот интерфейс." % [port, bind_ip])
+	_role = Role.HOST
+	_ip = bind_ip
+	_port = port
+	_mode = mode
+	_difficulty = difficulty
+	_room_id = Crypto.new().generate_random_bytes(12).hex_encode()
+	_players[0] = _member(clean, boss, _local_drafts)
+	_players[1] = {}
+	_attach(net)
+	_emit_status("hosting", "Лобби открыто. Отправьте напарнику адрес " + invite_address() + ".")
+	seat_status_changed.emit(0, true)
+	_broadcast_lobby()
+	return OK
+
+
+func join_host(endpoint: String, nickname: String, boss: String) -> Error:
+	if _role != Role.NONE:
+		return ERR_ALREADY_IN_USE
+	var parsed := parse_endpoint(endpoint)
+	if parsed.is_empty():
+		return _problem(ERR_INVALID_PARAMETER, "Введите IPv4 из Radmin VPN или локальной сети. Можно добавить :7777 после адреса.")
+	_nick = sanitize_nickname(nickname)
+	if _nick.is_empty() or not _playable.has(boss):
+		return _problem(ERR_INVALID_PARAMETER, "Введите имя и выберите босса.")
+	_boss = boss
+	_ip = str(parsed.ip)
+	_port = int(parsed.port)
+	_guest_token = str(_disk.get("token", "")) if _disk.get("ip") == _ip and _disk.get("port") == _port else ""
+	_role = Role.GUEST
+	_emit_status("connecting", "Подключение к %s:%d…" % [_ip, _port])
+	var error := _connect_guest()
+	if error != OK:
+		_fail_join("Не удалось запустить подключение.", false)
+	return error
+
+
+func reconnect_last() -> Error:
+	if _role == Role.GUEST and not _admitted and not _guest_token.is_empty():
+		_recover_until = Time.get_ticks_msec() + RETRY_MS
+		_retry_at = Time.get_ticks_msec()
+		_emit_status("recovering", "Возвращаем вас в комнату…")
+		return OK
+	if _role != Role.NONE or _disk.is_empty():
+		return ERR_UNAVAILABLE
+	return join_host(reconnect_address(), str(_disk.get("nick", "Напарник")), str(_disk.get("boss", "mortis")))
+
+
+func set_ready(value: bool) -> bool:
+	if not _match.is_empty() or local_seat() < 0:
+		return false
+	if is_host():
+		return _host_set_ready(0, value)
+	if not _admitted:
+		return false
+	_guest_ready.rpc_id(SERVER, value, int(_lobby_cache.get("revision", 0)))
+	return true
+
+
+func set_identity(nickname: String, boss: String) -> bool:
+	var clean := sanitize_nickname(nickname)
+	if clean.is_empty() or not _playable.has(boss) or not _match.is_empty() or local_seat() < 0:
+		return false
+	if is_host():
+		return _host_set_identity(0, clean, boss)
+	if not _admitted:
+		return false
+	_guest_identity.rpc_id(SERVER, clean, boss)
+	return true
+
+
+func configure(mode: String, difficulty: int) -> Error:
+	if not is_host() or not _match.is_empty():
+		return ERR_UNAUTHORIZED
+	if not MODES.has(mode) or difficulty < 1 or difficulty > 4:
+		return ERR_INVALID_PARAMETER
+	if (difficulty == 4 and not _nightmare_unlocked) or (mode == "endless" and not _endless_unlocked):
+		return ERR_UNAUTHORIZED
+	if mode != _mode or difficulty != _difficulty:
+		_mode = mode
+		_difficulty = difficulty
+		_lobby_revision += 1
+		for peer: Dictionary in _players.values():
+			if not peer.is_empty():
+				peer.ready = false
+		_broadcast_lobby()
+	return OK
+
+
+func request_start() -> bool:
+	if not is_host() or not _match.is_empty() or _guest_peer <= 0:
+		return false
+	for entry: Dictionary in _players.values():
+		if not entry.get("ready", false):
+			return false
+	_round += 1
+	_match = {
+		"match_id": "%s:%d" % [_room_id, _round],
+		"mode": _mode, "difficulty": _difficulty, "seed": randi(),
+		"players": {0: _match_player(0), 1: _match_player(1)},
+	}
+	_host_input_sequence = -1
+	_peer_input_sequence = -1
+	_next_input_at = 0
+	_next_action_at = 0
+	_broadcast_lobby()
+	_match_remote.rpc_id(_guest_peer, _guest_config())
+	_emit_status("match", "")
+	match_started.emit(_match.duplicate(true))
+	return true
+
+
+func release_disconnected_guest() -> bool:
+	if not is_host() or not _match.is_empty() or _guest_peer > 0 or not _players.has(1) or _players[1].is_empty():
+		return false
+	_players[1] = {}
+	_host_token = ""
+	_reserve_until = 0
+	_broadcast_lobby()
+	return true
+
+
+func submit_input(data: Dictionary) -> void:
+	if not is_running() or not seat_connected(1):
+		return
+	if is_host():
+		if _valid_input(data) and int(data.seq) > _host_input_sequence:
+			_host_input_sequence = int(data.seq)
+			input_received.emit(0, data)
+	elif _admitted:
+		_input_remote.rpc_id(SERVER, str(_match.match_id), data)
+
+
+func publish_snapshot(snapshot: Dictionary) -> void:
+	if not is_host() or _match.is_empty() or not _result.is_empty():
+		return
+	# Snapshots use immutable gameplay values and stay bounded even during endless runs.
+	var packed := var_to_bytes(snapshot)
+	if packed.is_empty() or packed.size() > STATE_BYTES:
+		return
+	_snapshot_sequence += 1
+	_last_snapshot = snapshot
+	snapshot_received.emit(snapshot)
+	if _guest_peer > 0:
+		# On large battles compression avoids most multi-datagram snapshots; fresh state is disposable.
+		if packed.size() > 1150:
+			_snapshot_remote.rpc_id(_guest_peer, str(_match.match_id), _snapshot_sequence, packed.compress(FileAccess.COMPRESSION_ZSTD), packed.size())
+		else:
+			_snapshot_remote.rpc_id(_guest_peer, str(_match.match_id), _snapshot_sequence, packed, 0)
+
+
+func publish_offer(seat: int, offer: Dictionary) -> bool:
+	if not is_host() or not is_running() or seat < 0 or seat > 1:
+		return false
+	if not offer.is_empty():
+		var cards: Variant = offer.get("cards")
+		var offer_id: Variant = offer.get("offer_id")
+		if not cards is Array or cards.size() != 3 or not offer_id is String or offer_id.is_empty() or offer_id.length() > 96:
+			return false
+		for card: Variant in cards:
+			if not card is Dictionary or not card.get("id") is String or str(card.id).length() > 96:
+				return false
+	_offers[seat] = offer.duplicate(true)
+	if seat == 0:
+		offer_received.emit(offer.duplicate(true))
+	elif _guest_peer > 0:
+		_offer_remote.rpc_id(_guest_peer, str(_match.match_id), offer)
+	return true
+
+
+func submit_upgrade(offer_id: String, card_id: String) -> bool:
+	if not is_running() or local_seat() < 0 or not _contains_card(current_offer(), offer_id, card_id):
+		return false
+	if is_host():
+		return _host_upgrade(0, offer_id, card_id)
+	if not _admitted:
+		return false
+	_upgrade_remote.rpc_id(SERVER, str(_match.match_id), offer_id, card_id)
+	return true
+
+
+func submit_action(kind: String, data: Dictionary = {}) -> bool:
+	if not is_running() or not _valid_action(kind, data):
+		return false
+	if is_host():
+		action_received.emit(0, kind, data)
+		return true
+	if not _admitted:
+		return false
+	_action_remote.rpc_id(SERVER, str(_match.match_id), kind, data)
+	return true
+
+
+func publish_match_end(result: Dictionary) -> bool:
+	if not is_host() or _match.is_empty() or not _result.is_empty() or result.is_empty():
+		return false
+	_result = result.duplicate(true)
+	_result["match_id"] = _match.match_id
+	_offers.clear()
+	offer_received.emit({})
+	if _guest_peer > 0:
+		_result_remote.rpc_id(_guest_peer, str(_match.match_id), _result)
+	_broadcast_lobby()
+	_emit_status("finished", "")
+	match_ended.emit(_result.duplicate(true))
+	return true
+
+
+func return_to_lobby() -> bool:
+	if not is_host() or _result.is_empty():
+		return false
+	_match.clear()
+	_result.clear()
+	_last_snapshot = {}
+	for player: Dictionary in _players.values():
+		if not player.is_empty():
+			player.ready = false
+	if _guest_peer > 0:
+		_return_remote.rpc_id(_guest_peer)
+	_broadcast_lobby()
+	_emit_status("hosting", "Лобби открыто. Оба игрока могут подготовиться к новому забегу.")
+	lobby_returned.emit()
+	return true
+
+
+func leave(retain_reconnect: bool = true) -> void:
+	var had_room := _role != Role.NONE
+	var retain := retain_reconnect and not _match.is_empty()
+	if is_host():
+		if _guest_peer > 0:
+			_close_remote.rpc_id(_guest_peer, "Ведущий закрыл комнату.")
+			_flush()
+	elif _role == Role.GUEST:
+		if _admitted:
+			_depart_remote.rpc_id(SERVER)
+			_flush()
+		if not retain:
+			forget_reconnect()
+	_reset_room()
+	_emit_status("offline", "")
+	if had_room:
+		room_closed.emit("")
+
+
+func forget_reconnect() -> void:
+	if _disk.is_empty():
+		return
+	_disk.clear()
+	if FileAccess.file_exists(TICKET_PATH):
+		DirAccess.remove_absolute(TICKET_PATH)
+
+
+func _process(_delta: float) -> void:
+	var now := Time.get_ticks_msec()
+	if is_host():
+		for id: Variant in _kick_at.keys():
+			if now > int(_kick_at[id]):
+				_kick_at.erase(id)
+				if multiplayer.get_peers().has(int(id)):
+					_peer.disconnect_peer(int(id))
+		for id: Variant in _waiting.keys():
+			if now > int(_waiting[id]):
+				_waiting.erase(id)
+				_reject_peer(int(id), "Не удалось согласовать сетевую версию.")
+		if _guest_peer == 0 and _reserve_until > 0 and now > _reserve_until and _match.is_empty():
+			release_disconnected_guest()
+		if _guest_peer > 0 and now >= _next_lobby_at:
+			_broadcast_lobby()
+	elif _role == Role.GUEST and not _admitted:
+		if _deadline > 0 and now > _deadline:
+			_fail_join("Ведущий не отвечает. Проверьте IP, UDP-порт и общую сеть Radmin.", _recover_until > now)
+		if _recover_until > 0 and now > _recover_until:
+			_retry_at = 0
+			_recover_until = 0
+			_drop_transport()
+			_emit_status("unreachable", "Не удалось восстановить связь. Проверьте, что комната открыта, и попробуйте снова.")
+		if _retry_at > 0 and now >= _retry_at and _peer == null and _recover_until > now:
+			_retry_at = 0
+			if _connect_guest() != OK:
+				_retry_at = now + 2300
+
+
+func _member(nickname: String, boss: String, drafts: Array = []) -> Dictionary:
+	return {"nickname": nickname, "boss": boss, "ready": false, "draft_unlocks": drafts.duplicate()}
+
+
+func _match_player(seat: int) -> Dictionary:
+	var player := _public_player(seat)
+	player["draft_unlocks"] = _players.get(seat, {}).get("draft_unlocks", []).duplicate()
+	return player
+
+
+func _guest_config() -> Dictionary:
+	if _match.is_empty():
+		return {}
+	var config := _match.duplicate(true)
+	config.players[0]["draft_unlocks"] = []
+	return config
+
+
+static func _valid_packs(ids: Array) -> bool:
+	if ids.size() > 2:
+		return false
+	var seen := {}
+	for id: Variant in ids:
+		if not id is String or not DRAFT_PACKS.has(id) or seen.has(id):
+			return false
+		seen[id] = true
+	return true
+
+
+func _host_set_packs(seat: int, ids: Array) -> bool:
+	if not _match.is_empty() or not seat_connected(seat) or not _valid_packs(ids):
+		return false
+	var player: Dictionary = _players.get(seat, {})
+	if not player.is_empty() and player.get("draft_unlocks", []) != ids:
+		player["draft_unlocks"] = ids.duplicate()
+		player.ready = false
+		_lobby_revision += 1
+		_broadcast_lobby()
+	return true
+
+
+func _public_player(seat: int) -> Dictionary:
+	var ret: Dictionary = _players.get(seat, {}).duplicate()
+	if not ret.is_empty():
+		ret.erase("draft_unlocks")
+		ret["connected"] = seat_connected(seat)
+		ret["ping_ms"] = 0 if seat == 0 else _ping()
+	return ret
+
+
+func _ping() -> int:
+	if _peer == null or _guest_peer <= 0:
+		return -1
+	var connection := _peer.get_peer(_guest_peer)
+	if not is_instance_valid(connection):
+		return -1
+	return maxi(0, roundi(connection.get_statistic(ENetPacketPeer.PEER_ROUND_TRIP_TIME)))
+
+
+func _make_lobby() -> Dictionary:
+	return {"room_id": _room_id, "invite": invite_address(), "mode": _mode, "difficulty": _difficulty,
+		"running": not _match.is_empty() and _result.is_empty(), "finished": not _result.is_empty(), "revision": _lobby_revision,
+		"players": {0: _public_player(0), 1: _public_player(1)}}
+
+
+func _broadcast_lobby() -> void:
+	_next_lobby_at = Time.get_ticks_msec() + 1900
+	_lobby_cache = _make_lobby()
+	if _guest_peer > 0:
+		_lobby_remote.rpc_id(_guest_peer, _lobby_cache)
+	lobby_updated.emit(_lobby_cache.duplicate(true))
+
+
+func _host_set_ready(seat: int, checked: bool) -> bool:
+	if not _match.is_empty() or not seat_connected(seat) or not _players.has(seat):
+		return false
+	if _players[seat].ready != checked:
+		_players[seat].ready = checked
+		_broadcast_lobby()
+	return true
+
+
+func _host_set_identity(seat: int, clean: String, boss: String) -> bool:
+	if not _match.is_empty() or not seat_connected(seat) or clean.is_empty() or not _playable.has(boss):
+		return false
+	if _players[seat].nickname != clean or _players[seat].boss != boss:
+		_players[seat] = _member(clean, boss, _players[seat].get("draft_unlocks", []))
+		_lobby_revision += 1
+		var other: Dictionary = _players.get(1 - seat, {})
+		if not other.is_empty():
+			other.ready = false
+		_broadcast_lobby()
+	return true
+
+
+func _connect_guest() -> Error:
+	var net := ENetMultiplayerPeer.new()
+	var error := net.create_client(_ip, _port, 3)
+	if error != OK:
+		return error
+	_attach(net)
+	_deadline = Time.get_ticks_msec() + HANDSHAKE_MS
+	return OK
+
+
+func _attach(net: ENetMultiplayerPeer) -> void:
+	var scene_multiplayer := multiplayer as SceneMultiplayer
+	if scene_multiplayer:
+		scene_multiplayer.server_relay = false
+		scene_multiplayer.allow_object_decoding = false
+	_peer = net
+	multiplayer.multiplayer_peer = net
+
+
+func _flush() -> void:
+	if _peer and _peer.get_host():
+		_peer.get_host().flush()
+
+
+func _drop_transport() -> void:
+	_deadline = 0
+	var old := _peer
+	_peer = null
+	if old != null:
+		multiplayer.multiplayer_peer = OfflineMultiplayerPeer.new()
+		old.close()
+
+
+func _reset_room() -> void:
+	_role = Role.NONE
+	_drop_transport()
+	_guest_peer = 0
+	_waiting.clear()
+	_kick_at.clear()
+	_lobby_revision = 0
+	_players.clear()
+	_match.clear()
+	_result.clear()
+	_offers.clear()
+	_offer.clear()
+	_lobby_cache.clear()
+	_last_snapshot = {}
+	_snapshot_sequence = 0
+	_seen_snapshot = -1
+	_host_input_sequence = -1
+	_peer_input_sequence = -1
+	_next_input_at = 0
+	_next_action_at = 0
+	_next_control_at = 0
+	_round = 0
+	_recover_until = 0
+	_retry_at = 0
+	_reserve_until = 0
+	_room_id = ""
+	_host_token = ""
+	_guest_token = ""
+	_admitted = false
+
+
+func _problem(error: Error, detail: String) -> Error:
+	_emit_status("error", detail)
+	return error
+
+
+func _emit_status(status_name: String, detail: String) -> void:
+	if _last_status == status_name and _last_detail == detail:
+		return
+	_last_status = status_name
+	_last_detail = detail
+	connection_status_changed.emit(status_name, detail)
+
+
+func _from_guest() -> bool:
+	return is_host() and _guest_peer > 0 and multiplayer.get_remote_sender_id() == _guest_peer
+
+
+func _for_match(id: String) -> bool:
+	return not _match.is_empty() and _match.get("match_id") == id
+
+
+func _can_control() -> bool:
+	var now := Time.get_ticks_msec()
+	if now < _next_control_at:
+		return false
+	_next_control_at = now + 70
+	return true
+
+
+func _tune_peer(id: int) -> void:
+	var connection := _peer.get_peer(id) if _peer else null
+	if is_instance_valid(connection):
+		connection.ping_interval(500)
+		connection.set_timeout(16, 3000, 8500)
+
+
+func _on_peer_connected(id: int) -> void:
+	if not is_host() or _peer == null:
+		return
+	var info := _peer.get_peer(id)
+	var kind := address_kind(info.get_remote_address()) if is_instance_valid(info) else ""
+	if kind.is_empty() or kind != address_kind(_ip):
+		_peer.disconnect_peer(id, true)
+		return
+	_tune_peer(id)
+	_waiting[id] = Time.get_ticks_msec() + HANDSHAKE_MS
+
+
+func _on_connected() -> void:
+	if _role != Role.GUEST or _peer == null:
+		return
+	_tune_peer(SERVER)
+	_hello.rpc_id(SERVER, PROTOCOL, _nick, _boss, _guest_token, _local_drafts)
+
+
+func _on_connection_failed() -> void:
+	if _role == Role.GUEST and not _admitted:
+		_fail_join("Не удалось подключиться. Сверьте адрес, сеть Radmin и номер порта ведущего.", _recover_until > Time.get_ticks_msec())
+
+
+func _on_server_disconnected() -> void:
+	if _role != Role.GUEST or _peer == null:
+		return
+	if not _admitted:
+		_fail_join("Ведущий закрыл соединение.", _recover_until > Time.get_ticks_msec())
+		return
+	_admitted = false
+	_drop_transport()
+	_recover_until = Time.get_ticks_msec() + RETRY_MS
+	_retry_at = Time.get_ticks_msec() + 750
+	seat_status_changed.emit(0, false)
+	seat_status_changed.emit(1, false)
+	_emit_status("recovering", "Связь потеряна. Ищем прежнюю комнату…")
+
+
+func _fail_join(detail: String, recover: bool) -> void:
+	_drop_transport()
+	if recover:
+		_retry_at = Time.get_ticks_msec() + 2150
+		return
+	_reset_room()
+	_emit_status("error", detail)
+	room_closed.emit(detail)
+
+
+func _on_peer_disconnected(id: int) -> void:
+	if not is_host():
+		return
+	_waiting.erase(id)
+	_kick_at.erase(id)
+	if id == _guest_peer:
+		_guest_disconnected(false)
+
+
+func _guest_disconnected(release: bool) -> void:
+	if _guest_peer < 1:
+		return
+	_guest_peer = 0
+	_peer_input_sequence = -1
+	_next_input_at = 0
+	_next_action_at = 0
+	if _players.has(1) and not _players[1].is_empty():
+		_players[1].ready = false
+	if _match.is_empty():
+		if release:
+			_players[1] = {}
+			_host_token = ""
+			_reserve_until = 0
+		else:
+			_reserve_until = Time.get_ticks_msec() + RESERVATION_MS
+		_players[0].ready = false
+	seat_status_changed.emit(1, false)
+	_broadcast_lobby()
+
+
+func _reject_peer(id: int, detail: String) -> void:
+	if _peer == null or not multiplayer.get_peers().has(id):
+		return
+	_rejected.rpc_id(id, detail)
+	_flush()
+	# A graceful disconnect may preempt an application packet in the same ENet poll.
+	_kick_at[id] = Time.get_ticks_msec() + 300
+
+
+func _load_ticket() -> Dictionary:
+	var cfg := ConfigFile.new()
+	if cfg.load(TICKET_PATH) != OK:
+		return {}
+	var ip := str(cfg.get_value("seat", "ip", ""))
+	var port := int(cfg.get_value("seat", "port", 0))
+	var key := str(cfg.get_value("seat", "token", ""))
+	var boss := str(cfg.get_value("seat", "boss", ""))
+	if parse_endpoint("%s:%d" % [ip, port]).is_empty() or key.length() != 48 or not key.is_valid_hex_number() or not BOSS_IDS.has(boss):
+		return {}
+	return {"ip": ip, "port": port, "token": key, "boss": boss, "nick": str(cfg.get_value("seat", "nick", "Напарник"))}
+
+
+func _store_ticket() -> void:
+	_disk = {"ip": _ip, "port": _port, "token": _guest_token, "boss": _boss, "nick": _nick}
+	var cfg := ConfigFile.new()
+	for key: String in _disk:
+		cfg.set_value("seat", key, _disk[key])
+	cfg.save(TICKET_PATH)
+
+
+static func _valid_input(data: Dictionary) -> bool:
+	if data.size() > 22 or not data.get("seq") is int or int(data.seq) < 0 or int(data.seq) > 2_000_000_000:
+		return false
+	for name: Variant in data:
+		if not name is String and not name is StringName:
+			return false
+		var value: Variant = data[name]
+		match String(name):
+			"seq":
+				continue
+			"move":
+				if not value is Vector2 or not value.is_finite() or value.length_squared() > 1.21:
+					return false
+			"aim":
+				if not value is Vector3 or not value.is_finite() or value.length_squared() > 1e10:
+					return false
+			"yaw", "pitch":
+				if (not value is float and not value is int) or not is_finite(float(value)) or absf(float(value)) > 1e5:
+					return false
+			"held":
+				if not value is int or value < 0 or value > 65535:
+					return false
+			_:
+				if not INPUT_COUNTERS.has(String(name)) or not value is int or value < 0 or value > 2_000_000_000:
+					return false
+	return true
+
+
+static func _valid_action(kind: String, data: Dictionary) -> bool:
+	if not ACTIONS.has(kind) or data.size() > 5:
+		return false
+	for key: Variant in data:
+		if not key is String or key.length() > 24:
+			return false
+		var value: Variant = data[key]
+		if value is String and value.length() <= 64:
+			continue
+		if value is int and absi(value) <= 1_000_000:
+			continue
+		if value is Vector3 and value.is_finite() and value.length_squared() <= 1e10:
+			continue
+		if value is Vector2 and value.is_finite() and value.length_squared() <= 1e10:
+			continue
+		return false
+	return true
+
+
+static func _contains_card(offer: Dictionary, offer_id: String, card_id: String) -> bool:
+	if offer.is_empty() or offer.get("offer_id") != offer_id or offer_id.length() > 96 or card_id.length() > 96:
+		return false
+	for card: Dictionary in offer.get("cards", []):
+		if card.get("id") == card_id:
+			return true
+	return false
+
+
+func _host_upgrade(seat: int, offer_id: String, card_id: String) -> bool:
+	if not is_running() or not _contains_card(_offers.get(seat, {}), offer_id, card_id):
+		return false
+	_offers.erase(seat)
+	upgrade_chosen.emit(seat, offer_id, card_id)
+	if seat == 0:
+		offer_acknowledged.emit(offer_id, card_id)
+	elif _guest_peer > 0:
+		_ack_remote.rpc_id(_guest_peer, str(_match.get("match_id", "")), offer_id, card_id)
+	return true
+
+
+@rpc("any_peer", "call_remote", "reliable", 0)
+func _hello(version: int, nickname: String, boss: String, token: String, drafts: Array) -> void:
+	if not is_host():
+		return
+	var id := multiplayer.get_remote_sender_id()
+	if not _waiting.has(id):
+		return
+	_waiting.erase(id)
+	if version != PROTOCOL:
+		_reject_peer(id, "Версии игры отличаются. Установите одну и ту же сборку на обоих компьютерах.")
+		return
+	if _guest_peer > 0:
+		_reject_peer(id, "В комнате уже два игрока.")
+		return
+	var returning := not _host_token.is_empty() and token == _host_token
+	if not returning and (not _match.is_empty() or not _players.get(1, {}).is_empty()):
+		_reject_peer(id, "Место напарника сохранено за прежним игроком. Используйте его «Переподключиться».")
+		return
+	var clean := sanitize_nickname(nickname)
+	if not returning and (clean.is_empty() or not _playable.has(boss) or not _valid_packs(drafts)):
+		_reject_peer(id, "Некорректное имя или выбранный босс.")
+		return
+	if not returning:
+		_host_token = Crypto.new().generate_random_bytes(24).hex_encode()
+		_players[1] = _member(clean, boss, drafts)
+	_guest_peer = id
+	_peer_input_sequence = -1
+	_next_input_at = 0
+	_next_action_at = 0
+	_next_control_at = 0
+	_reserve_until = 0
+	_welcome.rpc_id(id, _make_lobby(), _host_token, _guest_config(), returning)
+	if not _match.is_empty():
+		if not _last_snapshot.is_empty():
+			_baseline_remote.rpc_id(id, str(_match.match_id), _snapshot_sequence, _last_snapshot)
+		_offer_remote.rpc_id(id, str(_match.match_id), _offers.get(1, {}))
+		if not _result.is_empty():
+			_result_remote.rpc_id(id, str(_match.match_id), _result)
+	seat_status_changed.emit(1, true)
+	_broadcast_lobby()
+
+
+@rpc("authority", "call_remote", "reliable", 0)
+func _welcome(incoming: Dictionary, token: String, config: Dictionary, returning: bool) -> void:
+	if _role != Role.GUEST or _admitted or token.length() != 48:
+		return
+	_admitted = true
+	_deadline = 0
+	_retry_at = 0
+	_recover_until = 0
+	_guest_token = token
+	_lobby_cache = incoming
+	_room_id = str(incoming.get("room_id", ""))
+	var own: Dictionary = incoming.get("players", {}).get(1, {})
+	_nick = str(own.get("nickname", _nick))
+	_boss = str(own.get("boss", _boss))
+	_store_ticket()
+	lobby_updated.emit(_lobby_cache.duplicate(true))
+	if config.is_empty():
+		if not _match.is_empty():
+			_guest_return()
+		_emit_status("lobby", "Вы вернулись в комнату." if returning else "Соединение установлено. Отметьте готовность.")
+	else:
+		_begin_guest_match(config)
+		_emit_status("match", "Связь восстановлена." if returning else "")
+	seat_status_changed.emit(0, true)
+	seat_status_changed.emit(1, true)
+
+
+@rpc("authority", "call_remote", "reliable", 0)
+func _rejected(detail: String) -> void:
+	if _role == Role.GUEST and not _admitted:
+		_reset_room()
+		_emit_status("rejected", detail)
+		room_closed.emit(detail)
+
+
+@rpc("any_peer", "call_remote", "reliable", 0)
+func _guest_ready(value: bool, revision: int) -> void:
+	if _from_guest() and revision == _lobby_revision and _can_control():
+		_host_set_ready(1, value)
+
+
+@rpc("any_peer", "call_remote", "reliable", 0)
+func _guest_identity(nickname: String, boss: String) -> void:
+	if _from_guest() and _can_control():
+		_host_set_identity(1, sanitize_nickname(nickname), boss)
+
+
+@rpc("any_peer", "call_remote", "reliable", 0)
+func _guest_packs(ids: Array) -> void:
+	if _from_guest():
+		_host_set_packs(1, ids)
+
+
+@rpc("any_peer", "call_remote", "reliable", 0)
+func _depart_remote() -> void:
+	if _from_guest():
+		var id := _guest_peer
+		_guest_disconnected(_match.is_empty())
+		_peer.disconnect_peer(id)
+
+
+@rpc("authority", "call_remote", "reliable", 0)
+func _lobby_remote(incoming: Dictionary) -> void:
+	if _role == Role.GUEST and _admitted and incoming != _lobby_cache:
+		_lobby_cache = incoming
+		var me: Dictionary = incoming.get("players", {}).get(1, {})
+		if not me.is_empty() and (_boss != me.boss or _nick != me.nickname):
+			_boss = me.boss
+			_nick = me.nickname
+			_store_ticket()
+		lobby_updated.emit(_lobby_cache.duplicate(true))
+
+
+func _begin_guest_match(config: Dictionary) -> void:
+	if _match.get("match_id", "") != config.get("match_id", ""):
+		_seen_snapshot = -1
+		_offer.clear()
+		_result.clear()
+		_match = config
+		match_started.emit(config.duplicate(true))
+
+
+@rpc("authority", "call_remote", "reliable", 0)
+func _match_remote(config: Dictionary) -> void:
+	if _role == Role.GUEST and _admitted:
+		_emit_status("match", "")
+		_begin_guest_match(config)
+
+
+@rpc("any_peer", "call_remote", "unreliable_ordered", 1)
+func _input_remote(match_id: String, data: Dictionary) -> void:
+	var now := Time.get_ticks_msec()
+	if not _from_guest() or not is_running() or not _for_match(match_id) or now < _next_input_at:
+		return
+	_next_input_at = now + 9
+	if _valid_input(data) and int(data.seq) > _peer_input_sequence:
+		_peer_input_sequence = int(data.seq)
+		input_received.emit(1, data)
+
+
+@rpc("authority", "call_remote", "unreliable_ordered", 2)
+func _snapshot_remote(match_id: String, number: int, bytes: PackedByteArray, unpacked_size: int) -> void:
+	if not _admitted or not _for_match(match_id) or number <= _seen_snapshot or bytes.size() > STATE_BYTES or unpacked_size > STATE_BYTES or unpacked_size < 0:
+		return
+	var raw := bytes if unpacked_size == 0 else bytes.decompress(unpacked_size, FileAccess.COMPRESSION_ZSTD)
+	if raw.is_empty() or (unpacked_size > 0 and raw.size() != unpacked_size):
+		return
+	var data: Variant = bytes_to_var(raw)
+	if data is Dictionary:
+		_baseline_remote(match_id, number, data)
+
+
+@rpc("authority", "call_remote", "reliable", 0)
+func _baseline_remote(match_id: String, number: int, snapshot: Dictionary) -> void:
+	if _admitted and _for_match(match_id) and number > _seen_snapshot:
+		_seen_snapshot = number
+		snapshot_received.emit(snapshot)
+
+
+@rpc("authority", "call_remote", "reliable", 0)
+func _offer_remote(match_id: String, draft: Dictionary) -> void:
+	if _admitted and _for_match(match_id) and _result.is_empty():
+		_offer = draft.duplicate(true)
+		offer_received.emit(draft)
+
+
+@rpc("any_peer", "call_remote", "reliable", 0)
+func _upgrade_remote(match_id: String, offer_id: String, card_id: String) -> void:
+	if _from_guest() and _for_match(match_id):
+		_host_upgrade(1, offer_id, card_id)
+
+
+@rpc("authority", "call_remote", "reliable", 0)
+func _ack_remote(match_id: String, offer_id: String, card_id: String) -> void:
+	if _admitted and _for_match(match_id):
+		if _offer.get("offer_id") == offer_id:
+			_offer.clear()
+		offer_acknowledged.emit(offer_id, card_id)
+
+
+@rpc("any_peer", "call_remote", "reliable", 0)
+func _action_remote(match_id: String, kind: String, data: Dictionary) -> void:
+	var now := Time.get_ticks_msec()
+	if _from_guest() and is_running() and _for_match(match_id) and now >= _next_action_at:
+		_next_action_at = now + 150
+		if _valid_action(kind, data):
+			action_received.emit(1, kind, data)
+
+
+@rpc("authority", "call_remote", "reliable", 0)
+func _result_remote(match_id: String, result: Dictionary) -> void:
+	if _admitted and _for_match(match_id) and _result.is_empty():
+		_result = result
+		_offer.clear()
+		offer_received.emit({})
+		_emit_status("finished", "")
+		match_ended.emit(result.duplicate(true))
+
+
+func _guest_return() -> void:
+	_match.clear()
+	_result.clear()
+	_offer.clear()
+	_seen_snapshot = -1
+	_emit_status("lobby", "Можно подготовиться к новому забегу.")
+	lobby_returned.emit()
+
+
+@rpc("authority", "call_remote", "reliable", 0)
+func _return_remote() -> void:
+	if _admitted:
+		_guest_return()
+
+
+@rpc("authority", "call_remote", "reliable", 0)
+func _close_remote(detail: String) -> void:
+	if _role == Role.GUEST:
+		forget_reconnect()
+		_reset_room()
+		_emit_status("closed", detail)
+		room_closed.emit(detail)

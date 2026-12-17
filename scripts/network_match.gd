@@ -1,0 +1,510 @@
+extends Node3D
+## Host/guest bridge. Only the host steps waves, enemy AI and game rewards.
+## The guest runs the same camera and replicated visuals, not a second simulation.
+
+const HostRun = preload("res://scripts/run_host.gd")
+const Cues = preload("res://scripts/wave_cues.gd")
+const COMBAT_PATH := "res://scripts/combat/combat_world.gd"
+const ENEMY_PATH := "res://enemies/enemy_agent.gd"
+const ARENA_PATH := "res://arena/stronghold.tscn"
+const HUD_PATH := "res://ui/hud.tscn"
+const AUDIO_PATH := "res://addons/boss_audio/runtime.gd"
+const SNAP_PERIOD := 1.0 / 16.0
+const MAX_ENEMIES := 86
+
+signal setup_failed(detail: String)
+signal local_run_result(result: Dictionary)
+
+var config: Dictionary = {}
+var lan: Node
+var authority := false
+var seat_local := -1
+var run: HostRun
+var combat: Node3D
+var cues: Node3D
+var enemy_space: Node3D
+var audio: Node
+var hud: Node
+var fallback_label: Label
+var opponents: Dictionary = {}
+var _fallen: Dictionary = {}
+var _support_id := 1_000_000_000
+var _arena: Node3D
+var ghosts: Dictionary = {}
+var seat_online := {0: true, 1: true}
+var _received_snapshot := -1
+var _snapshot_id := 0
+var _snapshot_wait := 0.0
+var _cues_id := 0
+var _peer_cue := 0
+var _cue_retention: Array[Dictionary] = []
+var _ready_delay := 1.4
+var _initialized := false
+var _last_phase := "idle"
+var _failure_sent := false
+var _configured := false
+var _input_modal := false
+var _battle_active := false
+var _preferences: Dictionary = {}
+
+func with_room(link: Node, params: Dictionary) -> Node3D:
+	lan = link
+	config = params.duplicate(true)
+	_configured = true
+	return self
+
+func _ready() -> void:
+	if not _configured or not is_instance_valid(lan):
+		return
+	seat_local = int(lan.call("local_seat"))
+	authority = seat_local == 0
+	if seat_local not in [0, 1]:
+		_fail("Не удалось определить место игрока.")
+		return
+	var combat_script := _script(COMBAT_PATH)
+	if combat_script == null or _script(ENEMY_PATH) == null:
+		_fail("В этой промежуточной сборке бой пока недоступен.")
+		return
+	_build_arena()
+	enemy_space = Node3D.new()
+	enemy_space.name = "Enemies"
+	add_child(enemy_space)
+	cues = Cues.new()
+	cues.name = "WorldTelegraphs"
+	add_child(cues)
+	combat = combat_script.new()
+	combat.name = "CombatWorld"
+	add_child(combat)
+	var profiles: Dictionary = config.get("players", {})
+	combat.call("setup", profiles, authority, seat_local)
+	_call_if(combat, &"configure_seed", [int(config.get("seed", 1))])
+	_set_combat_active(false)
+	if combat.has_signal("input_sample"):
+		combat.connect("input_sample", _input_sample)
+	if combat.has_signal("combat_event"):
+		combat.connect("combat_event", _combat_event)
+	if combat.has_signal("all_players_down"):
+		combat.connect("all_players_down", _team_fell)
+	var optional_audio := _script(AUDIO_PATH)
+	if optional_audio != null:
+		audio = optional_audio.new()
+		add_child(audio)
+	_call_if(audio, &"set_music", ["calm"])
+	apply_preferences(_preferences)
+	_connect_lan()
+	_add_hud()
+	if authority:
+		run = HostRun.new()
+		run.world_event.connect(_on_wave_event)
+		run.build_changed.connect(_push_build)
+		run.offer_changed.connect(_publish_offer)
+		run.finished.connect(_run_finished)
+		if not run.configure(config):
+			_fail("Состав комнаты или режим не поддерживается этой сборкой.")
+			return
+	_initialized = true
+
+func _connect_lan() -> void:
+	lan.connect("seat_status_changed", _seat_change)
+	lan.connect("snapshot_received", _receive_snapshot)
+	lan.connect("match_ended", _result_received)
+	if authority:
+		lan.connect("input_received", _receive_input)
+		lan.connect("upgrade_chosen", _choose)
+	if lan.has_signal("action_received"):
+		lan.connect("action_received", _action)
+
+func _script(path: String) -> GDScript:
+	return load(path) as GDScript if ResourceLoader.exists(path) else null
+
+func _call_if(target: Object, method: StringName, argv: Array = []) -> Variant:
+	return target.callv(method, argv) if is_instance_valid(target) and target.has_method(method) else null
+
+func _fail(detail: String) -> void:
+	if _failure_sent:
+		return
+	_failure_sent = true
+	set_physics_process(false)
+	_emit_failure.call_deferred(detail)
+
+func _emit_failure(detail: String) -> void:
+	setup_failed.emit(detail)
+
+func _build_arena() -> void:
+	if ResourceLoader.exists(ARENA_PATH, "PackedScene"):
+		var arena_scene := load(ARENA_PATH) as PackedScene
+		if arena_scene != null:
+			_arena = arena_scene.instantiate()
+			add_child(_arena)
+			_call_if(_arena, &"set_host_mode", [authority])
+			return
+	# Simple independent floor and lighting while the real arena is under construction.
+	var arena := Node3D.new()
+	arena.name = "ArenaFloor"
+	add_child(arena)
+	var env_node := WorldEnvironment.new()
+	var env := Environment.new()
+	env.background_mode = Environment.BG_COLOR
+	env.background_color = Color("#252440")
+	env.ambient_light_source = Environment.AMBIENT_SOURCE_COLOR
+	env.ambient_light_color = Color("#c5bfea")
+	env.ambient_light_energy = 0.65
+	env_node.environment = env
+	arena.add_child(env_node)
+	var sun := DirectionalLight3D.new()
+	sun.rotation_degrees = Vector3(-52, -24, 0)
+	sun.light_color = Color("#ffd397")
+	sun.light_energy = 1.18
+	sun.shadow_enabled = true
+	arena.add_child(sun)
+	var ground := StaticBody3D.new()
+	ground.position.y = -0.42
+	ground.collision_layer = 1
+	ground.collision_mask = 0
+	arena.add_child(ground)
+	var geom := CylinderMesh.new()
+	geom.height = 0.82
+	geom.top_radius = 34
+	geom.bottom_radius = 34
+	geom.radial_segments = 24
+	var floor_mesh := MeshInstance3D.new()
+	floor_mesh.mesh = geom
+	var floor_mat := StandardMaterial3D.new()
+	floor_mat.albedo_color = Color("#514959")
+	floor_mat.roughness = 0.92
+	floor_mesh.material_override = floor_mat
+	ground.add_child(floor_mesh)
+	var shape := CylinderShape3D.new()
+	shape.height = 0.83
+	shape.radius = 34
+	var collider := CollisionShape3D.new()
+	collider.shape = shape
+	ground.add_child(collider)
+
+func _add_hud() -> void:
+	if ResourceLoader.exists(HUD_PATH, "PackedScene"):
+		var panel := load(HUD_PATH) as PackedScene
+		if panel != null:
+			hud = panel.instantiate()
+			add_child(hud)
+			if hud.has_signal("modal_changed"):
+				hud.connect("modal_changed", _input_modal_changed)
+			_call_if(hud, &"start_match", [config])
+			return
+	var layer := CanvasLayer.new()
+	layer.layer = 30
+	add_child(layer)
+	fallback_label = Label.new()
+	fallback_label.position = Vector2(24, 18)
+	fallback_label.add_theme_font_size_override("font_size", 21)
+	fallback_label.add_theme_color_override("font_outline_color", Color("#221a2b"))
+	fallback_label.add_theme_constant_override("outline_size", 7)
+	layer.add_child(fallback_label)
+
+func _set_combat_active(enabled: bool) -> void:
+	if enabled != _battle_active:
+		_battle_active = enabled
+		_call_if(combat, &"set_active", [enabled])
+	_call_if(combat, &"set_input_enabled", [enabled and not _input_modal])
+
+func _input_modal_changed(blocked: bool) -> void:
+	_input_modal = blocked
+	_call_if(combat, &"set_input_enabled", [_battle_active and not blocked])
+
+func apply_preferences(settings: Dictionary) -> void:
+	_preferences = settings.duplicate()
+	if is_instance_valid(combat):
+		combat.set("camera_sensitivity", 0.00275 * clampf(float(settings.get("camera_sensitivity", 1.0)), 0.30, 2.30))
+		_call_if(combat, &"set_camera_shake_enabled", [bool(settings.get("shake", true))])
+	_call_if(audio, &"set_mix", [
+		clampf(float(settings.get("master_volume", 0.8)), 0.0, 1.0),
+		clampf(float(settings.get("music_volume", 0.65)), 0.0, 1.0),
+		clampf(float(settings.get("effects_volume", 0.8)), 0.0, 1.0),
+	])
+
+func _exit_tree() -> void:
+	_initialized = false
+
+func _physics_process(delta: float) -> void:
+	if not _initialized or not authority:
+		return
+	var connected := bool(seat_online[0]) and bool(seat_online[1])
+	if run.director.phase == "idle" and connected:
+		_ready_delay -= delta
+		if _ready_delay <= 0.0 and not run.begin():
+			_fail("Не удалось запустить выбранный режим.")
+			return
+	for id: Variant in _fallen.keys():
+		var entry: Dictionary = _fallen[id]
+		var actor: Node3D = entry["actor"]
+		entry["left"] = float(entry["left"]) - delta
+		if not is_instance_valid(actor) or float(entry["left"]) <= 0.0:
+			if is_instance_valid(actor):
+				actor.queue_free()
+			_fallen.erase(id)
+		else:
+			actor.call("step_host", delta)
+	if connected and run.director.phase in ["wave", "endless"]:
+		for key: Variant in opponents.keys():
+			var enemy: Node3D = opponents[key]
+			if is_instance_valid(enemy):
+				enemy.call("step_host", delta)
+	run.advance(delta, opponents.size(), connected)
+	if connected:
+		for packet: Dictionary in _cue_retention:
+			packet["ttl"] = float(packet["ttl"]) - delta
+		_cue_retention = _cue_retention.filter(func(packet: Dictionary): return float(packet["ttl"]) > 0.0)
+	_snapshot_wait -= delta
+	if _snapshot_wait <= 0.0:
+		_snapshot_wait += SNAP_PERIOD
+		_publish_snapshot()
+
+func _publish_snapshot() -> void:
+	_snapshot_id += 1
+	var visible: Array[Dictionary] = []
+	for enemy: Node3D in opponents.values():
+		if is_instance_valid(enemy) and enemy.has_method("snapshot"):
+			visible.append(enemy.call("snapshot"))
+	for record: Dictionary in _fallen.values():
+		var actor: Node3D = record["actor"]
+		if is_instance_valid(actor) and visible.size() < MAX_ENEMIES:
+			visible.append(actor.call("snapshot"))
+	var chart: Dictionary = run.snapshot()
+	var player_data: Dictionary = combat.call("snapshot")
+	var battle_cues: Array[Dictionary] = []
+	for record: Dictionary in _cue_retention:
+		battle_cues.append({"id": record["id"], "event": record["event"]})
+	var arena_frame: Variant = _call_if(_arena, &"snapshot")
+	var frame := {
+		"seq": _snapshot_id, "wave": chart, "waves": chart, "combat": player_data, "players": player_data.get("players", {}),
+		"enemies": visible, "connected": seat_online.duplicate(), "cues": battle_cues,
+		"phase": chart.get("phase", "idle"), "team_gold": chart.get("team_gold", 0),
+		"economy": {"gold": chart.get("team_gold", 0), "buildings": [], "catalog": []},
+		"arena": arena_frame if arena_frame is Dictionary else {},
+	}
+	lan.call("publish_snapshot", frame)
+
+func _receive_snapshot(frame: Dictionary) -> void:
+	var serial := int(frame.get("seq", -1))
+	if serial <= _received_snapshot:
+		return
+	_received_snapshot = serial
+	var chart: Dictionary = frame.get("wave", {})
+	var phase := String(chart.get("phase", "idle"))
+	var battle: Dictionary = frame.get("combat", {})
+	var connected: Dictionary = frame.get("connected", {})
+	if not authority:
+		combat.call("apply_snapshot", battle)
+		_call_if(_arena, &"apply_snapshot", [frame.get("arena", {})])
+		_ghost_snapshot(frame.get("enemies", []))
+		for record: Dictionary in frame.get("cues", []):
+			var event_id := int(record.get("id", 0))
+			if event_id <= _peer_cue:
+				continue
+			_peer_cue = event_id
+			_show_cue(record.get("event", {}))
+		_set_combat_active(phase in ["wave", "endless"] and bool(connected.get(0, false)) and bool(connected.get(1, false)))
+	if phase != _last_phase:
+		_last_phase = phase
+		_call_if(audio, &"set_music", ["battle" if phase in ["wave", "endless"] else ("results" if phase in ["win", "defeat"] else "calm")])
+	if is_instance_valid(fallback_label):
+		if not bool(connected.get(1, false)):
+			fallback_label.text = "Ожидаем напарника"
+		elif phase == "idle":
+			fallback_label.text = "Арена готовится…"
+		else:
+			fallback_label.text = "Волна %s · Герои %s · Казна %s" % [chart.get("wave", 0), chart.get("remaining", 0), frame.get("team_gold", 0)]
+
+func _spawn_enemy(request: Dictionary) -> void:
+	if not authority or opponents.size() >= MAX_ENEMIES:
+		return
+	var key := int(request.get("spawn_id", request.get("id", 0)))
+	if key <= 0 or opponents.has(key):
+		return
+	var enemy: Node3D = _script(ENEMY_PATH).new()
+	enemy.name = "Enemy_%s" % key
+	enemy.call("configure", request, Callable(combat, "get_targets"), Callable(combat, "damage_player"))
+	if enemy.has_signal("killed"):
+		var gold := 2 + (3 if bool(request.get("elite", false)) else 0) + (15 if bool(request.get("legend", false)) else 0) + (10 if bool(request.get("gold", false)) else 0)
+		enemy.connect("killed", _enemy_killed.bind(key, gold))
+	if enemy.has_signal("enemy_event"):
+		enemy.connect("enemy_event", _enemy_event)
+	opponents[key] = enemy
+	enemy_space.add_child(enemy)
+
+func _enemy_killed(enemy: Node3D, player: int, key: int, reward: int) -> void:
+	if not authority or not opponents.has(key):
+		return
+	opponents.erase(key)
+	_fallen[key] = {"actor": enemy, "left": 0.74}
+	run.record_kill(key, player, reward)
+	_call_if(combat, &"on_enemy_killed", [enemy, player])
+
+func _enemy_event(event: Dictionary) -> void:
+	if not authority:
+		return
+	match String(event.get("type", "")):
+		"spawn":
+			_spawn_enemy(event)
+		"summon":
+			for candidate: Variant in event.get("units", []):
+				if not candidate is Dictionary:
+					continue
+				var unit: Dictionary = candidate.duplicate()
+				_support_id += 1
+				unit["id"] = _support_id
+				unit["spawn_id"] = _support_id
+				_spawn_enemy(unit)
+		"summon_warning":
+			var cue := event.duplicate(true)
+			cue["type"] = "spawn_warning"
+			_queue_cue(cue)
+		"terrain_impact":
+			_call_if(_arena, &"impact_terrain", [event.get("pos", Vector3.ZERO), float(event.get("radius", 1.0)), float(event.get("strength", 0.7))])
+			_queue_cue(event)
+		"enemy_phase":
+			_call_if(audio, &"play", ["phase_up"])
+		_:
+			pass # The actor's replicated footprint draws actual enemy telegraphs, not generic circles.
+
+func _on_wave_event(event: Dictionary) -> void:
+	match String(event.get("type", "")):
+		"wave_started":
+			_call_if(combat, &"begin_wave", [int(event.get("wave", 1))])
+			_call_if(_arena, &"set_encounter", [int(event.get("milestone", 0))])
+			_set_combat_active(bool(seat_online[1]))
+			_call_if(audio, &"play", ["wave_start"])
+		"wave_cleared":
+			_set_combat_active(false)
+			_call_if(combat, &"settle_break")
+			_call_if(audio, &"play", ["wave_clear"])
+		"spawn":
+			_spawn_enemy(event)
+		"spawn_warning":
+			_queue_cue(event)
+
+func _queue_cue(event: Dictionary) -> void:
+	_cues_id += 1
+	_cue_retention.append({"id": _cues_id, "event": event.duplicate(true), "ttl": 0.55})
+	while _cue_retention.size() > 32:
+		_cue_retention.pop_front()
+	_show_cue(event)
+
+func _show_cue(event: Dictionary) -> void:
+	cues.call("display", event)
+
+func _ghost_snapshot(frames: Array) -> void:
+	var living: Dictionary = {}
+	for record: Dictionary in frames.slice(0, MAX_ENEMIES):
+		var key := int(record.get("id", record.get("spawn_id", 0)))
+		if key <= 0:
+			continue
+		living[key] = true
+		if not ghosts.has(key):
+			ghosts[key] = _make_ghost(record)
+		var ghost: Node3D = ghosts[key]
+		if ghost.has_method("apply_snapshot"):
+			ghost.call("apply_snapshot", record)
+		else:
+			var point: Variant = record.get("pos", record.get("position", Vector3.ZERO))
+			if point is Vector3:
+				ghost.position = ghost.position.lerp(point, 0.58) if ghost.has_meta("seen") else point
+				ghost.set_meta("seen", true)
+			ghost.rotation.y = float(record.get("yaw", 0.0))
+	for key: Variant in ghosts.keys():
+		if not living.has(key):
+			var node: Node3D = ghosts[key]
+			node.queue_free()
+			ghosts.erase(key)
+
+func _make_ghost(record: Dictionary) -> Node3D:
+	var enemy_script := _script(ENEMY_PATH)
+	if enemy_script != null and enemy_script.get_script_method_list().any(func(d: Dictionary): return d.get("name") == "apply_snapshot"):
+		var replica: Node3D = enemy_script.new()
+		replica.call("apply_snapshot", record)
+		enemy_space.add_child(replica)
+		return replica
+	var presentation := Node3D.new()
+	var figure := MeshInstance3D.new()
+	var helmet := CapsuleMesh.new()
+	helmet.height = 1.84
+	helmet.radius = 0.43
+	helmet.radial_segments = 8
+	figure.position.y = 0.92
+	figure.mesh = helmet
+	var mat := StandardMaterial3D.new()
+	mat.albedo_color = Color("#8e5e70") if bool(record.get("elite", false)) else Color("#dbc099")
+	figure.material_override = mat
+	presentation.add_child(figure)
+	enemy_space.add_child(presentation)
+	return presentation
+
+func _input_sample(data: Dictionary) -> void:
+	if _initialized and not _failure_sent:
+		lan.call("submit_input", data)
+
+func _receive_input(seat: int, data: Dictionary) -> void:
+	if authority and bool(seat_online.get(seat, false)):
+		combat.call("handle_input", seat, data)
+
+func _seat_change(seat: int, connected: bool) -> void:
+	seat_online[seat] = connected
+	_call_if(combat, &"set_connected", [seat, connected])
+	if not authority or not _initialized:
+		return
+	if not connected:
+		_set_combat_active(false)
+	elif bool(seat_online[0]) and bool(seat_online[1]):
+		_set_combat_active(run.director.phase in ["wave", "endless"])
+		var offer := run.pending_offer(seat)
+		if not offer.is_empty():
+			_publish_offer(seat, offer)
+	_snapshot_wait = 0.0
+
+func _team_fell() -> void:
+	if authority and run != null:
+		run.team_fell()
+
+func _combat_event(event: Dictionary) -> void:
+	match String(event.get("kind", "")):
+		"phase": _call_if(audio, &"play", ["phase_up"])
+		"pair_combo": _call_if(audio, &"play", ["pair_cast"])
+		"revive":
+			_call_if(audio, &"play", ["revive"])
+			if authority and run != null:
+				run.tally(int(event.get("helper", -1)), "revives", 1.0)
+		"hit":
+			_call_if(audio, &"play", ["hit"])
+			if authority and run != null:
+				run.tally(int(event.get("seat", -1)), "damage", float(event.get("damage", event.get("amount", 0.0))))
+		"heal":
+			if authority and run != null:
+				run.tally(int(event.get("seat", -1)), "healing", float(event.get("amount", 0.0)))
+
+func _push_build(seat: int, stats: Dictionary) -> void:
+	if combat.has_method("apply_build"):
+		combat.call("apply_build", seat, stats)
+	else:
+		_call_if(combat, &"set_player_build", [seat, stats])
+
+func _publish_offer(seat: int, offer: Dictionary) -> void:
+	if offer.is_empty() or not String(offer.get("chosen_id", "")).is_empty():
+		lan.call("publish_offer", seat, {})
+	else:
+		lan.call("publish_offer", seat, offer)
+
+func _choose(seat: int, offer_id: String, card_id: String) -> void:
+	if authority and run != null:
+		run.choose(seat, offer_id, card_id)
+
+func _action(_seat: int, _kind: String, _data: Dictionary) -> void:
+	pass
+
+func _run_finished(result: Dictionary) -> void:
+	_set_combat_active(false)
+	lan.call("publish_match_end", result)
+
+func _result_received(result: Dictionary) -> void:
+	_set_combat_active(false)
+	_call_if(audio, &"play", ["run_end"])
+	local_run_result.emit(result)

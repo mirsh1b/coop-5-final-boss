@@ -1,0 +1,104 @@
+extends SceneTree
+
+const Profile = preload("res://scripts/progression/profile_store.gd")
+const Catalog = preload("res://scripts/progression/boss_catalog.gd")
+const Build = preload("res://scripts/progression/run_build.gd")
+const Draft = preload("res://scripts/progression/upgrade_draft.gd")
+var failures: Array[String] = []
+var events: int = 0
+
+func check(value: bool, why: String) -> void:
+	if not value:
+		failures.append(why)
+
+func _event(_summary: Dictionary) -> void:
+	events += 1
+
+func result(id: String, outcome: String = "win", waves: int = 15, mode: String = "quick") -> Dictionary:
+	return {"run_id": id, "boss": "mortis", "waves_cleared": waves, "mode": mode, "difficulty": 2, "outcome": outcome}
+
+func _initialize() -> void:
+	var salt: String = Crypto.new().generate_random_bytes(8).hex_encode()
+	var folder: String = "user://progression-qa-" + salt
+	var profile_file: String = folder.path_join("career.json")
+	var profile: Profile = Profile.new(profile_file)
+	profile.changed.connect(_event)
+	var tree: Dictionary = profile.load_from_disk()
+	check(tree.crystals == 0 and tree.mastery.mortis.level == 1 and tree.unlocked_difficulties == [1, 2, 3], "clean local profile")
+	check(not FileAccess.file_exists(profile_file) and events == 0, "reading a clean slot must not write")
+	check(profile.can_select_boss("vulkan") and profile.can_select_boss("mortis") and not profile.can_select_boss("gromm"), "two free heroes")
+	check(not profile.purchase("draft.bone_registry").ok, "no credit purchase")
+	check(not profile.purchase("difficulty.nightmare").ok, "can't buy around the first-clear gate")
+
+	var reward: Dictionary = profile.award_run(result("verified-room-1"))
+	check(reward.ok and reward.crystals == 39 and reward.xp == 590, "documented Quick payout on actual clear")
+	check(reward.profile.nightmare_unlocked and reward.profile.unlocked_difficulties == [1, 2, 3, 4] and events == 1, "first win unlocks difficulty once")
+	check(reward.profile.mastery.mortis.level > 1 and reward.profile.mastery.vulkan.level == 1 and reward.profile.mastery.mortis.best_wave == 15, "personal mastery follows the played boss")
+	var receipt_bytes: String = FileAccess.get_file_as_string(profile_file)
+	check(not receipt_bytes.is_empty(), "transaction persisted")
+	var another: Profile = Profile.new(profile_file)
+	check(another.load_from_disk() == profile.summary(), "stays identical through a reload")
+	check(not another.award_run(result("verified-room-1")).ok and FileAccess.get_file_as_string(profile_file) == receipt_bytes, "reconnect/replay no double credit and no write")
+	check(not another.award_run(result("impossible", "win", 14)).ok, "premature win rejected")
+	var corrupt: Dictionary = result("not-integral")
+	corrupt.waves_cleared = 14.99
+	check(not another.award_run(corrupt).ok, "reject non-integral authority receipt")
+	check(not another.award_run(result("empty-room", "defeat", 0)).ok, "no participation farming")
+
+	var purchase: Dictionary = profile.purchase("draft.bone_registry")
+	check(purchase.ok and purchase.profile.crystals == 17 and purchase.equipped, "real first-clear affordability and automatic equip")
+	check(profile.draft_unlocks() == ["draft.bone_registry"], "only equipped unlocks exposed for optional draft choices")
+	var committed: String = FileAccess.get_file_as_string(profile_file)
+	check(not another.purchase("draft.bone_registry").ok and FileAccess.get_file_as_string(profile_file) == committed, "a stale menu cannot spend twice")
+	var run: Build = Build.new("mortis")
+	var found: bool = false
+	for seed: int in range(40):
+		var authorized: Draft = Draft.new()
+		authorized.configure(seed, "equipped%d" % seed)
+		var with_pack: Dictionary = authorized.open_offer(1, 2, run, profile.draft_unlocks())
+		var unauthorized: Draft = Draft.new()
+		unauthorized.configure(seed, "unequipped%d" % seed)
+		var without_pack: Dictionary = unauthorized.open_offer(1, 2, run)
+		for choice: Dictionary in without_pack.cards:
+			check(not str(choice.id).begins_with("bone_registry."), "locked card did not leak into a run")
+		for choice: Dictionary in with_pack.cards:
+			if str(choice.id).begins_with("bone_registry."):
+				found = true
+		if found:
+			break
+	check(found, "an equipped purchase expands the real pool by the second break")
+	check(profile.set_draft_pack("draft.bone_registry", false).ok and profile.draft_unlocks().is_empty(), "can exclude bought choices without losing the purchase")
+	check(profile.set_draft_pack("draft.bone_registry", true).ok, "can equip again")
+
+	var loss: Dictionary = another.award_run(result("second-room", "defeat", 4))
+	check(loss.ok and loss.crystals == 8 and loss.xp == 112 and loss.profile.wins == 1, "real progress even on defeat, without false win")
+	for index: int in range(21):
+		var late: Dictionary = profile.award_run(result("very-late-%d" % index))
+		check(late.ok, "persistent reward " + str(index))
+	check(profile.summary().mastery.mortis.level == 50, "mastery cap fifty")
+	check(profile.summary().mastery.mortis.xp == Profile.xp_for_level(50), "no invisible XP growth past mastery cap")
+	check(profile.purchase("draft.ember_ledger").ok, "another class pack purchase")
+	var third: Dictionary = profile.purchase("draft.half_throne")
+	check(third.ok and not third.equipped and profile.draft_unlocks().size() == 2, "third catalogue pack does not silently exceed two equip slots")
+	check(not profile.set_draft_pack("draft.half_throne", true).ok, "explicit slots constraint")
+	check(profile.set_draft_pack("draft.ember_ledger", false).ok and profile.set_draft_pack("draft.half_throne", true).ok, "real configurable loadout")
+	check(Profile.new(profile_file).load_from_disk().equipped_packs == profile.draft_unlocks(), "loadout persists after re-opening")
+
+	var bad_file: String = folder.path_join("unrecognized.json")
+	var file: FileAccess = FileAccess.open(bad_file, FileAccess.WRITE)
+	file.store_string('{"version":9,"unknown":"keep"}')
+	file.close()
+	var unchanged: String = FileAccess.get_file_as_string(bad_file)
+	var future: Profile = Profile.new(bad_file)
+	check(future.load_from_disk().read_error == "unsupported_profile", "unknown future version recognized")
+	check(not future.award_run(result("must-not-write")).ok and FileAccess.get_file_as_string(bad_file) == unchanged, "fail closed, preserve unrecognized data")
+
+	# Cleanup only directories and files created by this explicitly isolated fixture.
+	for path: String in [profile_file, bad_file, folder]:
+		DirAccess.remove_absolute(ProjectSettings.globalize_path(path))
+	if failures.is_empty():
+		print("Local profile PASS: versioned atomic persistence, one receipt/award, finite mastery, first-win difficulty, real equipped draft packs, future-profile preservation")
+	else:
+		for failure: String in failures:
+			push_error(failure)
+	quit(0 if failures.is_empty() else 1)

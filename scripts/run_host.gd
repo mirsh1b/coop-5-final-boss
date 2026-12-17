@@ -1,0 +1,218 @@
+extends RefCounted
+## Host-only run coordinator. It neither reads inputs nor opens sockets.
+## The root forwards only validated seat requests and renders public copies.
+
+const Waves = preload("res://waves/wave_director.gd")
+const Catalog = preload("res://scripts/progression/boss_catalog.gd")
+const Build = preload("res://scripts/progression/run_build.gd")
+const Draft = preload("res://scripts/progression/upgrade_draft.gd")
+
+signal world_event(event: Dictionary)
+signal offer_changed(seat: int, offer: Dictionary)
+signal build_changed(seat: int, build_snapshot: Dictionary)
+signal finished(receipt: Dictionary)
+
+const MODES: Dictionary = {"quick": 15, "classic": 30, "endless": 30}
+const SEATS: Array[int] = [0, 1]
+const MAX_GOLD := 999_999
+
+var director := Waves.new()
+var draft := Draft.new()
+var mode := "quick"
+var difficulty := 2
+var seed_value: int = 1
+var run_id := ""
+var team_gold := 0
+var players: Dictionary = {}
+var builds: Dictionary = {}
+var statistics: Dictionary = {}
+var unlocked_drafts: Dictionary = {}
+var _counted_units: Dictionary = {}
+var _started := false
+var _ended := false
+var _finished_victory := false
+var _ready_choices: Dictionary = {}
+
+func configure(config: Dictionary, allow_test_practice := false) -> bool:
+	if _started:
+		return false
+	var choice := str(config.get("mode", "quick"))
+	if not MODES.has(choice) and (not allow_test_practice or choice != "practice"):
+		return false
+	var members: Variant = config.get("players", {})
+	if not members is Dictionary:
+		return false
+	var usable: Dictionary = {}
+	for seat: int in SEATS:
+		var member: Variant = members.get(seat, members.get(str(seat), {}))
+		if not member is Dictionary:
+			return false
+		var hero := str(member.get("boss", ""))
+		if not Catalog.is_enabled(hero):
+			return false
+		var label := str(member.get("nickname", "")).strip_edges().left(24)
+		if label.is_empty():
+			label = "Ведущий" if seat == 0 else "Напарник"
+		usable[seat] = {"boss": hero, "nickname": label}
+		var packs: Variant = member.get("draft_unlocks", [])
+		var safe: Array[String] = []
+		if packs is Array:
+			var owned: Dictionary = _valid_packs()
+			for id: Variant in packs:
+				if id is String and owned.has(id) and not safe.has(id) and safe.size() < 2:
+					safe.append(id)
+		unlocked_drafts[seat] = safe
+	mode = choice
+	difficulty = clampi(int(config.get("difficulty", 2)), 1, 4)
+	seed_value = int(config.get("seed", 1))
+	run_id = Crypto.new().generate_random_bytes(16).hex_encode()
+	team_gold = 0
+	players = usable
+	director.configure(_wave_limit(), difficulty, seed_value)
+	draft.configure(seed_value, run_id)
+	for seat: int in SEATS:
+		builds[seat] = Build.new(str(players[seat]["boss"]))
+		statistics[seat] = {"kills": 0, "damage": 0.0, "healing": 0.0, "revives": 0}
+	return true
+
+func _valid_packs() -> Dictionary:
+	var result: Dictionary = {}
+	for item: Dictionary in Catalog.upgrades():
+		var id := String(item.get("unlock", ""))
+		if id.begins_with("draft.") and id.length() <= 48:
+			result[id] = true
+	return result
+
+func _wave_limit() -> int:
+	return int(MODES.get(mode, 5))
+
+func begin() -> bool:
+	if _started or builds.size() != 2:
+		return false
+	if mode == "endless":
+		if not director.has_method("start_endless") or not bool(director.call("start_endless")):
+			return false
+	elif not director.start_run():
+		return false
+	_started = true
+	for seat: int in SEATS:
+		build_changed.emit(seat, build_for(seat))
+	return true
+
+func build_for(seat: int) -> Dictionary:
+	var model: Variant = builds.get(seat)
+	return model.snapshot() if model is Build else {}
+
+func snapshot() -> Dictionary:
+	var frame := director.snapshot()
+	frame["mode"] = mode
+	frame["team_gold"] = team_gold
+	frame["run_id"] = run_id
+	frame["private_pick_complete"] = {
+		0: bool(_ready_choices.get(0, false)), 1: bool(_ready_choices.get(1, false))
+	}
+	return frame
+
+func advance(delta: float, live_count: int, pair_connected: bool) -> void:
+	if not _started or _ended or not pair_connected:
+		return
+	for event: Dictionary in director.advance(delta, live_count):
+		_handle_lifecycle(event)
+
+func _handle_lifecycle(event: Dictionary) -> void:
+	var kind := String(event.get("type", ""))
+	if kind == "wave_started":
+		_ready_choices.clear()
+	elif kind == "wave_cleared":
+		var wave := int(event.get("wave", 0))
+		team_gold = mini(MAX_GOLD, team_gold + 19 + wave * 3)
+		_evolve(wave)
+	elif kind == "break_started":
+		_begin_draft(int(event.get("wave", 0)))
+	elif kind == "break_timeout":
+		_close_unanswered()
+	elif kind in ["run_won", "run_failed"]:
+		_ended = true
+		_finished_victory = kind == "run_won"
+		finished.emit(result())
+	world_event.emit(event.duplicate(true))
+
+func _evolve(wave: int) -> void:
+	for seat: int in SEATS:
+		var model: Build = builds[seat]
+		if model.advance_evolution(wave, _wave_limit()):
+			build_changed.emit(seat, model.snapshot())
+
+func _begin_draft(wave: int) -> void:
+	_ready_choices.clear()
+	for seat: int in SEATS:
+		var offer: Dictionary = draft.open_offer(seat, wave, builds[seat], unlocked_drafts.get(seat, []))
+		if offer.is_empty():
+			_ready_choices[seat] = true
+		offer_changed.emit(seat, offer)
+	_counted_units.clear()
+
+func pending_offer(seat: int) -> Dictionary:
+	if director.phase != "break" or not seat in SEATS or _ended:
+		return {}
+	var offer := draft.offer_for(seat)
+	return offer if String(offer.get("chosen_id", "")).is_empty() else {}
+
+func choose(seat: int, offer_id: String, card_id: String) -> bool:
+	if _ended or director.phase != "break" or not seat in SEATS:
+		return false
+	var choice := draft.choose(seat, offer_id, card_id, builds[seat])
+	if not bool(choice.get("ok", false)):
+		return false
+	_ready_choices[seat] = true
+	build_changed.emit(seat, builds[seat].snapshot())
+	offer_changed.emit(seat, draft.offer_for(seat))
+	if bool(_ready_choices.get(0, false)) and bool(_ready_choices.get(1, false)):
+		director.accept_break()
+	return true
+
+func _close_unanswered() -> void:
+	for seat: int in SEATS:
+		if bool(_ready_choices.get(seat, false)):
+			continue
+		var offer: Dictionary = draft.offer_for(seat)
+		var cards: Array = offer.get("cards", [])
+		if not cards.is_empty():
+			choose(seat, String(offer.get("offer_id", "")), String(cards[0].get("id", "")))
+
+func team_fell() -> void:
+	if _ended or not _started:
+		return
+	director.fail_run()
+
+func record_kill(entity_id: int, seat: int, gold: int) -> bool:
+	if _ended or not _started or director.phase not in ["wave", "endless"] or entity_id < 1 or _counted_units.has(entity_id):
+		return false
+	_counted_units[entity_id] = true
+	if seat in SEATS:
+		var row: Dictionary = statistics[seat]
+		row["kills"] = int(row["kills"]) + 1
+	var multiplier := float(build_for(seat).get("gold", 1.0))
+	team_gold = mini(MAX_GOLD, team_gold + roundi(float(clampi(gold, 0, 100)) * clampf(multiplier, 1.0, 4.0)))
+	return true
+
+func tally(seat: int, key: String, value: float) -> void:
+	if _ended or not _started or not seat in SEATS or not key in ["damage", "healing", "revives"] or not is_finite(value) or value <= 0.0:
+		return
+	var row: Dictionary = statistics[seat]
+	row[key] = minf(9_999_999.0, float(row[key]) + value)
+
+func result() -> Dictionary:
+	var clock := director.snapshot()
+	var records: Dictionary = {}
+	for seat: int in SEATS:
+		var row: Dictionary = statistics.get(seat, {}).duplicate(true)
+		row.merge(players.get(seat, {}), false)
+		row["hero"] = str(row.get("boss", "vulkan"))
+		records[seat] = row
+	return {
+		"run_id": run_id, "mode": mode, "victory": _finished_victory,
+		"waves": int(clock.get("completed_waves", 0)), "completed_waves": int(clock.get("completed_waves", 0)),
+		"active_seconds": float(clock.get("active_elapsed", 0.0)), "difficulty": difficulty,
+		"team_gold": team_gold, "players": records, "stats": records.duplicate(true),
+	}

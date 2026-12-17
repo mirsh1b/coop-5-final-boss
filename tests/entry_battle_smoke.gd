@@ -1,0 +1,187 @@
+extends Node
+## The fixture drives the normal main scene through the real LAN singleton.
+## This proves entry and live gameplay, not a native GUI or a human playthrough.
+
+const MAIN := preload("res://main.tscn")
+const ACTIONS := ["primary","special","q","e","ultimate","dash","jump","pair"]
+
+var game: Node
+var role: String
+var port: int
+var received: Dictionary = {}
+var local := -1
+var intent := 0
+var throttle := 0.0
+var session_live := false
+var was_ready := false
+var lobby_started := false
+var chosen := false
+var battlefield_seen := false
+var wave_two := false
+var paused_at := -1.0
+var confirmed_pause := false
+var clock := 0.0
+var once: Dictionary = {}
+var aim_yaw := 0.0
+var pressed: Dictionary = {}
+var kind_start: int
+
+func _ready() -> void:
+	var argv := OS.get_cmdline_user_args()
+	check(argv.size() == 2, "role and port required")
+	if argv.size() != 2:
+		return
+	role = argv[0]
+	port = int(argv[1])
+	game = MAIN.instantiate()
+	add_child(game)
+	Lan.match_started.connect(_match)
+	Lan.snapshot_received.connect(_frame)
+	Lan.seat_status_changed.connect(_seat)
+	Lan.offer_received.connect(_offer)
+	for name: String in ACTIONS:
+		pressed[name] = 0
+	kind_start = Time.get_ticks_msec()
+	if role == "host":
+		check(Lan.start_host("Ведущий", "vulkan", "quick", 1, "127.0.0.1", port) == OK, "host bound agreed port")
+		print("ENTRY OPEN")
+	elif role == "guest":
+		check(Lan.join_host("127.0.0.1:%d" % port, "Напарник", "mortis") == OK, "guest began actual ENet join")
+	else:
+		check(Lan.can_reconnect(), "saved reconnection credential is available")
+		check(Lan.reconnect_last() == OK, "normal resume on same host")
+	var speed := float(OS.get_environment("BB_TEST_SPEED"))
+	Engine.time_scale = clampf(speed if speed > 0 else 1.0, 1.0, 3.0)
+
+func _match(_cfg: Dictionary) -> void:
+	local = Lan.local_seat()
+	session_live = true
+	check(local in [0,1] and game.get_node_or_null("LanMatch") != null, "normal main installed a real match")
+	print("ENTRY MATCH SEAT ", local)
+
+func _process(step: float) -> void:
+	clock += step
+	if Time.get_ticks_msec() - kind_start > 150000:
+		check(false, "entry fixture exceeded wall-clock budget")
+		return
+	if not session_live and role != "return":
+		var room := Lan.lobby()
+		var players: Dictionary = room.get("players", {})
+		var mine: Dictionary = players.get(Lan.local_seat(), {})
+		if not was_ready and bool(mine.get("connected", false)):
+			was_ready = Lan.set_ready(true)
+		if role == "host" and not lobby_started and bool(players.get(0, {}).get("ready", false)) and bool(players.get(1, {}).get("ready", false)):
+			lobby_started = Lan.request_start()
+		return
+	if not session_live:
+		return
+	if role == "host" and paused_at >= 0.0 and not confirmed_pause and not Lan.seat_connected(1):
+		var w: Dictionary = received.get("wave", {})
+		var elapsed := float(w.get("active_elapsed", -99.0))
+		check(absf(elapsed - paused_at) < 0.40, "run clock holds while guest is gone")
+		if clock - float(once.get("pause", clock)) >= 0.8:
+			confirmed_pause = true
+			print("ENTRY PAUSED ON DISCONNECT")
+	throttle += step
+	if throttle >= 0.097 and String(received.get("phase", "")) in ["wave", "endless"]:
+		throttle = 0
+		_drive()
+
+func _drive() -> void:
+	var bosses: Dictionary = received.get("players", {})
+	var self_player: Dictionary = bosses.get(local, {})
+	if self_player.is_empty():
+		return
+	var own: Vector3 = self_player.get("pos", Vector3.ZERO)
+	var other: Dictionary = bosses.get(1-local, {})
+	var move := Vector2(-0.6 if local == 0 else 0.6, 0.0)
+	var enemies: Array = received.get("enemies", [])
+	var nearest: Dictionary = {}
+	var dist := INF
+	for unit: Dictionary in enemies:
+		var pos: Vector3 = unit.get("pos", own)
+		var d := own.distance_squared_to(pos)
+		if d < dist and not bool(unit.get("dead", false)):
+			nearest = unit
+			dist = d
+	var held := 0
+	if bool(other.get("down", false)) and not bool(self_player.get("down", false)):
+		var ally: Vector3 = other.get("pos", own)
+		var off := ally - own
+		move = Vector2(off.x, off.z).normalized() if off.length() > 2.4 else Vector2.ZERO
+		held = 1
+	elif not nearest.is_empty():
+		var target: Vector3 = nearest["pos"]
+		var diff := target - own
+		aim_yaw = atan2(diff.x, diff.z)
+		var wanted := 4.5 if local == 0 else 6.8
+		move = Vector2(diff.x, diff.z).normalized() if diff.length() > wanted else Vector2.ZERO
+		held = 2
+	else:
+		move = Vector2.ZERO if battlefield_seen else move
+	intent += 1
+	if held == 2:
+		for name: String in ["primary","special","q","e","ultimate","dash","pair"]:
+			var tick: int = {"primary": 3, "special": 14, "q": 19, "e": 23, "ultimate": 37, "dash": 58, "pair": 27}[name]
+			if intent % tick == 1:
+				pressed[name] = int(pressed[name]) + 1
+	var packet := {"seq": intent, "move": move, "yaw": aim_yaw, "pitch": 0.2, "held": held}
+	packet.merge(pressed)
+	Lan.submit_input(packet)
+
+func _frame(state: Dictionary) -> void:
+	received = state
+	var actors: Array = state.get("enemies", [])
+	var boss_map: Dictionary = state.get("players", {})
+	var wave: Dictionary = state.get("wave", {})
+	if not battlefield_seen and not actors.is_empty() and boss_map.size() == 2:
+		battlefield_seen = true
+		check(game.get_node("LanMatch").get_node_or_null("CombatWorld/LocalBossCamera") != null, "actual local 3D camera attached")
+		print("ENTRY LIVE ENEMIES")
+	if not wave_two and int(wave.get("wave", 0)) == 2 and String(wave.get("phase", "")) == "wave":
+		wave_two = true
+		if role != "return":
+			check(chosen, "reached wave 2 only after sending our actual upgrade selection")
+		if role == "host":
+			var match_node: Variant = game.get_node("LanMatch")
+			check(int(match_node.run.statistics[0]["kills"]) + int(match_node.run.statistics[1]["kills"]) > 0, "actual host combat killed enemies")
+			for seat_i: int in [0,1]:
+				var values: Dictionary = match_node.run.build_for(seat_i)
+				check(int(values.get("stats_revision", 0)) >= 1, "each seat received a real build upgrade")
+		print("ENTRY WAVE TWO")
+		if role == "return":
+			print("ENTRY RETURN SAW SAME WAVE")
+			get_tree().create_timer(2.5, true, false, true).timeout.connect(func(): get_tree().quit())
+
+func _offer(record: Dictionary) -> void:
+	var cards: Array = record.get("cards", [])
+	if chosen or cards.size() != 3 or String(record.get("chosen_id", "")) != "":
+		return
+	var id := String(record.get("offer_id", ""))
+	var slot := 0 if local == 0 else 1
+	var card := String(cards[slot].get("id", ""))
+	check(not Lan.submit_upgrade(id, "fictitious-card-qa"), "a spoofed upgrade can't be applied")
+	check(Lan.submit_upgrade(id, card), "selected a valid, private draft card through ENet")
+	chosen = true
+	print("ENTRY CHOSEN")
+	if Lan.is_host():
+		check(not Lan.submit_upgrade(id, card), "the host authority rejects a repeated choice")
+	else:
+		# Older transports may enqueue a duplicate before ack. The host must still apply one card only.
+		Lan.submit_upgrade(id, card)
+
+func _seat(idx: int, connected: bool) -> void:
+	if role != "host" or idx != 1 or not wave_two:
+		return
+	if not connected and paused_at < 0.0:
+		paused_at = float(received.get("wave", {}).get("active_elapsed", 0.0))
+		once["pause"] = clock
+		print("ENTRY GUEST GAP")
+	elif connected and confirmed_pause:
+		print("ENTRY EXACT SEAT REJOIN")
+		get_tree().create_timer(4.0, true, false, true).timeout.connect(func(): get_tree().quit())
+
+func check(good: bool, reason: String) -> void:
+	if not good:
+		push_error("ENTRY SMOKE FAIL: " + reason)
+		get_tree().quit(1)

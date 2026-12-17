@@ -1,0 +1,228 @@
+extends Node
+## Real process fixture: no overridden RPC handler, ENet packet transport, or scene autoload.
+
+var role := ""
+var port := 7777
+var started := false
+var guest_count := 0
+var reset_verified := false
+var last_control := ""
+var seen_match := 0
+var seen_snapshot := false
+var seen_offer := false
+var seen_input := false
+var seen_action := false
+var chosen := false
+var ack := false
+var joined_at := 0
+var sent_input_at := 0
+var sent_drop_marker := false
+var endpoint := ""
+
+func _ready() -> void:
+	var args := OS.get_cmdline_user_args()
+	role = args[0]
+	port = int(args[1])
+	endpoint = "127.0.0.1:%d" % port
+	Lan.connection_status_changed.connect(_status)
+	Lan.lobby_updated.connect(_lobby)
+	Lan.match_started.connect(_match)
+	Lan.snapshot_received.connect(_snap)
+	Lan.input_received.connect(_input_sample)
+	Lan.action_received.connect(_action)
+	Lan.seat_status_changed.connect(_seat)
+	Lan.offer_received.connect(_offer)
+	Lan.upgrade_chosen.connect(_chosen)
+	Lan.offer_acknowledged.connect(_acked)
+	Lan.match_ended.connect(_result)
+	Lan.lobby_returned.connect(_returned)
+	_begin.call_deferred()
+
+func _begin() -> void:
+	for invalid in ["http://127.0.0.1", "8.8.8.8", "example.com", "0.0.0.0", "::1", "026.4.5.6", "127.0.0.1:0", "127.0.0.1:65536"]:
+		check(Lan.parse_endpoint(invalid).is_empty(), "unsafe address rejected: " + invalid)
+	check(Lan.parse_endpoint(" 26.17.42.51 ").get("port") == 7777, "Radmin address/default port")
+	check(Lan.parse_endpoint("192.168.1.1:7777").get("port") == 7777, "private address")
+	match role:
+		"host":
+			check(Lan.set_draft_unlocks(["draft.ember_ledger"]), "host can equip a known draft pack")
+			check(not Lan.set_draft_unlocks(["draft.ember_ledger", "draft.ember_ledger"]), "duplicate pack rejected")
+			check(Lan.start_host("Ведущий", "vulkan", "quick", 2, "127.0.0.1", port) == OK, "host UDP bind")
+			check(Lan.configure("quick", 4) == ERR_UNAUTHORIZED and Lan.configure("endless", 2) == ERR_UNAUTHORIZED, "a new profile cannot open locked challenge or mode")
+			check(Lan.set_ready(true), "host can get ready")
+			check(not Lan.request_start(), "host alone cannot start")
+			print("HOST_OPEN")
+		"guest":
+			check(Lan.set_draft_unlocks(["draft.bone_registry"]), "guest equips a known draft pack before joining")
+			check(Lan.join_host(endpoint, "Напарник", "mortis") == OK, "guest connection started")
+		"stranger":
+			check(Lan.join_host(endpoint, "Чужой", "mortis") == OK, "new peer reaches room")
+		"return":
+			check(Lan.can_reconnect() and Lan.reconnect_address() == endpoint, "persisted seat ticket points to old host")
+			check(Lan.reconnect_last() == OK, "new process reconnects")
+		_:
+			check(false, "unknown role")
+
+func _status(status: String, detail: String) -> void:
+	if role == "stranger" and status == "rejected":
+		check("прежним игроком" in detail, "stranger not granted reserved seat")
+		print("STRANGER_REJECTED")
+		get_tree().quit(0)
+	elif status in ["rejected", "unreachable", "error"]:
+		check(false, status + ": " + detail)
+
+func _lobby(incoming: Dictionary) -> void:
+	var a: Dictionary = incoming.players[0]
+	var b: Dictionary = incoming.players[1]
+	if role == "host":
+		check(incoming.invite == endpoint, "invite uses bound LAN interface and port")
+		if b.get("connected", false) and not b.get("ready", false):
+			check(not Lan.request_start(), "host cannot start until guest ready")
+		if not started and a.get("ready", false) and b.get("ready", false):
+			if not reset_verified:
+				reset_verified = true
+				Lan.configure.call_deferred("classic", 3)
+				_ready_again.call_deferred()
+			else:
+				started = true
+				_start_pair.call_deferred()
+	if role == "guest" and not started and b.get("connected", false):
+		check(Lan.local_seat() == 1, "guest physical ENet peer ID never leaks into seat")
+		check(a.nickname == "Ведущий" and b.nickname == "Напарник", "authoritative seat identities")
+		if incoming.mode != last_control and not b.get("ready", false):
+			last_control = incoming.mode
+			_guest_ready.call_deferred()
+
+func _ready_again() -> void:
+	var state := Lan.lobby()
+	check(state.mode == "classic" and state.difficulty == 3, "host chose original 30-wave mode and challenge")
+	check(not state.players[0].ready and not state.players[1].ready, "settings revision clears both ready flags")
+	Lan.set_ready(true)
+
+func _guest_ready() -> void:
+	await get_tree().create_timer(0.16).timeout
+	check(Lan.set_ready(true), "guest set ready")
+
+func _start_pair() -> void:
+	check(Lan.request_start(), "both ready start on host")
+	await get_tree().create_timer(0.15).timeout
+	var enemies: Array[Dictionary] = []
+	for i in range(120):
+		enemies.append({"id": i, "position": Vector3(i, 2, -3), "type": "archer", "hp": 14.0})
+	Lan.publish_snapshot({"wave": 12, "clock": 42, "enemies": enemies})
+	check(Lan.publish_offer(0, {"offer_id": "host-only", "wave": 12, "cards": cards("host")}), "host private offer")
+	check(Lan.publish_offer(1, {"offer_id": "guest-only", "wave": 12, "cards": cards("guest")}), "guest private offer")
+
+func cards(prefix: String) -> Array[Dictionary]:
+	return [{"id": prefix + "-1", "name": "I"}, {"id": prefix + "-2", "name": "II"}, {"id": prefix + "-3", "name": "III"}]
+
+func _match(config: Dictionary) -> void:
+	seen_match += 1
+	check(seen_match == 1, "match is not recreated by retransmit")
+	check(config.mode == "classic" and config.difficulty == 3 and config.players[1].boss == "mortis", "canonical match settings: " + str(config))
+	check(config.match_id.length() > 18, "host provides replay-safe match identifier")
+	check(config.players[1].draft_unlocks == ["draft.bone_registry"], "guest draft settings survive fresh process without changing the match")
+	check(config.players[0].draft_unlocks == (["draft.ember_ledger"] if role == "host" else []), "another seat's packs are not exposed to the guest")
+	if role == "guest":
+		started = true
+		joined_at = Time.get_ticks_msec()
+
+func _snap(snapshot: Dictionary) -> void:
+	check(snapshot.clock == 42 and snapshot.wave == 12 and snapshot.enemies.size() == 120, "exact state survives compressed snapshot")
+	if role in ["guest", "return"]:
+		check(snapshot.enemies[119].position == Vector3(119, 2, -3), "large state decodes all Vector3 data")
+		seen_snapshot = true
+		if role == "return" and not chosen and seen_offer:
+			_choose.call_deferred()
+
+func _offer(offer: Dictionary) -> void:
+	if offer.is_empty():
+		return
+	if role == "host":
+		check(offer.offer_id == "host-only", "host UI receives only host offer")
+	else:
+		check(offer.offer_id == "guest-only", "guest receives only guest offer")
+		check(not Lan.submit_upgrade("host-only", "host-1"), "another seat's offer is not selectable")
+		check(not Lan.submit_upgrade("guest-only", "wrong"), "unknown upgrade rejected")
+		seen_offer = true
+		if role == "return" and not chosen and seen_snapshot:
+			_choose.call_deferred()
+
+func _process(_delta: float) -> void:
+	if role == "guest" and started and seen_snapshot and seen_offer and not sent_drop_marker:
+		var now := Time.get_ticks_msec()
+		if now > sent_input_at + 65:
+			Lan.submit_input({"seq": now, "move": Vector2(0.25, -0.5), "yaw": 0.1, "pitch": 0.2,
+				"aim": Vector3(4, 0, 8), "held": 1, "primary": 3})
+			sent_input_at = now
+		if now > joined_at + 800:
+			check(Lan.submit_action("build", {"id": "tower"}), "guest sent host-owned build request")
+			sent_drop_marker = true
+			print("FIRST_GUEST_LIVE")
+
+func _input_sample(seat: int, input: Dictionary) -> void:
+	check(role == "host" and seat == 1 and input.primary == 3 and input.move == Vector2(0.25, -0.5), "validated input received from guest seat")
+	if not seen_input:
+		seen_input = true
+		print("INPUT_CONFIRMED")
+
+func _action(seat: int, kind: String, data: Dictionary) -> void:
+	check(role == "host" and seat == 1 and kind == "build" and data.id == "tower", "authority receives only the player's action request")
+	seen_action = true
+	print("ACTION_CONFIRMED")
+
+func _seat(seat: int, connected: bool) -> void:
+	if role != "host" or seat != 1:
+		return
+	if connected:
+		guest_count += 1
+		if guest_count == 2:
+			check(seen_input and seen_action, "original participant had active transport")
+			print("SAME_SEAT_RETURNED")
+	else:
+		check(Lan.is_running() and not Lan.seat_connected(1), "world can pause without closing the run")
+		check(not Lan.release_disconnected_guest(), "can't replace an active run's seat")
+		print("SEAT_RESERVED")
+
+func _choose() -> void:
+	if chosen:
+		return
+	chosen = true
+	check(Lan.local_seat() == 1 and seen_match == 1 and seen_snapshot and seen_offer, "new process resumes logical seat, active match and draft")
+	check(Lan.submit_upgrade("guest-only", "guest-2"), "selected the restored personal offer")
+
+func _chosen(seat: int, offer_id: String, card_id: String) -> void:
+	check(role == "host" and seat == 1 and offer_id == "guest-only" and card_id == "guest-2" and not chosen, "one validated choice dispatched once")
+	chosen = true
+	_finish.call_deferred()
+
+func _finish() -> void:
+	check(Lan.publish_match_end({"win": true, "wave": 12, "badge": "Проверка"}), "host alone publishes result")
+	check(not Lan.publish_match_end({"win": true}), "result cannot be duplicated")
+	await get_tree().create_timer(0.28).timeout
+	check(Lan.return_to_lobby(), "host rematch route available when result exists")
+
+func _acked(offer_id: String, card_id: String) -> void:
+	check(role == "return" and offer_id == "guest-only" and card_id == "guest-2", "guest sees ack for exactly their restored choice")
+	ack = true
+
+func _result(result: Dictionary) -> void:
+	check(result.win and result.wave == 12 and result.has("match_id"), "reliable complete shared result")
+	if role == "return":
+		check(ack and Lan.current_offer().is_empty(), "choice ack before result, no replay")
+		print("RESUMED_CHOICE_AND_RESULT")
+
+func _returned() -> void:
+	if role == "return":
+		check(not Lan.is_running(), "guest receives rematch/lobby reliably")
+		print("GUEST_PASS")
+		get_tree().quit(0)
+	elif role == "host":
+		check(not Lan.is_running() and not Lan.lobby().players[0].ready, "host resumes lobby without inherited ready")
+		print("HOST_PASS")
+		get_tree().quit(0)
+
+func check(ok: bool, label: String) -> void:
+	if not ok:
+		printerr("LAN TEST FAIL [", role, "]: ", label)
+		get_tree().quit(1)

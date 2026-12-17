@@ -1,0 +1,43 @@
+{
+  "version": 1,
+  "items": [
+    {
+      "id": "draft.ember_ledger",
+      "name": "Тетрадь тлеющих печатей",
+      "description": "Добавляет в личные предложения огня карты, которые меняют баланс урона, радиуса и темпа. Не даёт бесплатного преимущества в бою.",
+      "category": "draft_pack",
+      "target": "ember",
+      "cost": 22,
+      "implemented": true
+    },
+    {
+      "id": "draft.bone_registry",
+      "name": "Реестр ночной свиты",
+      "description": "Добавляет новые карты для тех, кто играет от прислужников и восстановления. Выборы по-прежнему личные.",
+      "category": "draft_pack",
+      "target": "bone",
+      "cost": 22,
+      "implemented": true
+    },
+    {
+      "id": "draft.half_throne",
+      "name": "Книга половины трона",
+      "description": "Новые рискованные развилки: тратить скорость на защиту или лучше раскачивать экономику.",
+      "category": "draft_pack",
+      "target": "any",
+      "cost": 38,
+      "implemented": true
+    },
+    {
+      "id": "difficulty.nightmare",
+      "name": "Кошмарная сложность",
+      "description": "Новый уровень сложности для комнаты ведущего. Напарник может присоединиться, даже если у себя ещё не открыл его.",
+      "category": "difficulty",
+      "target": "nightmare",
+      "cost": 0,
+      "implemented": true,
+      "auto_unlock": true,
+      "requirement": "Победи в коротком или полном забеге."
+    }
+  ]
+}

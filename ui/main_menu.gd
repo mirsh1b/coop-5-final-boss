@@ -1,0 +1,956 @@
+extends Control
+
+signal preferences_changed(preferences: Dictionary)
+
+const UiSkin := preload("res://ui/skin.gd")
+const Emblem := preload("res://ui/emblem.gd")
+const PREF_PATH := "user://boss_menu.cfg"
+const CATALOG_PATH := "res://scripts/progression/boss_catalog.gd"
+const PROFILE_PATH := "res://scripts/progression/profile_store.gd"
+const FALLBACK := [
+	{"id":"vulkan","name":"Вулкан","role":"Повелитель огня","description":"Раскалённый меч, лавовое кольцо и огненная волна.","element":"fire","color":"#ef936c","enabled":true,"starter":true},
+	{"id":"mortis","name":"Мортис","role":"Король нежити","description":"Костяные снаряды, похищение жизни и армия прислужников.","element":"death","color":"#9cceaa","enabled":true,"starter":true},
+	{"id":"gromm","name":"Громм","role":"Каменный титан","element":"stone","color":"#dbb48a","enabled":false},
+	{"id":"zevron","name":"Зеврон","role":"Повелитель грозы","element":"lightning","color":"#82c4eb","enabled":false},
+	{"id":"drakar","name":"Дракар","role":"Древний дракон","element":"dragon","color":"#ff9575","enabled":false},
+	{"id":"glups","name":"Глупс","role":"Король слизи","element":"slime","color":"#abcf74","enabled":false},
+]
+const MODES := [
+	["quick", "Быстрый · 15 волн"],
+	["classic", "Классика · 30 волн"],
+	["endless", "Бесконечный · без лимита"],
+]
+const DIFFICULTIES := ["Лёгкая", "Нормальная", "Высокая", "Кошмарная"]
+const KEYBOARD := "WASD движение · мышь камера · ЛКМ атака · ПКМ особая · Q E способности · R ульта · Shift рывок · Space прыжок · F взаимодействие · Tab характеристики · T совместная ульта"
+
+var _page := "home"
+var _scroller: ScrollContainer
+var _body: VBoxContainer
+var _content: VBoxContainer
+var _message: Label
+var _focus: Control
+var _nick: LineEdit
+var _address: LineEdit
+var _bind: OptionButton
+var _match_mode: OptionButton
+var _match_difficulty: OptionButton
+var _leader_lobby: Button
+var _check_ready: Button
+var _release_seat: Button
+var _lobby_caption: Label
+var _seat_widgets: Array[Dictionary] = []
+var _responsive: Array[BoxContainer] = []
+var _nick_value := "Босс"
+var _boss_id := "vulkan"
+var _address_value := ""
+var _bind_value := ""
+var _mode_value := "quick"
+var _difficulty_value := 2
+var _lobby_data: Dictionary = {}
+var _catalog: Script
+var _profile: Variant
+var _profile_info: Dictionary = {}
+var _settings: Dictionary = {"camera_sensitivity": 1.0, "master_volume": 0.8, "music_volume": 0.65, "effects_volume": 0.8,
+	"shake": true, "quality": "balanced", "fullscreen": false}
+var _status_code := "offline"
+var _status_message := ""
+var _note := ""
+var _setup_buttons: Array[Button] = []
+
+
+func _ready() -> void:
+	process_mode = Node.PROCESS_MODE_ALWAYS
+	theme = UiSkin.palette()
+	_catalog = load(CATALOG_PATH) if ResourceLoader.exists(CATALOG_PATH) else null
+	if not _profile and ResourceLoader.exists(PROFILE_PATH):
+		_profile = load(PROFILE_PATH).new()
+	_link_profile()
+	_load_preferences()
+	Lan.connection_status_changed.connect(_on_status)
+	Lan.lobby_updated.connect(_on_lobby)
+	Lan.match_started.connect(func(_config: Dictionary) -> void: set_menu_visible(false))
+	Lan.room_closed.connect(_on_room_closed)
+	Lan.lobby_returned.connect(func() -> void:
+		set_menu_visible(true)
+		_show_page("lobby"))
+	_create_shell()
+	resized.connect(_fit)
+	_show_page("home")
+	_apply_preferences()
+
+
+func set_menu_visible(enabled: bool) -> void:
+	visible = enabled
+	if enabled:
+		Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
+		if is_instance_valid(_focus):
+			_focus.grab_focus.call_deferred()
+
+
+func bind_profile(profile: RefCounted) -> void:
+	if _profile == profile:
+		return
+	if _profile and _profile.changed.is_connected(_profile_changed):
+		_profile.changed.disconnect(_profile_changed)
+	_profile = profile
+	if is_node_ready():
+		_link_profile()
+		if visible and _page in ["home", "heroes", "profile", "host"]:
+			_show_page(_page)
+
+
+func _link_profile() -> void:
+	if _profile:
+		_profile.load_from_disk()
+		_profile_info = _profile.summary()
+		if not _profile.changed.is_connected(_profile_changed):
+			_profile.changed.connect(_profile_changed)
+		_sync_lobby_profile()
+
+
+func _sync_lobby_profile() -> void:
+	if _profile and _profile.has_method("draft_unlocks"):
+		Lan.set_draft_unlocks(_profile.draft_unlocks())
+	Lan.set_nightmare_unlocked(bool(_profile_info.get("nightmare_unlocked", false)))
+	Lan.set_endless_unlocked(int(_profile_info.get("wins", 0)) > 0)
+
+
+func preferences() -> Dictionary:
+	return _settings.duplicate()
+
+
+func _create_shell() -> void:
+	var margin := MarginContainer.new()
+	margin.set_anchors_and_offsets_preset(PRESET_FULL_RECT)
+	margin.add_theme_constant_override("margin_left", 22)
+	margin.add_theme_constant_override("margin_right", 22)
+	margin.add_theme_constant_override("margin_top", 14)
+	margin.add_theme_constant_override("margin_bottom", 14)
+	add_child(margin)
+	_scroller = ScrollContainer.new()
+	_scroller.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	_scroller.follow_focus = true
+	_scroller.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	margin.add_child(_scroller)
+	var frame := CenterContainer.new()
+	frame.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	frame.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	_scroller.add_child(frame)
+	_body = UiSkin.column(10)
+	frame.add_child(_body)
+
+
+func _fit() -> void:
+	if not is_instance_valid(_body):
+		return
+	_body.custom_minimum_size.x = clampf(size.x - 50.0, 310.0, 1140.0)
+	for box in _responsive:
+		if is_instance_valid(box):
+			box.vertical = size.x < 855.0
+	queue_redraw()
+
+
+func _draw() -> void:
+	# Translucent shadows make the menu readable over the actual 3D throne room.
+	draw_rect(Rect2(Vector2.ZERO, size), Color("#100b1b45"))
+	var edge := Vector2(size.x, 0)
+	var shape := PackedVector2Array([Vector2.ZERO, Vector2(size.x * .84, 0), Vector2(size.x * .58, size.y), Vector2(0, size.y)])
+	draw_polygon(shape, PackedColorArray([Color("#100b1be5"), Color("#100b1b08"), Color("#100b1b0b"), Color("#100b1bdc")]))
+	draw_line(Vector2(0, 6), edge + Vector2(0, 6), Color("#d59c6a82"), 1.0, true)
+	draw_line(Vector2(0, size.y - 6), size - Vector2(0, 6), Color("#d59c6a55"), 1.0, true)
+	var corner := Color("#ca96733c")
+	for x in [17.0, size.x - 17.0]:
+		draw_line(Vector2(x, 7), Vector2(x, size.y - 7), corner, 1.0, true)
+
+
+func _show_page(page: String) -> void:
+	if not is_instance_valid(_body):
+		_page = page
+		return
+	_page = page
+	_note = ""
+	_focus = null
+	_nick = null
+	_address = null
+	_bind = null
+	_lobby_caption = null
+	_responsive.clear()
+	_setup_buttons.clear()
+	_seat_widgets.clear()
+	_match_mode = null
+	_match_difficulty = null
+	_leader_lobby = null
+	_check_ready = null
+	_release_seat = null
+	for existing in _body.get_children():
+		_body.remove_child(existing)
+		existing.queue_free()
+	var head := UiSkin.row(16)
+	_body.add_child(head)
+	head.add_child(UiSkin.tag("ТРОННЫЙ ЗАЛ", UiSkin.GOLD))
+	UiSkin.flex(head)
+	var build := UiSkin.label("BOSS BROTHERS   ·   LAN / UDP", 13, UiSkin.DIM)
+	build.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+	head.add_child(build)
+	_content = UiSkin.column(11)
+	_body.add_child(_content)
+	_message = UiSkin.label("", 15, UiSkin.GOLD, true)
+	_message.custom_minimum_size.y = 24.0
+	_body.add_child(_message)
+	match _page:
+		"home": _home()
+		"host": _setup(true)
+		"join": _setup(false)
+		"lobby": _lobby_page()
+		"heroes": _heroes()
+		"profile": _profile_page()
+		"settings": _settings_page()
+		"help": _help_page()
+	_fit()
+	_update_message()
+	_scroller.set_deferred("scroll_vertical", 0)
+	if visible and is_instance_valid(_focus):
+		_focus.grab_focus.call_deferred()
+
+
+func _heading(title: String, description: String = "") -> void:
+	_content.add_child(UiSkin.title(title, 34))
+	if not description.is_empty():
+		_content.add_child(UiSkin.label(description, 16, UiSkin.DIM, true))
+
+
+func _home() -> void:
+	var layout := _split()
+	var heading := UiSkin.column(2)
+	heading.size_flags_stretch_ratio = 1.28
+	layout.add_child(heading)
+	var crown := Emblem.new()
+	crown.custom_minimum_size = Vector2(68, 68)
+	crown.size_flags_horizontal = Control.SIZE_SHRINK_BEGIN
+	crown.ink = UiSkin.GOLD
+	heading.add_child(crown)
+	var game_title := UiSkin.outlined(UiSkin.title("BOSS\nBROTHERS", 61), 7)
+	game_title.add_theme_constant_override("line_spacing", -6)
+	heading.add_child(game_title)
+	heading.add_child(UiSkin.outlined(UiSkin.title("Мы финальные боссы", 25), 5))
+	var lead := UiSkin.outlined(UiSkin.label("Соберите дуэт. Защитите трон.\nПусть герои сами о вас рассказывают.", 19, UiSkin.PAPER, true), 5)
+	heading.add_child(lead)
+	var nav := UiSkin.column(9)
+	var card := UiSkin.card(nav, Color("#171325ed"), Color("#a47d65"), 19)
+	layout.add_child(card)
+	nav.add_child(UiSkin.label("НАЧАТЬ С НАПАРНИКОМ", 14, UiSkin.GOLD))
+	_focus = UiSkin.button("Создать сервер LAN", func() -> void: _show_page("host"), true)
+	_focus.custom_minimum_size.y = 53
+	nav.add_child(_focus)
+	nav.add_child(UiSkin.button("Подключиться по IP", func() -> void: _show_page("join")))
+	if Lan.can_reconnect():
+		var resume := UiSkin.button("Переподключиться", _resume)
+		resume.tooltip_text = Lan.reconnect_address()
+		nav.add_child(resume)
+	nav.add_child(HSeparator.new())
+	nav.add_child(UiSkin.button("Выбор персонажа", func() -> void: _show_page("heroes")))
+	nav.add_child(UiSkin.button("Постоянная прокачка", func() -> void: _show_page("profile")))
+	var controls := UiSkin.row()
+	nav.add_child(controls)
+	controls.add_child(UiSkin.button("Настройки", func() -> void: _show_page("settings")))
+	controls.add_child(UiSkin.button("Выход", _quit_dialog))
+	nav.add_child(UiSkin.button("Как подключиться через Radmin VPN", func() -> void: _show_page("help")))
+
+
+func _split() -> BoxContainer:
+	var layout := BoxContainer.new()
+	layout.add_theme_constant_override("separation", 19)
+	layout.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_content.add_child(layout)
+	_responsive.append(layout)
+	return layout
+
+
+func _setup(host: bool) -> void:
+	_heading("Создать сервер LAN" if host else "Подключиться по IP",
+		"Подготовьте комнату: второй игрок войдёт по вашему адресу." if host else "Вставьте приглашение или введите IP ведущего из Radmin VPN.")
+	var layout := _split()
+	var form := UiSkin.column(8)
+	var side := UiSkin.column(9)
+	layout.add_child(UiSkin.card(form, Color("#171325f8"), Color("#826563")))
+	layout.add_child(UiSkin.card(side, Color("#171325ea"), UiSkin.LINE))
+	_nick = LineEdit.new()
+	_nick.placeholder_text = "Как вас увидит напарник"
+	_nick.text = _nick_value
+	_nick.max_length = 24
+	_nick.custom_minimum_size.y = 43
+	_nick.text_changed.connect(func(value: String) -> void: _nick_value = value)
+	form.add_child(UiSkin.label("Никнейм", 15, UiSkin.GOLD))
+	form.add_child(_nick)
+	form.add_child(UiSkin.label("Ваш босс", 15, UiSkin.GOLD))
+	var selector := _boss_picker(_boss_id)
+	form.add_child(selector)
+	selector.item_selected.connect(func(index: int) -> void:
+		_boss_id = str(selector.get_item_metadata(index))
+		_save_preferences())
+	if host:
+		var address_title := UiSkin.row()
+		address_title.add_child(UiSkin.label("IP этой комнаты", 15, UiSkin.GOLD))
+		UiSkin.flex(address_title)
+		var refresh := UiSkin.button("Обновить", _refresh_addresses)
+		refresh.size_flags_horizontal = Control.SIZE_SHRINK_END
+		refresh.custom_minimum_size.y = 34
+		address_title.add_child(refresh)
+		form.add_child(address_title)
+		_bind = OptionButton.new()
+		_bind.custom_minimum_size.y = 43
+		form.add_child(_bind)
+		_bind.item_selected.connect(func(index: int) -> void: _bind_value = str(_bind.get_item_metadata(index)))
+		_refresh_addresses()
+		var environment := UiSkin.row()
+		_match_mode = _mode_picker(_mode_value)
+		_match_difficulty = _difficulty_picker(_difficulty_value)
+		environment.add_child(_field("Режим", _match_mode))
+		environment.add_child(_field("Сложность", _match_difficulty))
+		form.add_child(environment)
+		_match_mode.item_selected.connect(func(index: int) -> void: _mode_value = str(_match_mode.get_item_metadata(index)))
+		_match_difficulty.item_selected.connect(func(index: int) -> void: _difficulty_value = index + 1)
+		var run := UiSkin.button("Открыть комнату", _host, true)
+		form.add_child(run)
+		_focus = _nick
+		side.add_child(UiSkin.tag("ВЕДУЩИЙ · 7777 / UDP", UiSkin.GOLD))
+		side.add_child(UiSkin.title("Один запускает.\nДругой входит.", 25))
+		side.add_child(UiSkin.label("Для игры на двух компьютерах сначала войдите в одну сеть Radmin VPN. Выберите IP из Radmin и передайте адрес из лобби.", 17, UiSkin.PAPER, true))
+		side.add_child(UiSkin.label("Адрес 127.0.0.1 работает только на этом компьютере. Игра не меняет настройки сети или брандмауэра.", 15, UiSkin.DIM, true))
+	else:
+		_address = LineEdit.new()
+		_address.placeholder_text = "Например, 26.17.42.51:7777"
+		_address.custom_minimum_size.y = 45
+		_address.max_length = 32
+		_address.text = _address_value
+		_address.text_changed.connect(func(value: String) -> void: _address_value = value)
+		_address.text_submitted.connect(func(_value: String) -> void: _join())
+		form.add_child(UiSkin.label("IP ведущего", 15, UiSkin.GOLD))
+		form.add_child(_address)
+		var join := UiSkin.button("Войти в комнату", _join, true)
+		form.add_child(join)
+		_setup_buttons.append(join)
+		if Lan.can_reconnect():
+			var resume := UiSkin.button("Вернуться на прежнее место", _resume)
+			form.add_child(resume)
+			_setup_buttons.append(resume)
+		_focus = _address
+		side.add_child(UiSkin.tag("НАПАРНИК · 7777 / UDP", UiSkin.TEAL))
+		side.add_child(UiSkin.title("Ваш компьютер\nне создаёт сервер.", 25))
+		side.add_child(UiSkin.label("Откройте Radmin VPN и убедитесь, что ведущий виден в вашей сети. Затем начните игру по переданному им адресу.", 17, UiSkin.PAPER, true))
+		side.add_child(UiSkin.label("Если порт не указан, используется 7777. Имя сайта или внешняя ссылка не подходят.", 15, UiSkin.DIM, true))
+	var back := UiSkin.button("В главное меню", _cancel_setup)
+	back.size_flags_horizontal = Control.SIZE_SHRINK_BEGIN
+	_content.add_child(back)
+
+
+func _field(caption: String, field: Control) -> VBoxContainer:
+	var column := UiSkin.column(5)
+	column.add_child(UiSkin.label(caption, 15, UiSkin.GOLD))
+	column.add_child(field)
+	return column
+
+
+func _refresh_addresses() -> void:
+	if not is_instance_valid(_bind):
+		return
+	var shortlist := Lan.local_addresses()
+	var suggested := _bind_value if not _bind_value.is_empty() else Lan.recommended_bind()
+	_bind.clear()
+	_bind.add_item("Выберите локальный IP")
+	_bind.set_item_metadata(0, "")
+	_bind.select(0)
+	for item: Dictionary in shortlist:
+		_bind.add_item("%s · %s" % [item.ip, item.label])
+		var index := _bind.item_count - 1
+		_bind.set_item_metadata(index, item.ip)
+		if str(item.ip) == suggested:
+			_bind.select(index)
+	_bind_value = str(_bind.get_selected_metadata())
+
+
+func _host() -> void:
+	_save_preferences()
+	if _bind_value.is_empty():
+		_set_note("Выберите локальный IP. Для Radmin сверьте адрес в окне VPN.")
+		return
+	Lan.start_host(_nick_value, _boss_id, _mode_value, _difficulty_value, _bind_value)
+
+
+func _join() -> void:
+	if Lan.status() in ["connecting", "recovering"]:
+		return
+	if Lan.status() == "unreachable" and Lan.local_seat() >= 0:
+		Lan.leave()
+		_show_page("join")
+	_save_preferences()
+	Lan.join_host(_address_value, _nick_value, _boss_id)
+
+
+func _resume() -> void:
+	if _page != "join":
+		_show_page("join")
+	Lan.reconnect_last()
+
+
+func _cancel_setup() -> void:
+	if Lan.local_seat() >= 0:
+		Lan.leave()
+	_show_page("home")
+
+
+func _boss_picker(selected: String) -> OptionButton:
+	var widget := OptionButton.new()
+	widget.custom_minimum_size.y = 42
+	widget.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	for entry: Dictionary in _available():
+		widget.add_item(str(entry.get("name", entry.id)))
+		widget.set_item_metadata(widget.item_count - 1, entry.id)
+		if entry.id == selected:
+			widget.select(widget.item_count - 1)
+	return widget
+
+
+func _mode_picker(selected: String, govern: bool = true) -> OptionButton:
+	var widget := OptionButton.new()
+	widget.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	widget.custom_minimum_size.y = 42
+	for item: Array in MODES:
+		var disabled: bool = item[0] == "endless" and govern and int(_profile_info.get("wins", 0)) <= 0
+		widget.add_item("Бесконечный · после победы" if disabled else item[1])
+		widget.set_item_metadata(widget.item_count - 1, item[0])
+		widget.set_item_disabled(widget.item_count - 1, disabled)
+		if selected == item[0] and not disabled:
+			widget.select(widget.item_count - 1)
+	return widget
+
+
+func _difficulty_picker(chosen: int, govern: bool = true) -> OptionButton:
+	var widget := OptionButton.new()
+	widget.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	widget.custom_minimum_size.y = 42
+	for i in range(DIFFICULTIES.size()):
+		widget.add_item("%d · %s" % [i + 1, DIFFICULTIES[i]])
+	if govern and not _profile_info.get("nightmare_unlocked", false):
+		widget.set_item_disabled(3, true)
+		widget.set_item_text(3, "4 · Кошмарная (после победы)")
+		chosen = mini(chosen, 3)
+	widget.select(clampi(chosen - 1, 0, 3))
+	return widget
+
+
+func _lobby_page() -> void:
+	if _lobby_data.is_empty():
+		_lobby_data = Lan.lobby()
+	_heading("Клятва у трона", "Оба игрока отмечают готовность. Забег запускает ведущий.")
+	var seats := _split()
+	for seat in [0, 1]:
+		var card := _make_seat(seat)
+		seats.add_child(card)
+	var form := UiSkin.column(7)
+	var panel := UiSkin.card(form, Color("#171325f6"), Color("#7c6067"), 13)
+	_content.add_child(panel)
+	var choices := UiSkin.row(12)
+	form.add_child(choices)
+	_match_mode = _mode_picker(str(_lobby_data.get("mode", _mode_value)), Lan.is_host())
+	_match_difficulty = _difficulty_picker(int(_lobby_data.get("difficulty", _difficulty_value)), Lan.is_host())
+	_match_mode.disabled = not Lan.is_host()
+	_match_difficulty.disabled = not Lan.is_host()
+	choices.add_child(_field("Режим", _match_mode))
+	choices.add_child(_field("Сложность", _match_difficulty))
+	_match_mode.item_selected.connect(func(index: int) -> void:
+		_mode_value = str(_match_mode.get_item_metadata(index))
+		if Lan.configure(_mode_value, _match_difficulty.selected + 1) == OK:
+			_save_preferences())
+	_match_difficulty.item_selected.connect(func(index: int) -> void:
+		_difficulty_value = index + 1
+		if Lan.configure(str(_match_mode.get_selected_metadata()), _difficulty_value) == OK:
+			_save_preferences())
+	var address_row := UiSkin.row(10)
+	form.add_child(address_row)
+	var invitation := LineEdit.new()
+	invitation.text = str(_lobby_data.get("invite", ""))
+	invitation.editable = false
+	invitation.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	invitation.custom_minimum_size.y = 39
+	invitation.tooltip_text = "IP и порт ведущего"
+	address_row.add_child(invitation)
+	var copy := UiSkin.button("Скопировать адрес" if Lan.is_host() else "Копировать IP", func() -> void:
+		DisplayServer.clipboard_set(invitation.text)
+		_set_note("Адрес скопирован: " + invitation.text))
+	copy.size_flags_horizontal = Control.SIZE_SHRINK_END
+	address_row.add_child(copy)
+	_lobby_caption = UiSkin.label("", 15, UiSkin.DIM, true)
+	form.add_child(_lobby_caption)
+	var actions := UiSkin.row()
+	form.add_child(actions)
+	_check_ready = UiSkin.button("Я готов", _toggle_ready, true)
+	actions.add_child(_check_ready)
+	_focus = _check_ready
+	if Lan.is_host():
+		_leader_lobby = UiSkin.button("Начать забег", _start, true)
+		actions.add_child(_leader_lobby)
+		_release_seat = UiSkin.button("Освободить место", func() -> void: Lan.release_disconnected_guest())
+		_release_seat.tooltip_text = "Сбросить бронь отключившегося напарника до начала забега."
+		form.add_child(_release_seat)
+	var leave := UiSkin.button("Выйти из комнаты", _leave_room)
+	leave.size_flags_horizontal = Control.SIZE_SHRINK_END
+	actions.add_child(leave)
+	_update_lobby()
+
+
+func _make_seat(seat: int) -> PanelContainer:
+	var body := UiSkin.column(8)
+	var heading := UiSkin.row()
+	body.add_child(heading)
+	var who := "ВЕДУЩИЙ" if seat == 0 else "НАПАРНИК"
+	if Lan.local_seat() == seat:
+		who += " · ВЫ"
+	heading.add_child(UiSkin.label(who, 14, UiSkin.GOLD if seat == 0 else UiSkin.TEAL))
+	UiSkin.flex(heading)
+	var ping := UiSkin.label("—", 14, UiSkin.DIM)
+	heading.add_child(ping)
+	var occupant := UiSkin.row(13)
+	body.add_child(occupant)
+	var portrait := Emblem.new()
+	portrait.custom_minimum_size = Vector2(64, 64)
+	occupant.add_child(portrait)
+	var names := UiSkin.column(2)
+	occupant.add_child(names)
+	var nickname := UiSkin.title("Свободное место", 22)
+	nickname.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+	names.add_child(nickname)
+	var identity := UiSkin.label("", 15, UiSkin.DIM)
+	names.add_child(identity)
+	var status := UiSkin.label("", 15, UiSkin.PAPER)
+	body.add_child(status)
+	var selector: OptionButton
+	if seat == Lan.local_seat():
+		selector = _boss_picker(_boss_id)
+		body.add_child(selector)
+		selector.item_selected.connect(func(index: int) -> void: _lobby_boss(str(selector.get_item_metadata(index))))
+	_seat_widgets.append({"ping": ping, "nickname": nickname, "identity": identity, "status": status, "selector": selector, "portrait": portrait})
+	return UiSkin.card(body, Color("#1b1629f5"), Color("#71566b") if seat == 1 else Color("#957458"), 14)
+
+
+func _lobby_boss(boss: String) -> void:
+	_boss_id = boss
+	_save_preferences()
+	Lan.set_identity(_nick_value, boss)
+
+
+func _update_lobby() -> void:
+	if not is_instance_valid(_check_ready) or _lobby_data.is_empty() or _seat_widgets.size() != 2:
+		return
+	var players: Dictionary = _lobby_data.get("players", {})
+	for seat in [0, 1]:
+		var player: Dictionary = players.get(seat, {})
+		var widgets: Dictionary = _seat_widgets[seat]
+		var info := _lookup(str(player.get("boss", "")))
+		var connected := bool(player.get("connected", false))
+		var ready := connected and bool(player.get("ready", false))
+		var ping := int(player.get("ping_ms", -1))
+		widgets.nickname.text = str(player.get("nickname", "Свободное место"))
+		widgets.identity.text = str(info.get("name", "Ждём второго игрока"))
+		widgets.portrait.element = str(info.get("element", "fire"))
+		widgets.portrait.ink = Color.from_string(str(info.get("color", "")), UiSkin.DIM.darkened(.15))
+		widgets.portrait.queue_redraw()
+		widgets.ping.text = ("%d мс" % ping) if ping >= 0 and connected else "—"
+		widgets.status.text = "Готов" if ready else ("Выбирает босса" if connected else ("Место зарезервировано" if not player.is_empty() else "Не подключён"))
+		widgets.status.add_theme_color_override("font_color", UiSkin.TEAL if ready else UiSkin.DIM)
+		if is_instance_valid(widgets.selector):
+			_select_metadata(widgets.selector, str(player.get("boss", "")))
+	_select_metadata(_match_mode, str(_lobby_data.get("mode", "")))
+	_match_difficulty.select(clampi(int(_lobby_data.get("difficulty", 2)) - 1, 0, 3))
+	var me: Dictionary = players.get(Lan.local_seat(), {})
+	var guest: Dictionary = players.get(1, {})
+	var paired := bool(guest.get("connected", false))
+	var ready_count := int(bool(players.get(0, {}).get("ready", false))) + int(bool(guest.get("ready", false)))
+	_check_ready.disabled = not me.get("connected", false) or Lan.status() == "recovering"
+	_check_ready.text = "Снять готовность" if me.get("ready", false) else "Я готов"
+	if is_instance_valid(_leader_lobby):
+		_leader_lobby.disabled = not paired or ready_count < 2
+	if is_instance_valid(_release_seat):
+		_release_seat.visible = not paired and not guest.is_empty()
+	if not paired:
+		var loop := str(_lobby_data.get("invite", "")).begins_with("127.")
+		_lobby_caption.text = "Пришлите адрес напарнику. Этот IP доступен только на этом компьютере." if loop else "Пришлите адрес напарнику. Оба должны быть в одной локальной сети или сети Radmin VPN."
+	elif ready_count < 2:
+		_lobby_caption.text = "Готовность: %d из 2. Смена режима, сложности или босса сбрасывает готовность." % ready_count
+	else:
+		_lobby_caption.text = "Готовность: 2 из 2. " + ("Можно начать забег." if Lan.is_host() else "Ожидаем ведущего.")
+
+
+func _select_metadata(option: OptionButton, value: String) -> void:
+	for index in range(option.item_count):
+		if str(option.get_item_metadata(index)) == value and index != option.selected:
+			option.select(index)
+			return
+
+
+func _toggle_ready() -> void:
+	var mine: Dictionary = _lobby_data.get("players", {}).get(Lan.local_seat(), {})
+	if not Lan.set_ready(not bool(mine.get("ready", false))):
+		_set_note("Пока нет соединения с комнатой.")
+
+
+func _start() -> void:
+	if not Lan.request_start():
+		_set_note("Нужны два игрока и две отметки готовности.")
+
+
+func _leave_room() -> void:
+	Lan.leave()
+	_show_page("home")
+
+
+func _on_lobby(data: Dictionary) -> void:
+	_lobby_data = data
+	if data.get("running", false) or data.get("finished", false):
+		return
+	var me: Dictionary = data.get("players", {}).get(Lan.local_seat(), {})
+	if not me.is_empty():
+		_nick_value = str(me.get("nickname", _nick_value))
+		_boss_id = str(me.get("boss", _boss_id))
+	if _page != "lobby":
+		_show_page("lobby")
+	else:
+		_update_lobby()
+
+
+func _on_status(code: String, detail: String) -> void:
+	_status_code = code
+	_status_message = detail
+	if code in ["recovering", "unreachable"] and _page == "lobby" and code == "unreachable":
+		_show_page("join")
+	for button in _setup_buttons:
+		if is_instance_valid(button):
+			button.disabled = code in ["connecting", "recovering"]
+	if _page == "lobby":
+		_update_lobby()
+	_update_message()
+
+
+func _on_room_closed(detail: String) -> void:
+	_lobby_data = {}
+	if visible and _page in ["host", "join"] and not detail.is_empty():
+		_update_message()
+		return
+	set_menu_visible(true)
+	_show_page("home")
+	_update_message()
+
+
+func _set_note(value: String) -> void:
+	_note = value
+	_update_message()
+
+
+func _update_message() -> void:
+	if not is_instance_valid(_message):
+		return
+	var is_error := _status_code in ["error", "rejected", "unreachable", "closed"]
+	_message.text = _note if not _note.is_empty() else _status_message
+	_message.add_theme_color_override("font_color", UiSkin.CINDER if is_error else UiSkin.GOLD)
+
+
+func _roster() -> Array:
+	if _catalog:
+		return _catalog.roster()
+	return FALLBACK
+
+
+func _lookup(id: String) -> Dictionary:
+	for info: Dictionary in _roster():
+		if info.get("id") == id:
+			return info
+	return {}
+
+
+func _available() -> Array:
+	return _roster().filter(func(info: Dictionary) -> bool:
+		if not bool(info.get("enabled", false)):
+			return false
+		if _profile and _profile.has_method("can_select_boss"):
+			return bool(_profile.can_select_boss(str(info.id)))
+		return bool(info.get("starter", false)))
+
+func _heroes() -> void:
+	_heading("Два босса у трона", "Выберите персонажа для следующего лобби. Набор приёмов меняет ваш стиль боя.")
+	var grid := HFlowContainer.new()
+	grid.add_theme_constant_override("h_separation", 11)
+	grid.add_theme_constant_override("v_separation", 11)
+	_content.add_child(grid)
+	var open: Array = _available().map(func(info: Dictionary) -> String: return str(info.id))
+	for boss: Dictionary in _roster():
+		var details := UiSkin.column(5)
+		var head := UiSkin.row()
+		var art := Emblem.new()
+		art.element = str(boss.get("element", "fire"))
+		art.ink = Color.from_string(str(boss.get("color", "")), UiSkin.GOLD)
+		art.custom_minimum_size = Vector2(52, 52)
+		head.add_child(art)
+		var nameplate := UiSkin.column(1)
+		nameplate.add_child(UiSkin.title(str(boss.name), 22))
+		nameplate.add_child(UiSkin.label(str(boss.get("role", "")), 14, UiSkin.DIM))
+		head.add_child(nameplate)
+		details.add_child(head)
+		details.add_child(UiSkin.label(str(boss.get("description", "")) if open.has(boss.id) else ("Открывается в постоянной прокачке." if boss.get("enabled", false) else "Не доступен в этой сборке."), 14, UiSkin.DIM, true))
+		var selected: bool = boss.id == _boss_id
+		var choose := UiSkin.button("Выбран" if selected else "Выбрать", _hero_chosen.bind(str(boss.id)), selected)
+		choose.disabled = not open.has(boss.id) or selected
+		choose.custom_minimum_size.y = 34
+		details.add_child(choose)
+		var card := UiSkin.card(details, Color("#1c162af5"), art.ink if selected else UiSkin.LINE, 10, 4)
+		card.custom_minimum_size = Vector2(260, 140)
+		grid.add_child(card)
+	var back := UiSkin.button("В главное меню", func() -> void: _show_page("home"))
+	back.size_flags_horizontal = Control.SIZE_SHRINK_BEGIN
+	_content.add_child(back)
+	_focus = back
+
+
+func _hero_chosen(id: String) -> void:
+	_boss_id = id
+	_save_preferences()
+	_show_page("heroes")
+	_set_note("Выбран босс: " + str(_lookup(id).get("name", id)))
+
+
+func _profile_page() -> void:
+	if _profile:
+		_profile.load_from_disk()
+		_profile_info = _profile.summary()
+		_sync_lobby_profile()
+	_heading("Постоянная прокачка", "Кристаллы и мастерство хранятся на этом компьютере.")
+	var summary := UiSkin.row()
+	_content.add_child(summary)
+	summary.add_child(UiSkin.tag("КРИСТАЛЛЫ ВЛАСТИ   %d" % int(_profile_info.get("crystals", 0)), UiSkin.GOLD))
+	var by_hero: Dictionary = _profile_info.get("mastery", {})
+	var mastery := UiSkin.column(6)
+	var equipped_packs: Array = _profile_info.get("equipped_packs", [])
+	summary.add_child(UiSkin.tag("НАБОРЫ   %d / 2" % equipped_packs.size(), UiSkin.TEAL))
+	var mastery_card := UiSkin.card(mastery, Color("#171325f5"), UiSkin.LINE)
+	_content.add_child(mastery_card)
+	mastery.add_child(UiSkin.title("Мастерство", 23))
+	for entry: Dictionary in _available():
+		var record: Dictionary = by_hero.get(entry.id, {})
+		mastery.add_child(UiSkin.label("%s · Уровень %d / 50 · Лучшая волна %d" % [entry.name, int(record.get("level", 1)), int(record.get("best_wave", 0))], 15, UiSkin.PAPER))
+	var catalog: Array = _profile_info.get("catalog", [])
+	for item: Dictionary in catalog:
+		if not item.get("implemented", false):
+			continue
+		var row := UiSkin.row()
+		var info := UiSkin.column(4)
+		info.add_child(UiSkin.title(str(item.get("name", "")), 19))
+		info.add_child(UiSkin.label(str(item.get("description", "")), 14, UiSkin.DIM, true))
+		row.add_child(info)
+		var requirement := str(item.get("requirement", ""))
+		if not requirement.is_empty() and not item.get("unlocked", false):
+			info.add_child(UiSkin.label(requirement, 13, UiSkin.GOLD, true))
+		var cost := int(item.get("cost", 0))
+		var unlocked := bool(item.get("unlocked", false))
+		var equipped := bool(item.get("equipped", false))
+		var is_pack: bool = item.get("category") == "draft_pack"
+		if is_pack and unlocked:
+			var toggle := UiSkin.button("Снять набор" if equipped else "Взять набор", _equip_pack.bind(str(item.get("id")), not equipped), not equipped)
+			toggle.size_flags_horizontal = Control.SIZE_SHRINK_END
+			row.add_child(toggle)
+		else:
+			var label := "Открыто" if unlocked else ("Нужна победа" if item.get("auto_unlock", false) else "%d кристаллов" % cost)
+			var buy := UiSkin.button(label, _purchase.bind(str(item.get("id"))), true)
+			buy.size_flags_horizontal = Control.SIZE_SHRINK_END
+			buy.disabled = not bool(item.get("can_purchase", false))
+			row.add_child(buy)
+		_content.add_child(UiSkin.card(row, Color("#1d172cef"), UiSkin.LINE, 10, 3))
+	var back := UiSkin.button("В главное меню", func() -> void: _show_page("home"))
+	back.size_flags_horizontal = Control.SIZE_SHRINK_BEGIN
+	_content.add_child(back)
+	_focus = back
+
+
+func _purchase(id: String) -> void:
+	if not _profile:
+		return
+	var receipt: Dictionary = _profile.purchase(id)
+	if not receipt.get("ok", false):
+		_set_note("Не удалось открыть награду. Проверьте кристаллы и доступность.")
+
+
+func _equip_pack(id: String, enabled: bool) -> void:
+	if not _profile:
+		return
+	var receipt: Dictionary = _profile.set_draft_pack(id, enabled)
+	if not receipt.get("ok", false):
+		_set_note("Доступно два набора. Снимите один, чтобы взять другой.")
+
+
+func _profile_changed(profile: Dictionary) -> void:
+	_profile_info = profile
+	_sync_lobby_profile()
+	if _page == "profile":
+		_show_page("profile")
+
+
+func _settings_page() -> void:
+	_heading("Настройки", "Камера, графика и звук на этом компьютере.")
+	var layout := _split()
+	var controls := UiSkin.column(8)
+	var sound := UiSkin.column(8)
+	layout.add_child(UiSkin.card(controls, Color("#171325f6"), UiSkin.LINE))
+	layout.add_child(UiSkin.card(sound, Color("#171325f6"), UiSkin.LINE))
+	controls.add_child(UiSkin.title("Экран и камера", 23))
+	_add_slider(controls, "Чувствительность", "camera_sensitivity", 0.3, 2.3, 0.05)
+	var quality := OptionButton.new()
+	quality.custom_minimum_size.y = 40
+	for option: Array in [["low", "Производительность"], ["balanced", "Баланс"], ["high", "Высокая"]]:
+		quality.add_item(option[1])
+		quality.set_item_metadata(quality.item_count - 1, option[0])
+		_select_metadata(quality, str(_settings.quality))
+	quality.item_selected.connect(func(index: int) -> void: _prefer("quality", quality.get_item_metadata(index)))
+	controls.add_child(_field("Качество", quality))
+	for info: Array in [["shake", "Тряска камеры"], ["fullscreen", "Полноэкранный режим"]]:
+		var selector := CheckButton.new()
+		var key: String = info[0]
+		selector.text = info[1]
+		selector.button_pressed = bool(_settings[key])
+		selector.toggled.connect(func(on: bool) -> void: _prefer(key, on))
+		controls.add_child(selector)
+	sound.add_child(UiSkin.title("Громкость", 23))
+	_add_slider(sound, "Общая", "master_volume", 0.0, 1.0, .02)
+	_add_slider(sound, "Музыка", "music_volume", 0.0, 1.0, .02)
+	_add_slider(sound, "Эффекты", "effects_volume", 0.0, 1.0, .02)
+	sound.add_child(UiSkin.label("Изменения сохраняются автоматически.", 14, UiSkin.DIM, true))
+	var back := UiSkin.button("В главное меню", func() -> void: _show_page("home"))
+	back.size_flags_horizontal = Control.SIZE_SHRINK_BEGIN
+	_content.add_child(back)
+	_focus = back
+
+
+func _add_slider(parent: VBoxContainer, caption: String, key: String, lower: float, upper: float, step: float) -> void:
+	var row := UiSkin.row()
+	parent.add_child(row)
+	row.add_child(UiSkin.label(caption, 15, UiSkin.PAPER))
+	UiSkin.flex(row)
+	var value := UiSkin.label("%d%%" % roundi(float(_settings[key]) * 100.0), 15, UiSkin.GOLD)
+	row.add_child(value)
+	var slider := HSlider.new()
+	slider.min_value = lower
+	slider.max_value = upper
+	slider.step = step
+	slider.value = float(_settings[key])
+	slider.custom_minimum_size.y = 25
+	slider.value_changed.connect(func(v: float) -> void:
+		value.text = "%d%%" % roundi(v * 100.0)
+		_prefer(key, v))
+	parent.add_child(slider)
+
+
+func _prefer(key: String, value: Variant) -> void:
+	_settings[key] = value
+	_apply_preferences()
+	_save_preferences()
+
+
+func _apply_preferences() -> void:
+	var root_view := get_viewport()
+	if root_view is Window:
+		var quality := str(_settings.quality)
+		root_view.msaa_3d = Viewport.MSAA_DISABLED if quality == "low" else (Viewport.MSAA_4X if quality == "high" else Viewport.MSAA_2X)
+		root_view.scaling_3d_scale = .8 if quality == "low" else 1.0
+	for mapping: Array in [["Master", "master_volume"], ["Music", "music_volume"], ["SFX", "effects_volume"]]:
+		var index := AudioServer.get_bus_index(mapping[0])
+		if index >= 0:
+			var gain := float(_settings[mapping[1]])
+			AudioServer.set_bus_mute(index, gain <= .0)
+			AudioServer.set_bus_volume_db(index, linear_to_db(maxf(.001, gain)))
+	if DisplayServer.get_name() != "headless":
+		var mode := DisplayServer.WINDOW_MODE_FULLSCREEN if bool(_settings.fullscreen) else DisplayServer.WINDOW_MODE_WINDOWED
+		if DisplayServer.window_get_mode() != mode:
+			DisplayServer.window_set_mode(mode)
+	preferences_changed.emit(preferences())
+
+
+func _load_preferences() -> void:
+	var cfg := ConfigFile.new()
+	if cfg.load(PREF_PATH) != OK:
+		return
+	_nick_value = Lan.sanitize_nickname(str(cfg.get_value("identity", "nickname", _nick_value)))
+	_boss_id = str(cfg.get_value("identity", "boss", _boss_id))
+	if not _available().any(func(info: Dictionary) -> bool: return info.id == _boss_id):
+		_boss_id = "vulkan"
+	_address_value = str(cfg.get_value("network", "address", _address_value))
+	_bind_value = str(cfg.get_value("network", "bind", _bind_value))
+	_mode_value = str(cfg.get_value("network", "mode", _mode_value))
+	_difficulty_value = clampi(int(cfg.get_value("network", "difficulty", _difficulty_value)), 1, 4 if _profile_info.get("nightmare_unlocked", false) else 3)
+	if not Lan.MODES.has(_mode_value) or (_mode_value == "endless" and int(_profile_info.get("wins", 0)) <= 0):
+		_mode_value = "quick"
+	for key: String in _settings:
+		var value: Variant = cfg.get_value("settings", key, _settings[key])
+		if typeof(value) != typeof(_settings[key]):
+			continue
+		if value is float:
+			_settings[key] = clampf(value, .30, 2.30) if key == "camera_sensitivity" else clampf(value, .0, 1.0)
+		else:
+			_settings[key] = value
+
+
+func _save_preferences() -> void:
+	var cfg := ConfigFile.new()
+	cfg.set_value("identity", "nickname", _nick_value)
+	cfg.set_value("identity", "boss", _boss_id)
+	cfg.set_value("network", "address", _address_value)
+	cfg.set_value("network", "bind", _bind_value)
+	cfg.set_value("network", "mode", _mode_value)
+	cfg.set_value("network", "difficulty", _difficulty_value)
+	for key: String in _settings:
+		cfg.set_value("settings", key, _settings[key])
+	cfg.save(PREF_PATH)
+
+
+func _help_page() -> void:
+	_heading("Кооператив по Radmin VPN")
+	var help := UiSkin.column(10)
+	_content.add_child(UiSkin.card(help, Color("#171325fb"), UiSkin.LINE, 17))
+	for row: Array in [
+		["01 · Общая сеть", "Откройте Radmin VPN на обоих компьютерах и войдите в одну виртуальную сеть."],
+		["02 · Ведущий", "Создайте сервер LAN, выберите IPv4 из Radmin и скопируйте адрес комнаты. Порт по умолчанию: UDP 7777."],
+		["03 · Напарник", "Откройте «Подключиться по IP» и вставьте адрес. В лобби оба нажмите «Я готов»; ведущий запускает игру."],
+		["04 · Если пропала связь", "Не закрывайте комнату ведущего. Игра попытается вернуть напарника на то же место. Если не получилось, нажмите «Переподключиться»."],
+	]:
+		help.add_child(UiSkin.title(row[0], 20))
+		help.add_child(UiSkin.label(row[1], 16, UiSkin.DIM, true))
+	help.add_child(HSeparator.new())
+	help.add_child(UiSkin.label(KEYBOARD, 14, UiSkin.PAPER, true))
+	var back := UiSkin.button("В главное меню", func() -> void: _show_page("home"))
+	back.size_flags_horizontal = Control.SIZE_SHRINK_BEGIN
+	_content.add_child(back)
+	_focus = back
+
+
+func _quit_dialog() -> void:
+	var dialog := ConfirmationDialog.new()
+	dialog.title = "Покинуть тронный зал?"
+	dialog.dialog_text = "Вы действительно хотите закрыть игру?"
+	dialog.ok_button_text = "Выйти"
+	dialog.cancel_button_text = "Остаться"
+	dialog.confirmed.connect(func() -> void:
+		Lan.leave(true)
+		get_tree().quit())
+	dialog.canceled.connect(dialog.queue_free)
+	add_child(dialog)
+	dialog.popup_centered(Vector2i(390, 150))
+
+
+func _unhandled_key_input(event: InputEvent) -> void:
+	if not visible or not event.is_action_pressed("ui_cancel"):
+		return
+	if _page in ["host", "join"]:
+		_cancel_setup()
+	elif _page == "lobby":
+		return
+	elif _page != "home":
+		_show_page("home")
+	else:
+		_quit_dialog()
+	get_viewport().set_input_as_handled()

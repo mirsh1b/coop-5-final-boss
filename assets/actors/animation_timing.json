@@ -1,0 +1,34 @@
+{
+  "vulkan": {
+    "attack_1": 0.15,
+    "attack_2": 0.15,
+    "attack_3": 0.15,
+    "special": 0.15,
+    "cast": 0.2,
+    "ultimate": 0.46
+  },
+  "mortis": {
+    "attack_1": 0.15,
+    "attack_2": 0.15,
+    "attack_3": 0.15,
+    "special": 0.2,
+    "cast": 0.24,
+    "ultimate": 0.5
+  },
+  "gromm": {
+    "attack_1": 0.15,
+    "attack_2": 0.15,
+    "attack_3": 0.19,
+    "special": 0.18,
+    "cast": 0.18,
+    "ultimate": 0.19
+  },
+  "zevron": {
+    "attack_1": 0.15,
+    "attack_2": 0.15,
+    "attack_3": 0.15,
+    "special": 0.15,
+    "cast": 0.15,
+    "ultimate": 0.4
+  }
+}

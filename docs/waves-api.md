@@ -1,0 +1,88 @@
+# Host wave clock
+
+`waves/wave_director.gd` is a RefCounted, stepped by the authoritative match only. It does not
+read wall time, scenes, or transport. Do not call `advance` while a seat is missing or the match is paused.
+Pass the number of living enemies, including kneeling but revivable milestone actors and reinforcements.
+Materialize all returned spawn requests before the next advance.
+
+- `configure(limit, difficulty, seed)`: 15 Quick, 30 Classic; 5 rehearsal. Difficulty number 1–4
+  is accepted alongside `story/normal/hard/nightmare`. Configure then `start_run()`.
+- `advance(delta, live_count)`: returns events in order. `wave_started`, `wave_cleared`,
+  `break_started`, `break_timeout`, `break_finished`, `run_won`, and `run_failed` are lifecycle events.
+- `spawn_warning`: `wave, batch_id, token, label, lane, group, pos, positions, duration`. Render
+  before spawning. `spawn`: `kind, pos, spawn_id, hp_scale, damage_scale, elite, gold, legend`
+  plus context fields `wave, lane, batch_id, group, token, encounter/boss_slot/label` when relevant.
+  Unit IDs are deterministic and unique across waves in one run.
+- `snapshot()` is read-only. `phase` is `idle/wave/break/win/endless/defeat`. `remaining` and
+  `enemies_remaining` include enemies still scheduled; `live_remaining` is the separate physical count.
+  `seconds_left` is next spawn/draft timing, not a mandatory combat clock.
+- Player choices remain independent; call `accept_break()` when both have confirmed. An announced
+  `break_timeout` gives the owner time to resolve any default choices before bounded auto-continue.
+- `choose_endless()` is allowed once after finishing Quick or Classic, continues the same wave numbering
+  and rotates milestone actors beyond wave 30. It never forces another run when players decline.
+
+Headless deterministic recipe, pressure and completion probe:
+
+```sh
+godot4 --headless --path . -s tests/wave_plan_smoke.gd
+```
+
+Its synthetic time-to-kill is a pacing proxy, not human playtest time.
+
+`start_endless()` is the other entry: from idle it opens Wave 1 as an Endless match and never
+emits campaign victory before defeat. `choose_endless()` after victory still carries the same build.
+
+## Enemy actor adapter
+
+`enemies/enemy_agent.gd` extends CharacterBody3D. For each spawn request, instantiate the script,
+then `enemy.configure(request, combat.get_targets, combat.damage_player)` and add it under the host
+enemy container. `configure` accepts explicit `id` then falls back to `spawn_id`; both seats remain 0/1.
+Use `step_host(delta)` from the match physics step, never autonomous _physics_process actions;
+count only `is_alive()` units (a kneeling twin remains alive until the window resolves).
+
+- Targets are dictionaries `{id,position,alive,hp,max_hp}`; `pos` is accepted in place of `position`.
+  A down/dead/disconnected target is never struck. The callback is `damage_player(seat, damage,
+  origin, flavor_or_status)` and runs only when the indicated shape actually contains the player.
+- `receive_hit(amount, origin, knockback, source_seat, status)` and `receive_impulse(origin,strength)`
+  are authority only. `killed(enemy,killer_id)` is emitted once, with source retained through burn.
+- `snapshot()` includes `id,kind,pos,hp,max_hp,yaw,windup,telegraph,boss_phase,mode,dead,twin_down,
+  twin_wait,elite,legend,gold,label,wave,encounter,boss_slot`. For guest proxies instantiate the
+  same script and call `apply_snapshot(packet)`; no Physics/AI runs and collision layers are zero.
+  A proxy interpolates body pose and redraws the same fixed footprint from snapshot.
+- `enemy_event(data)` has `type,enemy_id,kind,pos,wave`. `attack_warning` and `enemy_attack` include
+  the actual footprint in `telegraph`. The latter carries a hit count, **not** a second damage command.
+  `enemy_phase`, `twin_down`, `twin_revived`, `enemy_block`, `enemy_defeated` are presentation events.
+  `summon_warning` carries positions/duration; `summon` includes `units` for the host to instantiate
+  under its pressure cap with their own unique IDs. `terrain_impact` includes radius/strength for
+  decorative/arbitrary arena destructibles. Late warnings and damage never target disconnected seats.
+- Static world bit 1; hero bit 2; enemy bit 4 / mask 1. Enemy bodies do not physically jam each other.
+  Read-only pose stage is `idle/walk/windup/recover/kneel/dead`; the rig steers feet by traveled distance.
+  If present, a matching `assets/models/enemies/{kind}.glb` replaces the procedural visual only.
+
+```sh
+godot4 --headless --path . -s tests/enemy_smoke.gd
+```
+
+## Arena adapter
+
+Instantiate `res://arena/stronghold.tscn` on either seat. Flat Y=0 collision layer 1,
+play radius 32 with invisible safe boundary; scenery remains outside that boundary.
+Use `player_spawn(seat)` for the initial seats and `spawn_at(lane,slot,count)` for the same
+gate anchors as the plan. All 64 positions in a full-width ring pass physical clearance.
+The two paths across the central courtyard stay open as optional props break.
+
+`impact_terrain(pos,radius,strength)` maps the attack's normalised strength to prop HP;
+`damage_at(pos,radius,amount_hp)` is the direct world-damage interface.
+`prop_broken(id,pos,kind)` emits once. Direct props are `arena_breakable`, not `combat_enemy`.
+Only call authoritative damage on the host. `snapshot()` contains `broken_props,milestone`;
+guest instances with `set_host_mode(false)` consume that via `apply_snapshot(data)` and
+restore the same physical blockers. `reset_props()` prepares a fresh run. `set_encounter(25)`
+makes the high sky silhouette visible; it is a visual source for the matching ground spells,
+not another invulnerable entity to find at the end of a wave.
+
+The first draft now gives 17 seconds for reading; both players can finish sooner. Subsequent
+drafts keep 9–10.5 seconds so the run is not mostly menus.
+
+```sh
+godot4 --headless --fixed-fps 60 --path . -s tests/arena_smoke.gd
+```

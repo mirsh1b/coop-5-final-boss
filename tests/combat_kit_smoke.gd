@@ -1,0 +1,148 @@
+extends SceneTree
+## godot4 --headless --path . --fixed-fps 60 --script tests/combat_kit_smoke.gd
+const Combat = preload("res://scripts/combat/combat_world.gd")
+const Synergy = preload("res://scripts/combat/combat_synergy.gd")
+const IDS: Array[String] = ["vulkan", "mortis", "gromm", "zevron", "drakar", "glups"]
+const BUTTONS: Array[String] = ["primary", "special", "q", "e", "ultimate", "dash"]
+class Grunt extends Node3D:
+	signal killed(enemy: Node3D, killer_id: int)
+	var hp: float = 10000
+	var max_hp: float = 10000
+	var knocks: int = 0
+	var statuses: Array[String] = []
+	func is_alive() -> bool:
+		return hp > 0
+	func receive_hit(amount: float, _origin: Vector3, _force: float, source: int, state: String) -> bool:
+		hp = maxf(0, hp - amount)
+		if not state.is_empty():
+			statuses.append(state)
+		if hp == 0:
+			killed.emit(self, source)
+		return true
+	func receive_impulse(_pos: Vector3, force: float) -> bool:
+		if force > 0:
+			knocks += 1
+		return true
+
+class Prop extends Node3D:
+	var absorbed: float = 0
+	func receive_terrain_hit(amount: float, _origin: Vector3) -> void:
+		absorbed += amount
+
+var arena: Node3D
+var world: Node3D
+var inputs: Array[Dictionary] = [{}, {}]
+var serials: Array[int] = [0, 0]
+var events: Array[Dictionary] = []
+var failures: int = 0
+var checks: int = 0
+
+func _initialize() -> void:
+	call_deferred("_run")
+
+func _run() -> void:
+	arena = Node3D.new()
+	root.add_child(arena)
+	world = Combat.new()
+	arena.add_child(world)
+	world.combat_event.connect(func(e: Dictionary) -> void: events.append(e))
+	var targets: Array[Grunt] = []
+	for loc: Vector3 in [Vector3(-3,0,6), Vector3(1,0,9), Vector3(-7,0,9), Vector3(-2,0,13)]:
+		var target := Grunt.new()
+		arena.add_child(target)
+		target.global_position = loc
+		target.add_to_group("combat_enemy")
+		targets.append(target)
+	var prop := Prop.new()
+	arena.add_child(prop)
+	prop.position = Vector3(-2, 0, 5.8)
+	prop.add_to_group("arena_breakable")
+
+	for id: String in IDS:
+		_start(id, "mortis" if id != "mortis" else "vulkan")
+		await _advance(4)
+		_check(str(world.boss_stats(0).boss) == id, "actor loads %s" % id)
+		var before: float = _total(targets)
+		_push(0, "primary")
+		await _advance(58)
+		_check(_total(targets) < before and _found("hit"), "primary causes real damage for " + id)
+		var hp: float = world.boss_stats(0).max_hp
+		var prior_knocks: int = targets[0].knocks
+		world.damage_player(0, hp * 0.59)
+		_check(int(world.boss_stats(0).phase) == 2 and targets[0].knocks > prior_knocks, "phase two pushes without fake HP loss for " + id)
+		await _advance(127)
+		var event_count: int = events.size()
+		world.damage_player(0, hp * 0.26)
+		_check(int(world.boss_stats(0).phase) == 3 and events.size() > event_count and _found("phase"), "third form of " + id)
+		await _advance(84)
+		var faced: Vector3 = world.boss_stats(0).pos
+		for slot: String in BUTTONS.slice(1):
+			var start: int = events.size()
+			var start_pos: Vector3 = world.boss_stats(0).pos
+			_push(0, slot)
+			await _advance(54 if slot != "ultimate" else 82)
+			var raw: float = float(world.boss_stats(0).cooldown_seconds[slot])
+			_check(raw > 0 or slot == "dash", "committed cooldown for %s:%s" % [id, slot])
+			_check(events.size() > start or (slot == "dash" and Vector3(world.boss_stats(0).pos).distance_to(start_pos) > 1), "real actuator journal for %s:%s" % [id, slot])
+		_check(Vector3(world.boss_stats(0).pos).distance_to(faced) > 1.2, "dash and mobility changed position of " + id)
+		if id == "gromm" or id == "glups":
+			_check(float(world.boss_stats(0).scale) > 1.85, "ultimate makes giant " + id)
+
+	_check(prop.absorbed > 0.5, "fantasy swing or shock pulse reaches the arena prop API")
+	var labels: Dictionary = {}
+	var patterns: Dictionary = {}
+	for a: int in range(IDS.size()):
+		for b: int in range(a + 1, IDS.size()):
+			var left: String = IDS[a]
+			var right: String = IDS[b]
+			var recipe: Dictionary = Synergy.recipe(left, right)
+			_check(recipe == Synergy.recipe(right, left), "seat-independent recipe %s + %s" % [left, right])
+			labels[recipe.label] = true
+			patterns[recipe.pattern] = true
+			_start(left, right)
+			await _advance(4)
+			world.destruction = 1.0
+			var starting_hp: float = _total(targets)
+			_push(1, "pair")
+			await _advance(1)
+			_push(0, "pair")
+			await _advance(129)
+			var pair_events: Array[Dictionary] = events.filter(func(e: Dictionary) -> bool: return e.kind == "pair_combo")
+			_check(pair_events.size() == 1 and pair_events[0].get("pattern", "") == recipe.pattern and pair_events[0].get("label", "") == recipe.label, "true joint trigger " + str(recipe.pattern))
+			_check(_total(targets) < starting_hp, "damage and world activity from " + str(recipe.pattern))
+	_check(labels.size() == 15 and patterns.size() == 15 and not patterns.has("twin_blast"), "15 distinct mixed-pair recipes")
+	print("Kits and synergies: %d passed / %d assertions (%d distinct complementary recipes)." % [checks - failures, checks, patterns.size()])
+	quit(1 if failures > 0 else 0)
+
+func _start(a: String, b: String) -> void:
+	world.setup({0: {"boss": a}, 1: {"boss": b}}, true, 0)
+	world.set_active(true)
+	events.clear()
+	inputs = [{}, {}]
+	serials = [0, 0]
+
+func _push(seat: int, action: String) -> void:
+	serials[seat] += 1
+	inputs[seat][action] = int(inputs[seat].get(action, 0)) + 1
+	var sample: Dictionary = {"seq": serials[seat], "move": Vector2.ZERO, "yaw": 0.0, "pitch": 0.0, "held": 0}
+	sample.merge(inputs[seat])
+	world.handle_input(seat, sample)
+
+func _advance(frames: int) -> void:
+	for i: int in range(frames):
+		await physics_frame
+
+func _total(targets: Array[Grunt]) -> float:
+	var total: float = 0
+	for target: Grunt in targets:
+		total += target.hp
+	return total
+
+func _found(kind: String) -> bool:
+	return events.any(func(e: Dictionary) -> bool: return e.kind == kind)
+
+func _check(good: bool, description: String) -> void:
+	checks += 1
+	if not good:
+		failures += 1
+		push_error(description)

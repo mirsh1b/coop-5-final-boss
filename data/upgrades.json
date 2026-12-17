@@ -1,0 +1,1183 @@
+{
+  "version": 1,
+  "rarities": {
+    "common": {
+      "label": "Обычная",
+      "color": "#DCE5F1",
+      "weight": 50
+    },
+    "uncommon": {
+      "label": "Необычная",
+      "color": "#75D7A0",
+      "weight": 25
+    },
+    "rare": {
+      "label": "Редкая",
+      "color": "#75B9FF",
+      "weight": 15
+    },
+    "epic": {
+      "label": "Эпическая",
+      "color": "#C59BFF",
+      "weight": 8
+    },
+    "legendary": {
+      "label": "Легендарная",
+      "color": "#FFBE68",
+      "weight": 2
+    }
+  },
+  "order": [
+    "iron_heart",
+    "hungry_edge",
+    "long_shadow",
+    "rapid_sigil",
+    "sure_step",
+    "bronze_skin",
+    "sharp_eye",
+    "plated_glove",
+    "small_siphon",
+    "coin_bell",
+    "growing_shell",
+    "lateral_weight",
+    "forge_dance",
+    "hot_horizon",
+    "loyal_rib",
+    "bone_tenderness",
+    "gravity_foot",
+    "stolen_lightning",
+    "volatile_pace",
+    "wide_brim",
+    "bright_rebate",
+    "sly_reverse",
+    "hedged_organ",
+    "locked_calendar",
+    "hot_lunch",
+    "skeleton_post",
+    "vault_breaker",
+    "blind_commission",
+    "crown_splits",
+    "red_recovery",
+    "arc_apprentice",
+    "debt_collector",
+    "heavy_breath",
+    "red_watch",
+    "thunder_choir",
+    "body_of_palace",
+    "bitter_clock",
+    "shattered_heavens",
+    "dictated_omen",
+    "give_back",
+    "crown_coffer",
+    "catastrophe",
+    "double_cast",
+    "last_stand",
+    "army_of_dusk",
+    "titan_growth",
+    "kingmaker",
+    "ember_ledger.dash",
+    "ember_ledger.slow",
+    "bone_registry.dawn",
+    "bone_registry.quiet",
+    "half_throne.rent",
+    "half_throne.gate",
+    "boon_ember",
+    "boon_ironside",
+    "boon_haste",
+    "boon_reach"
+  ],
+  "upgrades": {
+    "iron_heart": {
+      "id": "iron_heart",
+      "name": "Железное сердце",
+      "description": "+16% к максимальному здоровью.",
+      "rarity": "common",
+      "family": "guard",
+      "icon": "СТРАЖ",
+      "max_stacks": 6,
+      "multiply": {
+        "health": 1.16
+      },
+      "tags": [
+        "health"
+      ]
+    },
+    "hungry_edge": {
+      "id": "hungry_edge",
+      "name": "Голодная сила",
+      "description": "+13% к урону всех обычных и особых ударов.",
+      "rarity": "common",
+      "family": "force",
+      "icon": "СИЛА",
+      "max_stacks": 7,
+      "multiply": {
+        "damage": 1.13
+      },
+      "tags": [
+        "damage"
+      ]
+    },
+    "long_shadow": {
+      "id": "long_shadow",
+      "name": "Длинная тень",
+      "description": "+14% к радиусу способностей.",
+      "rarity": "common",
+      "family": "reach",
+      "icon": "РАЗМАХ",
+      "max_stacks": 6,
+      "multiply": {
+        "radius": 1.14
+      },
+      "tags": [
+        "area"
+      ]
+    },
+    "rapid_sigil": {
+      "id": "rapid_sigil",
+      "name": "Быстрая печать",
+      "description": "Перезарядка на 9% короче.",
+      "rarity": "common",
+      "family": "tempo",
+      "icon": "ТЕМП",
+      "max_stacks": 6,
+      "multiply": {
+        "cooldown": 0.91
+      },
+      "tags": [
+        "haste"
+      ]
+    },
+    "sure_step": {
+      "id": "sure_step",
+      "name": "Верный шаг",
+      "description": "+12% к скорости движения.",
+      "rarity": "common",
+      "family": "tempo",
+      "icon": "ТЕМП",
+      "max_stacks": 5,
+      "multiply": {
+        "move": 1.12
+      },
+      "tags": [
+        "mobility"
+      ]
+    },
+    "bronze_skin": {
+      "id": "bronze_skin",
+      "name": "Бронзовая кожа",
+      "description": "Входящий урон −8 процентных пунктов.",
+      "rarity": "common",
+      "family": "guard",
+      "icon": "СТРАЖ",
+      "max_stacks": 6,
+      "add": {
+        "armor": 0.08
+      },
+      "tags": [
+        "armor"
+      ]
+    },
+    "sharp_eye": {
+      "id": "sharp_eye",
+      "name": "Острое око",
+      "description": "Шанс критического удара +10 п. п.",
+      "rarity": "common",
+      "family": "focus",
+      "icon": "МЕТКА",
+      "max_stacks": 6,
+      "add": {
+        "crit_chance": 0.1
+      },
+      "tags": [
+        "crit"
+      ]
+    },
+    "plated_glove": {
+      "id": "plated_glove",
+      "name": "Латная ладонь",
+      "description": "+9% к здоровью и 4 п. п. брони.",
+      "rarity": "common",
+      "family": "guard",
+      "icon": "СТРАЖ",
+      "max_stacks": 6,
+      "multiply": {
+        "health": 1.09
+      },
+      "add": {
+        "armor": 0.04
+      },
+      "tags": [
+        "armor",
+        "health"
+      ]
+    },
+    "small_siphon": {
+      "id": "small_siphon",
+      "name": "Глоток силы",
+      "description": "Исцеление на 3% нанесённого урона с пределом в секунду.",
+      "rarity": "common",
+      "family": "guard",
+      "icon": "СТРАЖ",
+      "max_stacks": 4,
+      "add": {
+        "lifesteal": 0.03
+      },
+      "tags": [
+        "sustain"
+      ]
+    },
+    "coin_bell": {
+      "id": "coin_bell",
+      "name": "Монетный колокол",
+      "description": "+18% к золоту, заработанному этим боссом.",
+      "rarity": "common",
+      "family": "fortune",
+      "icon": "КАЗНА",
+      "max_stacks": 5,
+      "multiply": {
+        "gold": 1.18
+      },
+      "tags": [
+        "coins"
+      ]
+    },
+    "growing_shell": {
+      "id": "growing_shell",
+      "name": "Рост панциря",
+      "description": "+12% к здоровью и +11% к размеру.",
+      "rarity": "common",
+      "family": "guard",
+      "icon": "СТРАЖ",
+      "max_stacks": 6,
+      "multiply": {
+        "health": 1.12,
+        "scale": 1.11
+      },
+      "tags": [
+        "health",
+        "size"
+      ]
+    },
+    "lateral_weight": {
+      "id": "lateral_weight",
+      "name": "Привычка к весу",
+      "description": "+8% к радиусу и +7% к скорости; легче подводить цель под большие атаки.",
+      "rarity": "common",
+      "family": "reach",
+      "icon": "РАЗМАХ",
+      "max_stacks": 6,
+      "multiply": {
+        "radius": 1.08,
+        "move": 1.07
+      },
+      "tags": [
+        "area",
+        "mobility"
+      ]
+    },
+    "forge_dance": {
+      "id": "forge_dance",
+      "name": "Пляска домны",
+      "description": "Урон +17%, скорость +10%; помогает сразу уйти за следующей группой.",
+      "rarity": "uncommon",
+      "family": "force",
+      "icon": "СИЛА",
+      "max_stacks": 4,
+      "multiply": {
+        "damage": 1.17,
+        "move": 1.1
+      },
+      "characters": [
+        "vulkan"
+      ],
+      "signature": true,
+      "tags": [
+        "fire",
+        "mobility"
+      ]
+    },
+    "hot_horizon": {
+      "id": "hot_horizon",
+      "name": "Горячий горизонт",
+      "description": "Урон +10%, радиус +24%. Огонь охватывает более тесный строй.",
+      "rarity": "uncommon",
+      "family": "reach",
+      "icon": "РАЗМАХ",
+      "max_stacks": 4,
+      "multiply": {
+        "damage": 1.1,
+        "radius": 1.24
+      },
+      "characters": [
+        "vulkan",
+        "drakar"
+      ],
+      "signature": true,
+      "tags": [
+        "fire",
+        "area"
+      ]
+    },
+    "loyal_rib": {
+      "id": "loyal_rib",
+      "name": "Верная костяшка",
+      "description": "+1 прислужник в боевых призывах и −7% к перезарядке.",
+      "rarity": "uncommon",
+      "family": "swarm",
+      "icon": "СВИТА",
+      "max_stacks": 4,
+      "multiply": {
+        "cooldown": 0.93
+      },
+      "add": {
+        "extra_minions": 1
+      },
+      "characters": [
+        "mortis",
+        "glups"
+      ],
+      "signature": true,
+      "tags": [
+        "summon",
+        "haste"
+      ]
+    },
+    "bone_tenderness": {
+      "id": "bone_tenderness",
+      "name": "Прах любит своих",
+      "description": "Исцеление +4 п. п. от нанесённого урона; +11% к радиусу.",
+      "rarity": "uncommon",
+      "family": "guard",
+      "icon": "СТРАЖ",
+      "max_stacks": 4,
+      "multiply": {
+        "radius": 1.11
+      },
+      "add": {
+        "lifesteal": 0.04
+      },
+      "characters": [
+        "mortis",
+        "glups"
+      ],
+      "signature": true,
+      "tags": [
+        "sustain",
+        "summon"
+      ]
+    },
+    "gravity_foot": {
+      "id": "gravity_foot",
+      "name": "Тяжёлая ступень",
+      "description": "+17% к радиусу и +7 п. п. брони.",
+      "rarity": "uncommon",
+      "family": "guard",
+      "icon": "СТРАЖ",
+      "max_stacks": 4,
+      "multiply": {
+        "radius": 1.17
+      },
+      "add": {
+        "armor": 0.07
+      },
+      "characters": [
+        "gromm"
+      ],
+      "signature": true,
+      "tags": [
+        "earth",
+        "armor"
+      ]
+    },
+    "stolen_lightning": {
+      "id": "stolen_lightning",
+      "name": "Лишняя ветвь",
+      "description": "Цепные атаки получают ещё 2 цели; +8% к скорости.",
+      "rarity": "uncommon",
+      "family": "reach",
+      "icon": "РАЗМАХ",
+      "max_stacks": 4,
+      "multiply": {
+        "move": 1.08
+      },
+      "add": {
+        "extra_targets": 2
+      },
+      "characters": [
+        "zevron"
+      ],
+      "signature": true,
+      "tags": [
+        "chain",
+        "storm"
+      ]
+    },
+    "volatile_pace": {
+      "id": "volatile_pace",
+      "name": "Лёгкая оснастка",
+      "description": "+20% к скорости и перезарядка на 10% короче, но −8% здоровья.",
+      "rarity": "uncommon",
+      "family": "tempo",
+      "icon": "ТЕМП",
+      "max_stacks": 4,
+      "multiply": {
+        "move": 1.2,
+        "cooldown": 0.9,
+        "health": 0.92
+      },
+      "tags": [
+        "mobility",
+        "haste"
+      ]
+    },
+    "wide_brim": {
+      "id": "wide_brim",
+      "name": "Широкий кант",
+      "description": "+21% к радиусу и +8% к размеру.",
+      "rarity": "uncommon",
+      "family": "reach",
+      "icon": "РАЗМАХ",
+      "max_stacks": 4,
+      "multiply": {
+        "radius": 1.21,
+        "scale": 1.08
+      },
+      "tags": [
+        "area",
+        "size"
+      ]
+    },
+    "bright_rebate": {
+      "id": "bright_rebate",
+      "name": "Светлая сдача",
+      "description": "+29% к золоту и +7% к скорости движения.",
+      "rarity": "uncommon",
+      "family": "fortune",
+      "icon": "КАЗНА",
+      "max_stacks": 4,
+      "multiply": {
+        "gold": 1.29,
+        "move": 1.07
+      },
+      "tags": [
+        "coins",
+        "mobility"
+      ]
+    },
+    "sly_reverse": {
+      "id": "sly_reverse",
+      "name": "Скрытая грань",
+      "description": "Крит +8 п. п.; критический урон ×1,21.",
+      "rarity": "uncommon",
+      "family": "focus",
+      "icon": "МЕТКА",
+      "max_stacks": 4,
+      "multiply": {
+        "crit_power": 1.21
+      },
+      "add": {
+        "crit_chance": 0.08
+      },
+      "tags": [
+        "crit"
+      ]
+    },
+    "hedged_organ": {
+      "id": "hedged_organ",
+      "name": "Сердце в коробке",
+      "description": "+24% здоровья, −5% скорости движения.",
+      "rarity": "uncommon",
+      "family": "guard",
+      "icon": "СТРАЖ",
+      "max_stacks": 4,
+      "multiply": {
+        "health": 1.24,
+        "move": 0.95
+      },
+      "tags": [
+        "health"
+      ]
+    },
+    "locked_calendar": {
+      "id": "locked_calendar",
+      "name": "Пружина времени",
+      "description": "Перезарядка на 15% короче, но максимальное здоровье меньше на 4%.",
+      "rarity": "uncommon",
+      "family": "tempo",
+      "icon": "ТЕМП",
+      "max_stacks": 3,
+      "multiply": {
+        "cooldown": 0.85,
+        "health": 0.96
+      },
+      "tags": [
+        "haste"
+      ]
+    },
+    "hot_lunch": {
+      "id": "hot_lunch",
+      "name": "Огненный полдень",
+      "description": "+27% к урону и +15% к радиусу, но −7% скорости.",
+      "rarity": "rare",
+      "family": "force",
+      "icon": "СИЛА",
+      "max_stacks": 3,
+      "multiply": {
+        "damage": 1.27,
+        "radius": 1.15,
+        "move": 0.93
+      },
+      "characters": [
+        "vulkan",
+        "drakar"
+      ],
+      "signature": true,
+      "tags": [
+        "fire",
+        "area"
+      ]
+    },
+    "skeleton_post": {
+      "id": "skeleton_post",
+      "name": "Костяная почта",
+      "description": "+2 места в призыве и +13% здоровья.",
+      "rarity": "rare",
+      "family": "swarm",
+      "icon": "СВИТА",
+      "max_stacks": 3,
+      "multiply": {
+        "health": 1.13
+      },
+      "add": {
+        "extra_minions": 2
+      },
+      "characters": [
+        "mortis",
+        "glups"
+      ],
+      "signature": true,
+      "tags": [
+        "summon",
+        "health"
+      ]
+    },
+    "vault_breaker": {
+      "id": "vault_breaker",
+      "name": "Цена размера",
+      "description": "+26% радиуса, +15% размера и на 8 п. п. меньше входящего урона. Движение медленнее на 6%.",
+      "rarity": "rare",
+      "family": "guard",
+      "icon": "СТРАЖ",
+      "max_stacks": 3,
+      "multiply": {
+        "radius": 1.26,
+        "scale": 1.15,
+        "move": 0.94
+      },
+      "add": {
+        "armor": 0.08
+      },
+      "tags": [
+        "area",
+        "armor",
+        "size"
+      ]
+    },
+    "blind_commission": {
+      "id": "blind_commission",
+      "name": "Комиссия без жалоб",
+      "description": "+11% шанса двойного каста; перезарядка на 10% короче.",
+      "rarity": "rare",
+      "family": "tempo",
+      "icon": "ТЕМП",
+      "max_stacks": 3,
+      "multiply": {
+        "cooldown": 0.9
+      },
+      "add": {
+        "double_cast": 0.11
+      },
+      "tags": [
+        "echo",
+        "haste"
+      ]
+    },
+    "crown_splits": {
+      "id": "crown_splits",
+      "name": "Двойственная корона",
+      "description": "Крит +14 п. п. и +10% урона.",
+      "rarity": "rare",
+      "family": "focus",
+      "icon": "МЕТКА",
+      "max_stacks": 3,
+      "multiply": {
+        "damage": 1.1
+      },
+      "add": {
+        "crit_chance": 0.14
+      },
+      "tags": [
+        "crit",
+        "damage"
+      ]
+    },
+    "red_recovery": {
+      "id": "red_recovery",
+      "name": "Шёлковая рана",
+      "description": "Исцеление от урона +6 п. п.; +9% здоровья.",
+      "rarity": "rare",
+      "family": "guard",
+      "icon": "СТРАЖ",
+      "max_stacks": 3,
+      "multiply": {
+        "health": 1.09
+      },
+      "add": {
+        "lifesteal": 0.06
+      },
+      "tags": [
+        "sustain",
+        "health"
+      ]
+    },
+    "arc_apprentice": {
+      "id": "arc_apprentice",
+      "name": "Перегрузка",
+      "description": "Цепная способность получает ещё 4 цели. Радиус +15%.",
+      "rarity": "rare",
+      "family": "reach",
+      "icon": "РАЗМАХ",
+      "max_stacks": 3,
+      "multiply": {
+        "radius": 1.15
+      },
+      "add": {
+        "extra_targets": 4
+      },
+      "characters": [
+        "zevron"
+      ],
+      "signature": true,
+      "tags": [
+        "chain",
+        "storm"
+      ]
+    },
+    "debt_collector": {
+      "id": "debt_collector",
+      "name": "Сборщик долгов",
+      "description": "+38% к золоту, +14% урона и −7% здоровья.",
+      "rarity": "rare",
+      "family": "fortune",
+      "icon": "КАЗНА",
+      "max_stacks": 3,
+      "multiply": {
+        "gold": 1.38,
+        "damage": 1.14,
+        "health": 0.93
+      },
+      "tags": [
+        "coins",
+        "damage"
+      ]
+    },
+    "heavy_breath": {
+      "id": "heavy_breath",
+      "name": "Тяжёлый вдох",
+      "description": "+24% радиуса и +16% здоровья; перезарядка дольше на 6%.",
+      "rarity": "rare",
+      "family": "reach",
+      "icon": "РАЗМАХ",
+      "max_stacks": 3,
+      "multiply": {
+        "radius": 1.24,
+        "health": 1.16,
+        "cooldown": 1.06
+      },
+      "tags": [
+        "area",
+        "health"
+      ]
+    },
+    "red_watch": {
+      "id": "red_watch",
+      "name": "Кровавые часы",
+      "description": "Критический урон ×1,29; исцеление за урон +3 п. п.",
+      "rarity": "rare",
+      "family": "focus",
+      "icon": "МЕТКА",
+      "max_stacks": 3,
+      "multiply": {
+        "crit_power": 1.29
+      },
+      "add": {
+        "lifesteal": 0.03
+      },
+      "tags": [
+        "crit",
+        "sustain"
+      ]
+    },
+    "thunder_choir": {
+      "id": "thunder_choir",
+      "name": "Хор грозы",
+      "description": "+20% к радиусу, +9% скорости и ещё 3 цели цепной способности.",
+      "rarity": "epic",
+      "family": "reach",
+      "icon": "РАЗМАХ",
+      "max_stacks": 2,
+      "multiply": {
+        "radius": 1.2,
+        "move": 1.09
+      },
+      "add": {
+        "extra_targets": 3
+      },
+      "characters": [
+        "zevron"
+      ],
+      "signature": true,
+      "tags": [
+        "storm",
+        "chain"
+      ]
+    },
+    "body_of_palace": {
+      "id": "body_of_palace",
+      "name": "Тело дворца",
+      "description": "+37% здоровья, +21% размера и +8 п. п. брони. Скорость −12%.",
+      "rarity": "epic",
+      "family": "guard",
+      "icon": "СТРАЖ",
+      "max_stacks": 2,
+      "multiply": {
+        "health": 1.37,
+        "scale": 1.21,
+        "move": 0.88
+      },
+      "add": {
+        "armor": 0.08
+      },
+      "tags": [
+        "health",
+        "size",
+        "armor"
+      ]
+    },
+    "bitter_clock": {
+      "id": "bitter_clock",
+      "name": "Горькие часы",
+      "description": "На 23% короче перезарядка и +15% радиуса, но −8% здоровья.",
+      "rarity": "epic",
+      "family": "tempo",
+      "icon": "ТЕМП",
+      "max_stacks": 2,
+      "multiply": {
+        "cooldown": 0.77,
+        "radius": 1.15,
+        "health": 0.92
+      },
+      "tags": [
+        "haste",
+        "area"
+      ]
+    },
+    "shattered_heavens": {
+      "id": "shattered_heavens",
+      "name": "Треснувшее небо",
+      "description": "+29% урона, +12 п. п. крита и +13% к множителю крита.",
+      "rarity": "epic",
+      "family": "focus",
+      "icon": "МЕТКА",
+      "max_stacks": 2,
+      "multiply": {
+        "damage": 1.29,
+        "crit_power": 1.13
+      },
+      "add": {
+        "crit_chance": 0.12
+      },
+      "tags": [
+        "crit",
+        "damage"
+      ]
+    },
+    "dictated_omen": {
+      "id": "dictated_omen",
+      "name": "Смерть поручением",
+      "description": "+2 места в призыве и шанс второго каста +13 п. п.",
+      "rarity": "epic",
+      "family": "swarm",
+      "icon": "СВИТА",
+      "max_stacks": 2,
+      "add": {
+        "extra_minions": 2,
+        "double_cast": 0.13
+      },
+      "characters": [
+        "mortis",
+        "glups"
+      ],
+      "signature": true,
+      "tags": [
+        "summon",
+        "echo"
+      ]
+    },
+    "give_back": {
+      "id": "give_back",
+      "name": "Отдать по заслугам",
+      "description": "+10 п. п. исцеления от урона; +12% к радиусу.",
+      "rarity": "epic",
+      "family": "guard",
+      "icon": "СТРАЖ",
+      "max_stacks": 2,
+      "multiply": {
+        "radius": 1.12
+      },
+      "add": {
+        "lifesteal": 0.1
+      },
+      "tags": [
+        "sustain",
+        "area"
+      ]
+    },
+    "crown_coffer": {
+      "id": "crown_coffer",
+      "name": "Королевская казна",
+      "description": "Золото +50%, урон +10%. Не повышает награду профиля.",
+      "rarity": "epic",
+      "family": "fortune",
+      "icon": "КАЗНА",
+      "max_stacks": 2,
+      "multiply": {
+        "gold": 1.5,
+        "damage": 1.1
+      },
+      "tags": [
+        "coins",
+        "damage"
+      ]
+    },
+    "catastrophe": {
+      "id": "catastrophe",
+      "name": "Катастрофа",
+      "description": "Радиус всех способностей +100%, перезарядка дольше на 12%.",
+      "rarity": "legendary",
+      "family": "reach",
+      "icon": "РАЗМАХ",
+      "max_stacks": 1,
+      "multiply": {
+        "radius": 2.0,
+        "cooldown": 1.12
+      },
+      "tags": [
+        "area"
+      ]
+    },
+    "double_cast": {
+      "id": "double_cast",
+      "name": "Двойной каст",
+      "description": "Шанс повторения способности +20 п. п.; перезарядка на 10% короче.",
+      "rarity": "legendary",
+      "family": "tempo",
+      "icon": "ТЕМП",
+      "max_stacks": 2,
+      "multiply": {
+        "cooldown": 0.9
+      },
+      "add": {
+        "double_cast": 0.2
+      },
+      "tags": [
+        "echo",
+        "haste"
+      ]
+    },
+    "last_stand": {
+      "id": "last_stand",
+      "name": "Бессмертие",
+      "description": "Один заряд автоматического возвращения и +12% здоровья.",
+      "rarity": "legendary",
+      "family": "guard",
+      "icon": "СТРАЖ",
+      "max_stacks": 1,
+      "multiply": {
+        "health": 1.12
+      },
+      "add": {
+        "revive_charges": 1
+      },
+      "tags": [
+        "revive",
+        "health"
+      ]
+    },
+    "army_of_dusk": {
+      "id": "army_of_dusk",
+      "name": "Армия тьмы",
+      "description": "+3 места в призыве и +14% к урону босса.",
+      "rarity": "legendary",
+      "family": "swarm",
+      "icon": "СВИТА",
+      "max_stacks": 1,
+      "multiply": {
+        "damage": 1.14
+      },
+      "add": {
+        "extra_minions": 3
+      },
+      "characters": [
+        "mortis",
+        "glups"
+      ],
+      "signature": true,
+      "tags": [
+        "summon",
+        "damage"
+      ]
+    },
+    "titan_growth": {
+      "id": "titan_growth",
+      "name": "Гигантизм",
+      "description": "+25% размера, +30% здоровья и +12% радиуса.",
+      "rarity": "legendary",
+      "family": "guard",
+      "icon": "СТРАЖ",
+      "max_stacks": 2,
+      "multiply": {
+        "scale": 1.25,
+        "health": 1.3,
+        "radius": 1.12
+      },
+      "tags": [
+        "size",
+        "health",
+        "area"
+      ]
+    },
+    "kingmaker": {
+      "id": "kingmaker",
+      "name": "Точка невозврата",
+      "description": "+43% урона и +19 п. п. крита, но −15% здоровья.",
+      "rarity": "legendary",
+      "family": "force",
+      "icon": "СИЛА",
+      "max_stacks": 1,
+      "multiply": {
+        "damage": 1.43,
+        "health": 0.85
+      },
+      "add": {
+        "crit_chance": 0.19
+      },
+      "tags": [
+        "crit",
+        "damage"
+      ]
+    },
+    "boon_ember": {
+      "id": "boon_ember",
+      "name": "Передышка: последний жар",
+      "description": "На следующую волну +18% урона. Не постоянная прибавка.",
+      "rarity": "uncommon",
+      "family": "force",
+      "icon": "СИЛА",
+      "max_stacks": 1,
+      "multiply": {
+        "damage": 1.18
+      },
+      "boon": true,
+      "tags": [
+        "damage"
+      ]
+    },
+    "boon_ironside": {
+      "id": "boon_ironside",
+      "name": "Передышка: дополнительный пласт",
+      "description": "На следующую волну на 12 п. п. больше брони.",
+      "rarity": "uncommon",
+      "family": "guard",
+      "icon": "СТРАЖ",
+      "max_stacks": 1,
+      "add": {
+        "armor": 0.12
+      },
+      "boon": true,
+      "tags": [
+        "armor"
+      ]
+    },
+    "boon_haste": {
+      "id": "boon_haste",
+      "name": "Передышка: украденная секунда",
+      "description": "Только на следующую волну перезарядка на 16% короче.",
+      "rarity": "uncommon",
+      "family": "tempo",
+      "icon": "ТЕМП",
+      "max_stacks": 1,
+      "multiply": {
+        "cooldown": 0.84
+      },
+      "boon": true,
+      "tags": [
+        "haste"
+      ]
+    },
+    "boon_reach": {
+      "id": "boon_reach",
+      "name": "Передышка: рывок горизонта",
+      "description": "Только на следующую волну +18% к радиусу.",
+      "rarity": "uncommon",
+      "family": "reach",
+      "icon": "РАЗМАХ",
+      "max_stacks": 1,
+      "multiply": {
+        "radius": 1.18
+      },
+      "boon": true,
+      "tags": [
+        "area"
+      ]
+    },
+    "ember_ledger.dash": {
+      "id": "ember_ledger.dash",
+      "name": "Открытый гарь-шлюз",
+      "description": "Больше места для манёвра: +18% к скорости, +18% к урону, −12% к радиусу.",
+      "rarity": "rare",
+      "family": "tempo",
+      "icon": "ТЕМП",
+      "max_stacks": 3,
+      "unlock": "draft.ember_ledger",
+      "tags": [
+        "fire",
+        "mobility"
+      ],
+      "multiply": {
+        "move": 1.18,
+        "damage": 1.18,
+        "radius": 0.88
+      },
+      "characters": [
+        "vulkan",
+        "drakar"
+      ]
+    },
+    "ember_ledger.slow": {
+      "id": "ember_ledger.slow",
+      "name": "Печь с узкой дверью",
+      "description": "Радиус +34%, урон +16%, перезарядка на 10% дольше.",
+      "rarity": "rare",
+      "family": "reach",
+      "icon": "РАЗМАХ",
+      "max_stacks": 3,
+      "unlock": "draft.ember_ledger",
+      "tags": [
+        "fire",
+        "area"
+      ],
+      "multiply": {
+        "radius": 1.34,
+        "damage": 1.16,
+        "cooldown": 1.1
+      },
+      "characters": [
+        "vulkan",
+        "drakar"
+      ]
+    },
+    "bone_registry.dawn": {
+      "id": "bone_registry.dawn",
+      "name": "Свита без выходных",
+      "description": "+2 прислужника в призывах, +9 п. п. шанса второго каста; здоровье −8%.",
+      "rarity": "rare",
+      "family": "swarm",
+      "icon": "СВИТА",
+      "max_stacks": 3,
+      "unlock": "draft.bone_registry",
+      "tags": [
+        "summon",
+        "echo"
+      ],
+      "multiply": {
+        "health": 0.92
+      },
+      "add": {
+        "extra_minions": 2,
+        "double_cast": 0.09
+      },
+      "characters": [
+        "mortis",
+        "glups"
+      ]
+    },
+    "bone_registry.quiet": {
+      "id": "bone_registry.quiet",
+      "name": "Милость костей",
+      "description": "Исцеление от урона +9 п. п., максимальное здоровье +17%; −6% к скорости движения.",
+      "rarity": "rare",
+      "family": "guard",
+      "icon": "СТРАЖ",
+      "max_stacks": 3,
+      "unlock": "draft.bone_registry",
+      "tags": [
+        "sustain",
+        "health"
+      ],
+      "multiply": {
+        "health": 1.17,
+        "move": 0.94
+      },
+      "add": {
+        "lifesteal": 0.09
+      },
+      "characters": [
+        "mortis",
+        "glups"
+      ]
+    },
+    "half_throne.rent": {
+      "id": "half_throne.rent",
+      "name": "Сдать трон внаём",
+      "description": "+47% к золоту, +15 п. п. критического шанса; перезарядка на 15% дольше.",
+      "rarity": "epic",
+      "family": "fortune",
+      "icon": "КАЗНА",
+      "max_stacks": 2,
+      "unlock": "draft.half_throne",
+      "tags": [
+        "coins",
+        "crit"
+      ],
+      "multiply": {
+        "gold": 1.47,
+        "cooldown": 1.15
+      },
+      "add": {
+        "crit_chance": 0.15
+      }
+    },
+    "half_throne.gate": {
+      "id": "half_throne.gate",
+      "name": "Трон на защёлке",
+      "description": "+31% к здоровью, +11 п. п. брони и −14% к скорости движения.",
+      "rarity": "epic",
+      "family": "guard",
+      "icon": "СТРАЖ",
+      "max_stacks": 2,
+      "unlock": "draft.half_throne",
+      "tags": [
+        "health",
+        "armor"
+      ],
+      "multiply": {
+        "health": 1.31,
+        "move": 0.86
+      },
+      "add": {
+        "armor": 0.11
+      }
+    }
+  }
+}
