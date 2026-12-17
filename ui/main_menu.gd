@@ -1,6 +1,7 @@
 extends Control
 
 signal preferences_changed(preferences: Dictionary)
+signal exit_requested
 
 const UiSkin := preload("res://ui/skin.gd")
 const Emblem := preload("res://ui/emblem.gd")
@@ -36,6 +37,8 @@ var _bind: OptionButton
 var _match_mode: OptionButton
 var _match_difficulty: OptionButton
 var _arena_choice: OptionButton
+var _daily_toggle: CheckButton
+var _daily_hint: Label
 var _leader_lobby: Button
 var _check_ready: Button
 var _release_seat: Button
@@ -60,6 +63,7 @@ var _status_code := "offline"
 var _status_message := ""
 var _note := ""
 var _setup_buttons: Array[Button] = []
+var _external_audio_mix := false
 
 
 func _ready() -> void:
@@ -89,6 +93,12 @@ func set_menu_visible(enabled: bool) -> void:
 		Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
 		if is_instance_valid(_focus):
 			_grab_menu_focus.call_deferred()
+
+
+## An installed game audio runtime owns its own buses, including its output gain.
+## Set this before entering the tree so saved volume never also attenuates Master.
+func set_external_audio_mix(enabled: bool) -> void:
+	_external_audio_mix = enabled
 
 
 func bind_profile(profile: RefCounted) -> void:
@@ -188,6 +198,8 @@ func _show_page(page: String) -> void:
 	_match_mode = null
 	_match_difficulty = null
 	_arena_choice = null
+	_daily_toggle = null
+	_daily_hint = null
 	_leader_lobby = null
 	_check_ready = null
 	_release_seat = null
@@ -517,6 +529,20 @@ func _lobby_page() -> void:
 		else:
 			_update_lobby()
 			_set_note("Арена недоступна; готовность не изменилась."))
+	var daily_row := UiSkin.row(9)
+	form.add_child(daily_row)
+	_daily_toggle = CheckButton.new()
+	_daily_toggle.text = "Испытание дня"
+	_daily_toggle.tooltip_text = "Одинаковые стартовые условия для текущей даты UTC; обычные правила и награды быстрого забега."
+	_daily_toggle.toggled.connect(func(enabled: bool) -> void:
+		if Lan.configure_daily(enabled) != OK:
+			_update_lobby()
+			_set_note("Испытание дня сейчас недоступно."))
+	daily_row.add_child(_daily_toggle)
+	_daily_hint = UiSkin.label("", 14, UiSkin.TEAL, true)
+	_daily_hint.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_daily_hint.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+	daily_row.add_child(_daily_hint)
 	var address_row := UiSkin.row(10)
 	form.add_child(address_row)
 	var invitation := LineEdit.new()
@@ -610,8 +636,18 @@ func _update_lobby() -> void:
 			_select_metadata(widgets.selector, str(player.get("boss", "")))
 	_select_metadata(_match_mode, str(_lobby_data.get("mode", "")))
 	_match_difficulty.select(clampi(int(_lobby_data.get("difficulty", 2)) - 1, 0, 3))
+	var daily := bool(_lobby_data.get("daily", false))
+	_match_mode.disabled = daily or not Lan.is_host()
+	_match_difficulty.disabled = daily or not Lan.is_host()
 	if is_instance_valid(_arena_choice):
 		_select_metadata(_arena_choice, str(_lobby_data.get("arena_id", "citadel")))
+		_arena_choice.disabled = daily or not Lan.is_host() or Lan.available_arenas().size() <= 1
+	if is_instance_valid(_daily_toggle):
+		_daily_toggle.set_pressed_no_signal(daily)
+		_daily_toggle.disabled = not Lan.is_host()
+		_daily_toggle.visible = Lan.is_host() or daily
+		_daily_hint.text = "%s UTC · 15 волн · нормальная · Вулканическая цитадель" % str(_lobby_data.get("challenge_day", "")) if daily else ""
+		_daily_hint.visible = daily
 	var me: Dictionary = players.get(Lan.local_seat(), {})
 	var guest: Dictionary = players.get(1, {})
 	var paired := bool(guest.get("connected", false))
@@ -626,7 +662,7 @@ func _update_lobby() -> void:
 		var loop := str(_lobby_data.get("invite", "")).begins_with("127.")
 		_lobby_caption.text = "Пришлите адрес напарнику. Этот IP доступен только на этом компьютере." if loop else "Пришлите адрес напарнику. Оба должны быть в одной локальной сети или сети Radmin VPN."
 	elif ready_count < 2:
-		_lobby_caption.text = "Готовность: %d из 2. Смена арены, режима, сложности или босса сбрасывает готовность." % ready_count
+		_lobby_caption.text = "Готовность: %d из 2. Смена правил или босса сбрасывает готовность." % ready_count
 	else:
 		_lobby_caption.text = "Готовность: 2 из 2. " + ("Можно начать забег." if Lan.is_host() else "Ожидаем ведущего.")
 
@@ -1034,12 +1070,13 @@ func _apply_preferences() -> void:
 		var quality := str(_settings.quality)
 		root_view.msaa_3d = Viewport.MSAA_DISABLED if quality == "low" else (Viewport.MSAA_4X if quality == "high" else Viewport.MSAA_2X)
 		root_view.scaling_3d_scale = .8 if quality == "low" else 1.0
-	for mapping: Array in [["Master", "master_volume"], ["Music", "music_volume"], ["SFX", "effects_volume"]]:
-		var index := AudioServer.get_bus_index(mapping[0])
-		if index >= 0:
-			var gain := float(_settings[mapping[1]])
-			AudioServer.set_bus_mute(index, gain <= .0)
-			AudioServer.set_bus_volume_db(index, linear_to_db(maxf(.001, gain)))
+	if not _external_audio_mix:
+		for mapping: Array in [["Master", "master_volume"], ["Music", "music_volume"], ["SFX", "effects_volume"]]:
+			var index := AudioServer.get_bus_index(mapping[0])
+			if index >= 0:
+				var gain := float(_settings[mapping[1]])
+				AudioServer.set_bus_mute(index, gain <= .0)
+				AudioServer.set_bus_volume_db(index, linear_to_db(maxf(.001, gain)))
 	if DisplayServer.get_name() != "headless":
 		var mode := DisplayServer.WINDOW_MODE_FULLSCREEN if bool(_settings.fullscreen) else DisplayServer.WINDOW_MODE_WINDOWED
 		if DisplayServer.window_get_mode() != mode:
@@ -1114,8 +1151,11 @@ func _quit_dialog() -> void:
 	dialog.ok_button_text = "Выйти"
 	dialog.cancel_button_text = "Остаться"
 	dialog.confirmed.connect(func() -> void:
-		Lan.leave(true)
-		get_tree().quit())
+		if not get_signal_connection_list("exit_requested").is_empty():
+			exit_requested.emit()
+		else:
+			Lan.leave(true)
+			get_tree().quit())
 	dialog.canceled.connect(dialog.queue_free)
 	add_child(dialog)
 	dialog.popup_centered(Vector2i(390, 150))

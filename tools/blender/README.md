@@ -149,5 +149,19 @@ models identically to their former visual-only stand-ins.
 ```sh
 blender -b --python-exit-code 2 -t 2 -P tools/blender/build_workshop.py --
 python3 tools/blender/check_props.py assets/models/workshop/*.glb
-godot4 --headless --path . --script tools/blender/check_frostkeep.gd -- workshop portal forge altar barracks
+godot4 --headless --path . --script tools/blender/check_frostkeep.gd -- workshop portal forge altar barracks tower trap mine throne
+```
+
+## Citadel skyline ornament
+
+`assets/models/arena/citadel/sky_galleon.glb` is an original silent cameo,
+not a simulation actor or a collider. It has one opaque vertex-colored
+mesh (two surfaces), +Z facing and its pivot inside the hull near Y=0.
+Reuse the existing visual orbit and turn off its shadows in the scene;
+the file contains only the decorative boat and does not act during combat.
+
+```sh
+blender -b --python-exit-code 2 -t 2 -P tools/blender/build_sky_galleon.py --
+python3 tools/blender/check_props.py assets/models/arena/citadel/sky_galleon.glb
+godot4 --headless --path . --script tools/blender/check_frostkeep.gd -- citadel sky_galleon
 ```

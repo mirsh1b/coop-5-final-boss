@@ -12,11 +12,13 @@ var active_match: Node3D
 var _profile: RefCounted
 var _preferences: Dictionary = {}
 var _audio_runtime: Node
+var _quitting := false
 
 var backdrop: Node3D
 var shell: CanvasLayer
 
 func _ready() -> void:
+	get_tree().auto_accept_quit = false
 	lan = get_node_or_null("/root/Lan")
 	_profile = Profile.new("user://boss_profile.json", is_instance_valid(lan) and lan.has_method("set_draft_unlocks"))
 	if is_instance_valid(lan):
@@ -29,6 +31,23 @@ func _ready() -> void:
 		if lan.has_signal("lobby_returned"):
 			lan.connect("lobby_returned", _lobby_returned)
 	print("BOSS BROTHERS: project entry loaded")
+
+func _notification(what: int) -> void:
+	if what == NOTIFICATION_WM_CLOSE_REQUEST and is_inside_tree() and is_node_ready():
+		request_quit()
+
+func request_quit() -> void:
+	if _quitting or not is_inside_tree():
+		return
+	_quitting = true
+	Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
+	if is_instance_valid(_audio_runtime) and _audio_runtime.has_method("shutdown"):
+		_audio_runtime.call("shutdown")
+	if is_instance_valid(lan):
+		lan.call("leave", true)
+	# The mixer retires its streaming playbacks on its own thread.
+	await get_tree().create_timer(0.24, true, false, true).timeout
+	get_tree().quit()
 
 func _initialize_optional_audio() -> void:
 	if not ResourceLoader.exists(AUDIO_PATH, "GDScript"):
@@ -54,12 +73,15 @@ func _calm_menu() -> void:
 		_audio_runtime.call("set_music", "menu")
 
 func _show_menu() -> void:
+	if _quitting:
+		return
 	if is_instance_valid(backdrop):
 		backdrop.show()
 	else:
 		backdrop = Preview.new()
 		backdrop.name = "MenuVista"
 		add_child(backdrop)
+	_refresh_preview_detail()
 	if is_instance_valid(real_menu):
 		if real_menu.has_method("set_menu_visible"):
 			real_menu.call("set_menu_visible", true)
@@ -73,10 +95,15 @@ func _show_menu() -> void:
 		real_menu = (load(MENU_PATH) as PackedScene).instantiate()
 		if real_menu.has_method("bind_profile"):
 			real_menu.call("bind_profile", _profile)
+		if real_menu.has_method("set_external_audio_mix"):
+			real_menu.call("set_external_audio_mix", is_instance_valid(_audio_runtime) and _audio_runtime.has_method("set_mix"))
 		menu_layer.add_child(real_menu)
 		if real_menu.has_method("preferences"):
 			_preferences = real_menu.call("preferences")
 			_mix_audio(_preferences)
+			_refresh_preview_detail()
+		if real_menu.has_signal("exit_requested"):
+			real_menu.connect("exit_requested", request_quit)
 		if real_menu.has_signal("preferences_changed"):
 			real_menu.connect("preferences_changed", _settings_changed)
 		_calm_menu()
@@ -88,6 +115,8 @@ func _show_menu() -> void:
 	_calm_menu()
 
 func _match_started(config: Dictionary) -> void:
+	if _quitting:
+		return
 	if is_instance_valid(active_match):
 		_drop_match()
 	if is_instance_valid(backdrop):
@@ -109,8 +138,13 @@ func _match_started(config: Dictionary) -> void:
 func _settings_changed(prefs: Dictionary) -> void:
 	_preferences = prefs.duplicate()
 	_mix_audio(_preferences)
+	_refresh_preview_detail()
 	if is_instance_valid(active_match):
 		active_match.call("apply_preferences", _preferences)
+
+func _refresh_preview_detail() -> void:
+	if is_instance_valid(backdrop):
+		backdrop.call("set_low_detail", str(_preferences.get("quality", "balanced")) == "low")
 
 func _drop_match() -> void:
 	if is_instance_valid(active_match):

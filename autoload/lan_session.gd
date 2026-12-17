@@ -19,6 +19,8 @@ signal match_ended(result: Dictionary)
 
 const PORT := 7777
 const PROTOCOL := 2
+const DAILY_RULE_SALT := "boss-brothers.daily.rules-1"
+const DAILY_ARENA := "citadel"
 const SERVER := 1
 const MODES := ["quick", "classic", "endless"]
 const ARENAS := ["citadel", "frostkeep"]
@@ -81,6 +83,11 @@ var _ip := ""
 var _port := PORT
 var _mode := "quick"
 var _arena_id := "citadel"
+var _daily := false
+var _challenge_day := ""
+var _daily_seed := 0
+var _normal_rules: Dictionary = {}
+var _next_day_check := 0
 var _difficulty := 2
 var _round := 0
 var _admitted := false
@@ -278,6 +285,80 @@ static func available_arenas() -> Array[String]:
 	return arenas
 
 
+static func daily_setup(day: String = "") -> Dictionary:
+	if day.is_empty():
+		day = Time.get_date_string_from_system(true)
+	if day.length() != 10 or day[4] != "-" or day[7] != "-":
+		return {}
+	var year := day.substr(0, 4)
+	var month := day.substr(5, 2)
+	var date := day.substr(8, 2)
+	if not year.is_valid_int() or not month.is_valid_int() or not date.is_valid_int():
+		return {}
+	if int(year) < 1970 or int(month) < 1 or int(month) > 12 or int(date) < 1 or int(date) > 31:
+		return {}
+	if day != "%04d-%02d-%02d" % [int(year), int(month), int(date)]:
+		return {}
+	# Use explicit byte order, not platform hash() or the guest's local date.
+	var bytes := ("%s|%d|%s" % [DAILY_RULE_SALT, PROTOCOL, day]).sha256_buffer()
+	var seed := ((int(bytes[0]) << 24) | (int(bytes[1]) << 16) | (int(bytes[2]) << 8) | int(bytes[3])) & 0x7fffffff
+	return {"challenge_day": day, "seed": maxi(1, seed), "arena_id": DAILY_ARENA, "mode": "quick", "difficulty": 2}
+
+
+func configure_daily(enabled: bool) -> Error:
+	if not is_host() or not _match.is_empty():
+		return ERR_UNAUTHORIZED
+	if enabled == _daily:
+		if _daily:
+			_refresh_daily_day()
+		return OK
+	if enabled:
+		var setup := daily_setup()
+		if setup.is_empty():
+			return ERR_UNAVAILABLE
+		_normal_rules = {"mode": _mode, "difficulty": _difficulty, "arena_id": _arena_id}
+		_daily = true
+		_apply_daily_setup(setup)
+	else:
+		_daily = false
+		_challenge_day = ""
+		_daily_seed = 0
+		_next_day_check = 0
+		_mode = str(_normal_rules.get("mode", "classic"))
+		_difficulty = int(_normal_rules.get("difficulty", 2))
+		_arena_id = str(_normal_rules.get("arena_id", "citadel"))
+		if _mode == "endless" and not _endless_unlocked:
+			_mode = "classic"
+		if _difficulty == 4 and not _nightmare_unlocked:
+			_difficulty = 3
+		if not available_arenas().has(_arena_id):
+			_arena_id = "citadel"
+		_normal_rules.clear()
+	_clear_ready_for_rules()
+	return OK
+
+
+func _apply_daily_setup(setup: Dictionary) -> void:
+	_challenge_day = str(setup.challenge_day)
+	_daily_seed = int(setup.seed)
+	_arena_id = str(setup.arena_id)
+	_mode = str(setup.mode)
+	_difficulty = int(setup.difficulty)
+	_next_day_check = Time.get_ticks_msec() + 950
+
+
+func _refresh_daily_day(test_date: String = "") -> bool:
+	if not is_host() or not _daily or not _match.is_empty():
+		return false
+	_next_day_check = Time.get_ticks_msec() + 950
+	var setup := daily_setup(test_date)
+	if setup.is_empty() or setup.challenge_day == _challenge_day:
+		return false
+	_apply_daily_setup(setup)
+	_clear_ready_for_rules()
+	return true
+
+
 func set_nightmare_unlocked(unlocked: bool) -> void:
 	_nightmare_unlocked = unlocked
 	if is_host() and _match.is_empty() and not unlocked and _difficulty == 4:
@@ -417,7 +498,7 @@ func set_identity(nickname: String, boss: String) -> bool:
 
 
 func configure(mode: String, difficulty: int) -> Error:
-	if not is_host() or not _match.is_empty():
+	if not is_host() or not _match.is_empty() or _daily:
 		return ERR_UNAUTHORIZED
 	if not MODES.has(mode) or difficulty < 1 or difficulty > 4:
 		return ERR_INVALID_PARAMETER
@@ -431,7 +512,7 @@ func configure(mode: String, difficulty: int) -> Error:
 
 
 func configure_arena(id: String) -> Error:
-	if not is_host() or not _match.is_empty():
+	if not is_host() or not _match.is_empty() or _daily:
 		return ERR_UNAUTHORIZED
 	if not ARENAS.has(id):
 		return ERR_INVALID_PARAMETER
@@ -454,6 +535,9 @@ func _clear_ready_for_rules() -> void:
 func request_start() -> bool:
 	if not is_host() or not _match.is_empty() or _guest_peer <= 0:
 		return false
+	# Midnight cannot start a different seed on already-consented Ready flags.
+	if _daily and _refresh_daily_day():
+		return false
 	for entry: Dictionary in _players.values():
 		if not entry.get("ready", false):
 			return false
@@ -461,9 +545,11 @@ func request_start() -> bool:
 	_world_loaded = [false, false]
 	_match = {
 		"match_id": "%s:%d" % [_room_id, _round],
-		"mode": _mode, "difficulty": _difficulty, "seed": randi(), "arena_id": _arena_id,
+		"mode": _mode, "difficulty": _difficulty, "seed": _daily_seed if _daily else randi(), "arena_id": _arena_id,
 		"players": {0: _match_player(0), 1: _match_player(1)},
 	}
+	if _daily:
+		_match["challenge_day"] = _challenge_day
 	_host_input_sequence = -1
 	_peer_input_sequence = -1
 	_next_input_at = 0
@@ -607,6 +693,8 @@ func publish_match_end(result: Dictionary) -> bool:
 	_result = result.duplicate(true)
 	_result["match_id"] = _match.match_id
 	_result["arena_id"] = str(_match.get("arena_id", "citadel"))
+	if _match.has("challenge_day"):
+		_result["challenge_day"] = str(_match.challenge_day)
 	_offers.clear()
 	offer_received.emit({})
 	if _guest_peer > 0:
@@ -669,6 +757,8 @@ func _process(_delta: float) -> void:
 	if _rx_expires > 0 and now > _rx_expires:
 		_clear_assembly()
 	if is_host():
+		if _daily and _match.is_empty() and now >= _next_day_check:
+			_refresh_daily_day()
 		for id: Variant in _kick_at.keys():
 			if now > int(_kick_at[id]):
 				_kick_at.erase(id)
@@ -757,7 +847,7 @@ func _ping() -> int:
 
 func _make_lobby() -> Dictionary:
 	return {"room_id": _room_id, "invite": invite_address(), "mode": _mode, "difficulty": _difficulty, "arena_id": _arena_id,
-		"running": not _match.is_empty() and _result.is_empty(), "finished": not _result.is_empty(), "revision": _lobby_revision,
+		"daily": _daily, "challenge_day": _challenge_day, "running": not _match.is_empty() and _result.is_empty(), "finished": not _result.is_empty(), "revision": _lobby_revision,
 		"players": {0: _public_player(0), 1: _public_player(1)}}
 
 
@@ -834,6 +924,11 @@ func _reset_room() -> void:
 	_kick_at.clear()
 	_lobby_revision = 0
 	_arena_id = "citadel"
+	_daily = false
+	_challenge_day = ""
+	_daily_seed = 0
+	_normal_rules.clear()
+	_next_day_check = 0
 	_players.clear()
 	_match.clear()
 	_world_loaded = [false, false]

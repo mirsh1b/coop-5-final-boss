@@ -12,6 +12,7 @@ import os
 ROOT = Path(__file__).resolve().parents[1]
 parser = ArgumentParser()
 parser.add_argument("--viewport", default="1280x720", help="Logical game size, for example 800x550")
+parser.add_argument("--daily", action="store_true", help="enable and verify the host-only UTC daily option")
 parser.add_argument("--native-captures", type=Path,
                     help="Run real OpenGL under an existing X/Xvfb display and save internal QA screenshots here")
 args = parser.parse_args()
@@ -56,7 +57,7 @@ def main():
             log = stage / f"{role}.log"
             with log.open("wb") as out:
                 proc = Popen([os.getenv("GODOT", which("godot4") or "godot"), *opts, "--path", str(stage),
-                              "--max-fps", "48", "res://tests/ui_smoke.tscn", "--", role] + (["--capture"] if args.native_captures else []),
+                              "--max-fps", "48", "res://tests/ui_smoke.tscn", "--", role] + (["--capture"] if args.native_captures else []) + (["--daily"] if args.daily else []),
                              stdout=out, stderr=out, env={**os.environ, "XDG_DATA_HOME": str(save)})
             processes.append((proc, log))
             return proc, log

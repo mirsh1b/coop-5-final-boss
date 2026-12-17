@@ -21,6 +21,9 @@ func _probe() -> void:
 	if not args.is_empty() and args[0]=="workshop":
 		path="res://assets/models/workshop/"
 		keys=args.slice(1)
+	if not args.is_empty() and args[0]=="citadel":
+		path="res://assets/models/arena/citadel/"
+		keys=args.slice(1)
 	for key in keys:
 		var doc:=GLTFDocument.new()
 		var state:=GLTFState.new()
@@ -37,7 +40,7 @@ func _probe() -> void:
 			if node is MeshInstance3D:
 				meshes+=1
 				var mesh: Mesh=node.mesh
-				if mesh==null or mesh.get_surface_count()<1 or mesh.get_surface_count()>2 or absf(mesh.get_aabb().position.y)>.035:
+				if mesh==null or mesh.get_surface_count()<1 or mesh.get_surface_count()>2 or (key!="sky_galleon" and absf(mesh.get_aabb().position.y)>.035):
 					passed=false
 					continue
 				for surf in mesh.get_surface_count():

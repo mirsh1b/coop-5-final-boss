@@ -1,0 +1,15 @@
+Boss Audio: authorship and usage
+2026-12-17
+
+The GDscript, example, documentation, synthesis sources and audio in this
+package were created for this delivery. The project owner may use, modify
+and distribute them with the game, including in published game builds.
+The supplied audio contains no third-party samples, voice performances,
+existing tracks, soundfonts or copied melodies that require a separate
+audio license. Software tools used for synthesis and encoding are not
+bundled with the module.
+
+This delivery does not change the receiving repository's license and does
+not publish assets or choose a public license on the project owner's
+behalf. Godot and any other third-party software retain their own terms.
+See provenance/ for the production record and track/cue metrics.

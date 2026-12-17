@@ -6,6 +6,12 @@ const SLATE := Color("#50475a")
 const BRASS := Color("#b2754d")
 const LAVA := Color("#ee693f")
 
+var _sun: DirectionalLight3D
+
+func set_low_detail(enabled: bool) -> void:
+	if is_instance_valid(_sun):
+		_sun.shadow_enabled = not enabled
+
 func _ready() -> void:
 	var atmosphere := WorldEnvironment.new()
 	var env := Environment.new()
@@ -20,7 +26,8 @@ func _ready() -> void:
 	atmosphere.environment = env
 	add_child(atmosphere)
 
-	var sun := DirectionalLight3D.new()
+	_sun = DirectionalLight3D.new()
+	var sun := _sun
 	sun.rotation_degrees = Vector3(-39.0, -31.0, 0.0)
 	sun.light_color = Color("#ffc49a")
 	sun.light_energy = 1.3

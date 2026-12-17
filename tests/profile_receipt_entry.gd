@@ -198,7 +198,7 @@ func _verify_profiles() -> void:
 	print("PROFILE AWARDED ", role, " ", first_result)
 	# Leave the room live for the independently launched guest's process restart.
 	if role == "return":
-		get_tree().create_timer(0.7, true, false, true).timeout.connect(func(): get_tree().quit(0))
+		get_tree().create_timer(0.7, true, false, true).timeout.connect(func(): game.call("request_quit"))
 
 func _check(value: bool, message: String) -> bool:
 	if not value:

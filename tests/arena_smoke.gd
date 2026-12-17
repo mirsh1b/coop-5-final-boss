@@ -63,6 +63,20 @@ func _run() -> void:
 	await physics_frame
 	_expect(_clear_at(origin) and _stage.broken_prop_ids() == [1], "guest collision follows authoritative rubble")
 	_expect(_stage.get_node("SkyGalleon").visible, "milestone ship has actual visible scene actor")
+	var boat := _stage.get_node("SkyGalleon") as Node3D
+	_expect(boat.visible and boat.global_position.y > 8.10 and boat.find_children("*", "CollisionObject3D", true, false).is_empty(),
+		"sky landmark is high and decorative, not a fight or a wall")
+	if "--require-ship-art" in OS.get_cmdline_user_args():
+		var objects: Array[Node] = boat.get_children()
+		_expect(objects.size() == 1 and objects[0].scene_file_path == "res://assets/models/arena/citadel/sky_galleon.glb",
+			"milestone25 uses the optional original Blender ship")
+		if not objects.is_empty():
+			var meshes := objects[0].find_children("*", "MeshInstance3D", true, false)
+			if objects[0] is MeshInstance3D:
+				meshes.push_front(objects[0])
+			_expect(not meshes.is_empty() and meshes.all(func(item: Node) -> bool:
+				return (item as MeshInstance3D).cast_shadow == GeometryInstance3D.SHADOW_CASTING_SETTING_OFF),
+				"the authored ship never casts a drifting shadow over telegraphs")
 	_stage.apply_snapshot({"broken_props": [], "milestone": 30})
 	await physics_frame
 	await physics_frame

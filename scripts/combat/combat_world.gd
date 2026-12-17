@@ -1045,7 +1045,8 @@ func _resolve_ability(cast: Dictionary) -> void:
 			var cadence: float = maxf(0.28, life / float(pulses))
 			if style == "storm":
 				focal = Vector3.ZERO
-				radius = maxf(radius, ARENA_RADIUS + 1.1)
+				if cast.slot == "ultimate":
+					radius = maxf(radius, ARENA_RADIUS + 1.1)
 			if style == "tornado":
 				status = "shock"
 			_emit("field", seat, focal, {"radius": radius, "element": element, "duration": cadence * float(pulses), "style": style})

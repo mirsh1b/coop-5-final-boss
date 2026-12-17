@@ -177,7 +177,7 @@ func _frame(state: Dictionary) -> void:
 		print("ENTRY WAVE TWO")
 		if role == "return":
 			print("ENTRY RETURN SAW SAME WAVE")
-			get_tree().create_timer(2.5, true, false, true).timeout.connect(func(): get_tree().quit())
+			get_tree().create_timer(2.5, true, false, true).timeout.connect(func(): game.call("request_quit"))
 
 func _offer(record: Dictionary) -> void:
 	var cards: Array = record.get("cards", [])
@@ -205,7 +205,7 @@ func _seat(idx: int, connected: bool) -> void:
 		print("ENTRY GUEST GAP")
 	elif connected and confirmed_pause:
 		print("ENTRY EXACT SEAT REJOIN")
-		get_tree().create_timer(4.0, true, false, true).timeout.connect(func(): get_tree().quit())
+		get_tree().create_timer(4.0, true, false, true).timeout.connect(func(): game.call("request_quit"))
 
 func check(good: bool, reason: String) -> void:
 	if not good:

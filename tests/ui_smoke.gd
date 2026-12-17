@@ -13,12 +13,14 @@ var result_seen := false
 var quoted := false
 var started_at := 0
 var show_capture := false
+var daily_run := false
 
 
 func _ready() -> void:
 	var args := OS.get_cmdline_user_args()
 	role = args[0]
 	show_capture = "--capture" in args
+	daily_run = "--daily" in args
 	var canvas := CanvasLayer.new()
 	canvas.layer = 12
 	add_child(canvas)
@@ -56,6 +58,13 @@ func _test() -> void:
 		check(Lan.is_host(), "created host on the visible screen")
 		check(Lan.configure_arena("frostkeep") == ERR_UNAVAILABLE, "missing optional arena can't be forced by the host")
 		check(test_label("Клятва у трона") and find_button("Начать забег").disabled, "run locked without guest")
+		if daily_run:
+			await click_text("Испытание дня")
+			check(Lan.lobby().daily and test_label(Time.get_date_string_from_system(true) + " UTC · 15 волн · нормальная · Вулканическая цитадель"),
+				"ordinary host lobby toggle displays authoritative UTC day")
+			var fixed := descendants(menu, "OptionButton")
+			check(fixed[fixed.size() - 1].disabled and fixed[fixed.size() - 2].disabled,
+				"fixed challenge arena/difficulty controls disabled")
 		var invite := descendants(menu, "LineEdit")
 		check(invite.size() == 1 and invite[0].text == "127.0.0.1:7777", "visible player invite contains only IP and port")
 		await click_text("Я готов")
@@ -88,10 +97,16 @@ func _test() -> void:
 		await click_text("Войти в комнату")
 		await until(func() -> bool: return test_label("Клятва у трона"), "connected guest sees lobby")
 		check(test_label("Мортис") and test_label("Напарник"), "guest character retained")
+		if daily_run:
+			check(Lan.lobby().daily and find_button("Испытание дня").disabled
+				and test_label(Lan.lobby().challenge_day + " UTC · 15 волн · нормальная · Вулканическая цитадель"),
+				"guest sees the host's date and cannot rewrite the daily")
 		await click_text("Я готов")
 		print("UI_GUEST_READY")
 	await until(func() -> bool: return had_match and test_label("ВОЛНА  3 / 15"), "same wave in both HUDs")
 	check(test_label("Тестовый ведущий") and test_label("Напарник"), "separate player portraits and names")
+	if daily_run:
+		check(test_label("ИСПЫТАНИЕ ДНЯ"), "daily marker in both ordinary match HUDs")
 	check(test_label("Героев осталось: 8") and test_label("27 золота") and test_label("3 в бою · союзник 3"), "wave/HUD/stats values in visible labels")
 	check(test_label("КОНЕЦ СВЕТА · нажмите T оба"), "cooperative charge visibly ready")
 	check(test_label("Усилений: 2") and test_label("Связка: Лавина"), "live build counters and resonance are read from authored state")
@@ -130,6 +145,8 @@ func _test() -> void:
 	send_key(KEY_2)
 	await until(func() -> bool: return result_seen and test_label("Трон выстоял"), "both accepted choices and result table")
 	check(test_label("Пройдено волн: 3 · Быстрый · 03:36") and test_label("93"), "final elapsed time and stats")
+	if daily_run:
+		check(test_label("ИСПЫТАНИЕ ДНЯ · " + Time.get_date_string_from_system(true) + " UTC"), "result records which daily was played")
 	if role == "host":
 		await click_text("Вернуться в лобби")
 	await until(func() -> bool: return test_label("Клятва у трона"), "rematch menu restored")
@@ -144,6 +161,9 @@ func _match(config: Dictionary) -> void:
 	started_at = Time.get_ticks_msec()
 	check(Lan.submit_action("world_ready", {}), "native HUD processes can declare real scene setup complete")
 	check(config.players[1].boss == "mortis", "selected character reached authoritative config")
+	if daily_run:
+		check(config.challenge_day == Time.get_date_string_from_system(true) and config.seed == Lan.daily_setup().seed,
+			"native lobby toggle yields the host's canonical UTC configuration")
 	if role == "host":
 		_broadcast.call_deferred()
 

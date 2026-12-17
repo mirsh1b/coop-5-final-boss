@@ -156,3 +156,103 @@ def barracks(f):
 
 EMISSION={'portal':'ccabff','forge':'ffc241','altar':'a5ffcf','barracks':'f4c57a'}
 ASSETS={'portal':portal,'forge':forge,'altar':altar,'barracks':barracks}
+
+
+def tower(f):
+    base(f,'old_gold','gold')
+    # Banded stone ward column and a single clearly exposed signal crystal.
+    f.disc(0,0,.22,.414,.742,.698,('obsidian','slate','copper','iron'),8,rot=pi/8)
+    f.torso([(.359,0,0,.562,.539),(.638,0,.017,.522,.495),
+             (1.093,0,.017,.419,.407),(1.392,0,.027,.388,.369),
+             (1.638,0,.031,.506,.480)],8,('basalt','iron','slate','edge'),'Stone',pi/8,tri=True)
+    for z,s in [(.692,.51),(1.118,.434),(1.687,.611)]:
+        f.disc(0,0,z-.061,z+.064,s,s*.97,('old_gold','slate','edge','iron'),8,rot=pi/8)
+    for sign in (-1,1):
+        f.relief([(-.184,.573),(-.156,1.324),(0,1.512),(.161,1.322),(.184,.571),(.0,.480)],
+                 -.401*sign,.090,('iron','basalt','old_gold','slate'),'gold',sign)
+        f.curve([(-.085,-.468*sign,.687),(0,-.473*sign,.865),(.090,-.484*sign,1.044),
+                 (0,-.477*sign,1.220)],[.023,.028,.041,.016],('gold','amber','old_gold'),6)
+    for i in range(4):
+        a=i*pi*.5+pi/4
+        x=.498*cos(a);y=.493*sin(a)
+        f.curve([(x,y,1.685),(x*1.08,y*1.08,1.904),(x*.911,y*.911,2.081)],
+                [.126,.110,.042],('iron','gold','copper'),7)
+        f.gem((x*1.08,y*1.08,1.961),(.106,.107,.123),('amber','gold','iron'),6,pi/7)
+    f.gem((0,-.01,2.114),(.211,.196,.361),('amber','old_gold','gold','copper'),7,pi/8)
+    f.disc(0,0,1.735,1.878,.435,.431,('obsidian','gold','copper','old_gold'),8,rot=pi/8)
+
+
+def trap(f):
+    # Arcane ember-carved basin: not a depiction of functional real-world equipment.
+    base(f,'brick','copper')
+    f.disc(0,0,.224,.359,.927,.890,('basalt','copper','brick','iron'),9,rot=pi/9)
+    f.disc(0,0,.344,.443,.731,.702,('void','obsidian','ember','brick'),9,rot=pi/9)
+    for i in range(6):
+        a=2*pi*i/6+pi/6;cx=cos(a);cy=sin(a)
+        left=(cos(a-.19)*.84,sin(a-.19)*.809,.466)
+        right=(cos(a+.19)*.84,sin(a+.19)*.809,.466)
+        f.poly([left,(cx*.918,cy*.883,.585),right,(cx*.693,cy*.668,.465)],
+               ('brick','copper','iron')[i%3],'Stone')
+        f.curve([(cx*.221,cy*.221,.524),(cos(a+.14)*.380,sin(a+.14)*.37,.527),
+                 (cx*.629,cy*.583,.502)],[.023,.039,.021],('ember','brick','copper'),6)
+        f.gem((cx*.746,cy*.702,.508),(.142,.132,.167),('brick','copper','ember','iron'),6,pi/7)
+    f.disc(0,0,.416,.552,.382,.361,('void','brick','copper','iron'),8,rot=pi/8)
+    f.gem((0,0,.783),(.234,.211,.338),('brick','ember','bright_ember','copper'),7,pi/7)
+    f.gem((0,.024,1.131),(.056,.044,.102),('copper','bright_ember','ember'),6)
+    for s in (-1,1):
+        f.relief([(s*.162,.244),(s*.379,.263),(s*.446,.307),(s*.206,.321)],-.818,.064,
+                 ('slate','copper','ember','brick'),'copper')
+
+
+def mine(f):
+    base(f,'dark_teal','turquoise')
+    f.disc(0,.040,.227,.548,.804,.741,('obsidian','slate','dark_teal','iron'),7,rot=pi/7)
+    f.torso([(.314,0,.066,.674,.602),(.638,-.072,.073,.729,.579),
+             (.921,.103,.143,.569,.465),(1.136,.071,.104,.463,.389),
+             (1.307,-.094,.124,.313,.274)],7,('dark_teal','slate','basalt','edge'),'Stone',pi/7,tri=True)
+    for i,(x,y,z,ra,rb,rz) in enumerate([(-.37,.133,1.074,.205,.173,.524),
+                               (-.061,.167,1.532,.282,.187,.537),
+                               (.36,.035,.999,.189,.157,.581),
+                               (.588,.144,.803,.147,.132,.384),
+                               (-.588,.276,.725,.152,.19,.376)]):
+        shade=('dark_teal','turquoise','bright_teal','mint') if i%2 else ('turquoise','slate','mint','dark_teal')
+        f.gem((x,y,z),(ra,rb,rz),shade,5,pi/9)
+    # Burnished face and three small trade discs signal a resource building.
+    f.relief([(-.678,.476),(-.489,.617),(-.211,.627),(-.104,.460),(-.264,.357),(-.631,.368)],
+             -.609,.129,('wood','slate','gold','iron'),'copper')
+    for i in range(3):
+        x=-.528+i*.116
+        f.relief([(x-.051,.503),(x-.036,.549),(x+.026,.558),(x+.052,.511),
+                  (x+.034,.477),(x-.026,.476)],-.742,.068,('gold','old_gold','copper'),None)
+    f.curve([(-.211,-.474,.609),(.165,-.515,.752),(.393,-.380,.728),(.598,-.308,.825)],
+            [.024,.042,.033,.027],('turquoise','bright_teal','mint'),6)
+
+
+def throne(f):
+    base(f,'old_gold','gold')
+    f.slab(0,.099,.230,1.559,1.21,.239,('obsidian','slate','old_gold','gold'),.15)
+    f.slab(0,.151,.455,1.195,.919,.268,('obsidian','slate','iron','wood'),.136)
+    f.slab(0,.065,.680,1.020,.783,.157,('plum','iron','brick','gold'),.153)
+    # Ceremonial carved rise, chair opening remains visibly separate.
+    crest=[(-.558,.709),(-.571,1.284),(-.502,1.725),(-.397,1.987),
+           (-.199,2.096),(0,2.318),(.200,2.096),(.397,1.987),
+           (.502,1.724),(.574,1.280),(.556,.698)]
+    f.relief(crest,.476,.275,('iron','brick','plum','copper'),'gold')
+    f.relief([(-.371,.785),(-.418,1.297),(-.396,1.628),(-.242,1.880),(0,2.015),
+              (.242,1.880),(.396,1.628),(.418,1.297),(.369,.785)],
+             .283,.144,('plum','iron','violet','brick'),'old_gold')
+    f.relief([(-.234,1.387),(0,1.696),(.233,1.391),(0,1.066)],
+             .130,.078,('old_gold','gold','amber','copper'),'gold')
+    for s in (-1,1):
+        f.relief([(s*.463,.558),(s*.726,.558),(s*.754,.796),(s*.707,1.013),
+                  (s*.498,1.024),(s*.449,.829)],-.328,.095,
+                 ('wood','iron','slate','copper'),'gold')
+        f.slab(s*.604,.114,.927,.223,.783,.166,('wood','plum','gold','iron'),.17)
+        f.gem((s*.475,.606,1.719),(.137,.137,.286),('old_gold','gold','copper','iron'),6,pi/7)
+        f.curve([(s*.290,.663,.884),(s*.387,.668,1.294),(s*.370,.678,1.621),
+                 (s*.258,.688,1.897)],[.035,.041,.045,.027],('old_gold','gold','copper'),7)
+    f.gem((0,.511,2.259),(.171,.165,.207),('gold','amber','old_gold','copper'),7,pi/8)
+
+
+EMISSION.update({'tower':'f4cd8a','trap':'f3a17b','mine':'9deef1','throne':'fff0a8'})
+ASSETS.update({'tower':tower,'trap':trap,'mine':mine,'throne':throne})

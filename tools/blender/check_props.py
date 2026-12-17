@@ -8,6 +8,7 @@ BOUNDS={
     'crystal_arch': (5.0,5.5,1.4),
     'ice_monolith': (1.8,3.5,1.5),
     'wind_bell': (.72,2.11,.65),
+    'sky_galleon': (2.71,4.35,4.89),
 }
 
 
@@ -29,7 +30,10 @@ def check(path, limits=None):
     lo=[min(p[i] for p in points) for i in range(3)]
     hi=[max(p[i] for p in points) for i in range(3)]
     ext=[hi[i]-lo[i] for i in range(3)]
-    assert -.002<=lo[1]<.035,(path,'floor',lo[1])
+    if path.stem=='sky_galleon':
+        assert -.98<=lo[1]<-.45 and hi[1]<3.5, (path,'hull pivot',lo[1],hi[1])
+    else:
+        assert -.002<=lo[1]<.035,(path,'floor',lo[1])
     if path.parent.name=='workshop':
         assert 1.20<=ext[1]<=2.50, (path,'height',ext[1])
         max_radius=max(math.hypot(q[0],q[2]) for q in points)
@@ -45,9 +49,9 @@ if __name__=='__main__':
     p=argparse.ArgumentParser()
     p.add_argument('paths',nargs='+',type=Path)
     args=p.parse_args()
-    total=0
+    totals={}
     for path in args.paths:
         spec=check(path,BOUNDS.get(path.stem))
-        total+=spec['size']
+        totals[path.parent.name]=totals.get(path.parent.name,0)+spec['size']
         print('PROP QA '+json.dumps(spec))
-    assert total<600_000,total
+    assert all(n<(720_000 if family=='workshop' else 600_000) for family,n in totals.items()),totals

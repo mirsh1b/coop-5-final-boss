@@ -53,5 +53,29 @@ func _main() -> void:
 	root.add_child(view)
 	view.apply_offers(shop.offers())
 	assert(view.get_child_count()==6)
-	print("Workshop PASS: eight distinct trades, six visual pads, five tiers, quote race, aura/destruction, bounded income")
+	var mounted := 0
+	for key: String in View.ORIGINAL_IDS:
+		# Exercise every skin separately despite there being only six legal live pads.
+		var isolated := Store.new()
+		assert(buy(isolated,key,1000,1)["ok"])
+		view.apply_offers(isolated.offers())
+		await process_frame
+		var live: Dictionary = view._models[key]
+		var node: Node3D = live["node"]
+		var condition: Label3D = live["meter"]
+		assert(node.position == find(isolated,key)["pos"] and not condition.visible)
+		if view._import_cache.get(key) is PackedScene:
+			mounted += 1
+		var hp := float(find(isolated,key)["max_hp"])
+		isolated.damage_from({"shape":"circle","pos":node.position,"radius":0.4,"damage":hp * 0.76})
+		view.apply_offers(isolated.offers())
+		assert(view._models[key]["node"] == node and condition.visible and condition.text.ends_with(" / 100"))
+		isolated.damage_from({"shape":"circle","pos":node.position,"radius":0.4,"damage":hp})
+		view.apply_offers(isolated.offers())
+		assert(not view._models.has(key))
+		await process_frame
+		assert(not is_instance_valid(node))
+	if "--require-art" in OS.get_cmdline_user_args():
+		assert(mounted == 8)
+	print("Workshop PASS: eight distinct trades (%d original skins), local damage meters, six pads, five tiers, quote race, aura/workshop destruction, bounded income" % mounted)
 	quit()

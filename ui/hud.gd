@@ -39,6 +39,7 @@ var _scroll: ScrollContainer
 var _panel: VBoxContainer
 var _wide_dialog_limit := 860.0
 var _wave_label: Label
+var _wave_kicker: Label
 var _wave_info: Label
 var _encounter_label: Label
 var _gold: Label
@@ -143,6 +144,9 @@ func start_match(config: Dictionary) -> void:
 	if _active and not str(config.get("match_id", "")).is_empty() and config.get("match_id") == _config.get("match_id"):
 		return
 	_config = config
+	var day := str(config.get("challenge_day", ""))
+	_wave_kicker.text = "ИСПЫТАНИЕ ДНЯ" if not day.is_empty() else "КОРОЛЕВСКАЯ ОСАДА"
+	_wave_kicker.tooltip_text = day + " UTC" if not day.is_empty() else ""
 	_local_seat = maxi(0, Lan.local_seat())
 	_players = config.get("players", {})
 	_draft = {}
@@ -297,9 +301,9 @@ func _create_ui() -> void:
 
 	var wave := UiSkin.column(0)
 	wave.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
-	var wave_kicker := UiSkin.label("КОРОЛЕВСКАЯ ОСАДА", 11, UiSkin.GOLD)
-	wave_kicker.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	wave.add_child(wave_kicker)
+	_wave_kicker = UiSkin.label("КОРОЛЕВСКАЯ ОСАДА", 11, UiSkin.GOLD)
+	_wave_kicker.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	wave.add_child(_wave_kicker)
 	_wave_label = UiSkin.title("ВОЛНА  1", 22)
 	_wave_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	wave.add_child(_wave_label)
@@ -1005,6 +1009,9 @@ func _result_panel() -> void:
 	_panel_heading("ИТОГИ ОСАДЫ", ("Забег окончен" if bool(_result.get("retired", false)) else ("Трон выстоял" if win else "Трон пал")),
 		"Пройдено волн: %d · %s · %02d:%02d" % [finished, setting, floori(elapsed / 60.0), elapsed % 60])
 	var arena_id := str(_result.get("arena_id", _config.get("arena_id", "citadel")))
+	var day := str(_result.get("challenge_day", _config.get("challenge_day", "")))
+	if not day.is_empty():
+		_panel.add_child(UiSkin.tag("ИСПЫТАНИЕ ДНЯ · " + day + " UTC", UiSkin.GOLD))
 	_panel.add_child(UiSkin.label(str(ARENA_TITLE.get(arena_id, ARENA_TITLE.citadel)), 14, UiSkin.DIM, true))
 	var players: Dictionary = _result.get("players", _result.get("stats", _players))
 	_stats_table(players)

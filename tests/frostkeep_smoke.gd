@@ -18,6 +18,7 @@ func _check(ok: bool, reason: String) -> void:
 
 func _run() -> void:
 	var court = Frost.instantiate()
+	court.set_ambient_effects(false)
 	root.add_child(court)
 	await physics_frame
 	await physics_frame
@@ -51,6 +52,8 @@ func _run() -> void:
 	var scenery: Node = court.get_node("FrostLandmarks")
 	_check(scenery.get_child_count() >= 16 and scenery.find_children("*", "CollisionObject3D", true, false).is_empty(),
 		"perimeter arch and monolith artwork is visual-only")
+	if "--require-art" in OS.get_cmdline_user_args():
+		_check_imported_sculptures(scenery)
 	var redirected: Vector3 = court.recover_spawn_at(ice, 0.65)
 	_check(not ice.is_equal_approx(redirected) and court.is_clear_ground(redirected, 0.65), "reinforcements pick clear floor near live ice")
 	_check(court.damage_at(ice, 0.43, 33).is_empty(), "ice does not shatter from weak contact")
@@ -69,12 +72,47 @@ func _run() -> void:
 	_check(not court.is_clear_ground(ice) and court.is_clear_ground(second) and court.broken_prop_ids() == [2],
 		"joining frost peer restores the same shatterable floor")
 	_check(court.get_node("SkyGalleon").visible, "sky milestone art works in both worlds")
+	var snow := court.get_node("FrostWind") as CPUParticles3D
+	_check(not snow.emitting and not snow.visible and not bool(snow.get("_enabled")),
+		"low/reduced preference applied before attachment never starts the ambient emitter")
+	court.set_ambient_effects(true)
+	_check(bool(snow.get("_enabled")), "live higher quality preference reaches the frost scene")
+	court.set_ambient_effects(false)
+	_check(not snow.emitting and not snow.visible, "live disable removes existing flakes and prevents new particles")
+	_check(snow.amount > 0 and snow.amount <= 60 and snow.position.y > 6.0 and snow.initial_velocity_min >= 0.60,
+		"frost gust is sparse, above the floor and visually changes in the sky stage")
 	court.apply_snapshot({"arena_id": "frostkeep", "broken_props": [], "milestone": 30})
 	await physics_frame
 	await physics_frame
 	_check(not court.get_node("SkyGalleon").visible and not court.is_clear_ground(second),
 		"continuing the frost milestone updates imagery and collision independently")
+	_check(snow.direction.x < 0.0 and snow.initial_velocity_max < 0.5
+		and not court.get_node("FrostWind") is CollisionObject3D, "the last stage calms the artwork without changing physics")
 	court.set_host_mode(true)
 	court.reset_props()
 	print("Frostkeep: %d checks, %d failures" % [_tests, _fail])
 	quit(1 if _fail else 0)
+
+
+
+func _check_imported_sculptures(scenery: Node) -> void:
+	var counts: Dictionary = {"crystal_arch": 0, "ice_monolith": 0, "wind_bell": 0}
+	for part in scenery.find_children("*", "Node3D", true, false):
+		var path: String = part.scene_file_path
+		if not path.begins_with("res://assets/models/arena/frostkeep/"):
+			continue
+		var object: Node3D = part
+		var key: String = path.get_file().get_basename()
+		if key not in counts:
+			continue
+		counts[key] += 1
+		var lowest: float = INF
+		for shape in object.find_children("*", "MeshInstance3D", true, false):
+			var visible_mesh := shape as MeshInstance3D
+			var box: AABB = visible_mesh.global_transform * visible_mesh.get_aabb()
+			for i in 8:
+				var p: Vector3 = box.get_endpoint(i)
+				lowest = minf(lowest, Vector2(p.x, p.z).length())
+		_check(lowest >= 32.5 and lowest < INF, key + " imported geometry stays behind the walkable rim")
+	_check(counts == {"crystal_arch": 4, "ice_monolith": 4, "wind_bell": 2},
+		"all ten imported Blender sculptures mount in their real arena slots")

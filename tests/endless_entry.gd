@@ -111,7 +111,7 @@ func _ended(result: Dictionary) -> void:
 		if not _check(bool(pair[0]["down"]) and bool(pair[1]["down"]),"host live combat confirms both fell"):
 			return
 	print("ENDLESS DEFEAT ",String(result.get("run_id","")), " ticks=",int(_last_clock))
-	get_tree().create_timer(1.0,true,false,true).timeout.connect(func():get_tree().quit())
+	get_tree().create_timer(1.0,true,false,true).timeout.connect(func():game.call("request_quit"))
 
 func _check(yes:bool,why:String)->bool:
 	if not yes:

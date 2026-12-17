@@ -654,6 +654,27 @@
             "element": "stone",
             "knockback": 5.0
           }
+        },
+        "lodestone_mill": {
+          "slot": "special",
+          "enabled": true,
+          "description": "ПКМ оставляет три ударных пульса перед Громмом. Они хорошо держат одну точку, но не долетают до дальнего строя вместо валуна.",
+          "ability": {
+            "style": "tornado",
+            "label": "Магнитный жернов",
+            "damage": 37.0,
+            "cooldown": 9.9,
+            "radius": 6.35,
+            "range": 13.8,
+            "status": "shock",
+            "duration": 2.9,
+            "motion": 0.0,
+            "count": 3,
+            "speed": 0.0,
+            "windup": 0.22,
+            "element": "stone",
+            "knockback": 4.2
+          }
         }
       }
     },
@@ -872,6 +893,27 @@
             "windup": 0.19,
             "element": "storm",
             "knockback": 6.6
+          }
+        },
+        "heart_storm": {
+          "slot": "e",
+          "enabled": true,
+          "description": "E разражается тремя слабее бьющими волнами в центре арены, не в месте прицела. Гроза значительно шире смерча, но восстанавливается дольше.",
+          "ability": {
+            "style": "storm",
+            "label": "Гроза над сердцем",
+            "damage": 23.0,
+            "cooldown": 15.7,
+            "radius": 22.0,
+            "range": 0.0,
+            "status": "shock",
+            "duration": 3.3,
+            "motion": 0.0,
+            "count": 3,
+            "speed": 0.0,
+            "windup": 0.3,
+            "element": "storm",
+            "knockback": 4.4
           }
         }
       }

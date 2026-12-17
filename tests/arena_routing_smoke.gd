@@ -3,7 +3,7 @@ const Stronghold = preload("res://arena/stronghold.tscn")
 const Frostkeep = preload("res://arena/frostkeep.tscn")
 const Actor = preload("res://enemies/enemy_agent.gd")
 const DESTINATIONS := [Vector3(-3, 0, 2), Vector3(7, 0, -7), Vector3(-7, 0, 7)]
-const ACTORS := ["swordsman", "shieldbearer", "golem"]
+const ACTORS := ["swordsman", "shieldbearer", "golem", "archer", "healer", "siege"]
 var _cases: Array[Dictionary] = []
 
 

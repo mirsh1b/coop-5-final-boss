@@ -1,5 +1,7 @@
 extends Node3D
 ## Cosmetic architecture. Purchase gates and bridge HP stay on the host.
+const ORIGINAL_IDS := ["portal", "forge", "altar", "barracks", "tower", "trap", "mine", "throne"]
+
 var _models: Dictionary = {}
 var _import_cache: Dictionary = {}
 
@@ -15,18 +17,57 @@ func apply_offers(offers: Array) -> void:
 			continue
 		present[id] = true
 		var saved: Dictionary = _models.get(id, {})
-		var root: Node3D
 		if saved.is_empty() or int(saved["tier"]) != tier:
 			if not saved.is_empty():
 				(saved["node"] as Node3D).queue_free()
-			root = _make(id, card, tier)
-			root.position = location
-			add_child(root)
-			_models[id] = {"tier": tier, "node": root}
+			var holder := _make(id, card, tier)
+			holder.position = location
+			var meter := _condition_meter(holder, tier)
+			add_child(holder)
+			saved = {"tier": tier, "node": holder, "meter": meter, "health_display": Vector2i(-1, -1)}
+			_models[id] = saved
+		else:
+			# A guest may miss the packet between a destroyed and re-purchased building.
+			# The same kind and tier can now occupy a different free pad.
+			var existing: Node3D = saved["node"]
+			if existing.position != location:
+				existing.position = location
+		_update_condition(saved, card)
 	for id: Variant in _models.keys():
 		if not present.has(id):
 			(_models[id]["node"] as Node3D).queue_free()
 			_models.erase(id)
+
+func _condition_meter(holder: Node3D, tier: int) -> Label3D:
+	var meter := Label3D.new()
+	meter.name = "WorkshopCondition"
+	meter.position = Vector3.UP * (2.65 + 0.21 * float(clampi(tier, 1, 5) - 1))
+	meter.billboard = BaseMaterial3D.BILLBOARD_ENABLED
+	meter.font_size = 34
+	meter.outline_size = 11
+	meter.outline_modulate = Color("#181624")
+	meter.pixel_size = 0.008
+	meter.visibility_range_end = 27.0
+	meter.hide()
+	holder.add_child(meter)
+	return meter
+
+func _update_condition(saved: Dictionary, card: Dictionary) -> void:
+	var current := float(card.get("hp", 0.0))
+	var maximum := float(card.get("max_hp", 0.0))
+	var meter: Label3D = saved["meter"]
+	var valid := is_finite(current) and is_finite(maximum) and maximum > 0.0
+	var shown := valid and current < maximum - 0.01 and current > 0.0
+	meter.visible = shown
+	if not shown:
+		return
+	var bounded := clampi(roundi(maximum), 1, 999)
+	var health := Vector2i(clampi(ceili(current), 1, bounded), bounded)
+	if health == saved["health_display"]:
+		return
+	saved["health_display"] = health
+	meter.text = "%d / %d" % [health.x, health.y]
+	meter.modulate = Color("#ffb6ad") if current <= maximum * 0.35 else Color("#fff0cc")
 
 func _make(id: String, card: Dictionary, tier: int) -> Node3D:
 	var holder := Node3D.new()
@@ -89,7 +130,7 @@ func _make(id: String, card: Dictionary, tier: int) -> Node3D:
 	return holder
 
 func _mount_original(holder: Node3D, id: String, tier: int) -> bool:
-	if not id in ["portal","forge","altar","barracks"]:
+	if not ORIGINAL_IDS.has(id):
 		return false
 	if not _import_cache.has(id):
 		var path := "res://assets/models/workshop/%s.glb" % id

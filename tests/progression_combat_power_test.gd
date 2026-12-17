@@ -108,6 +108,7 @@ func _run() -> void:
 	await _steps(40)
 	_check(int(host.snapshot().minion_counts[1]) == 1 and str(host.minions[0].kind) == "titan" and in_arrival.blows > 0, "same Q now summons one guardian and delivers the real arrival hit")
 	in_arrival.queue_free()
+	await _assert_native_storm_ultimate()
 	for variant: Array in [
 		["vulkan", "forge_breath", "e", "breath", "cone"],
 		["mortis", "borrowed_breath", "e", "drain", "heal"],
@@ -119,18 +120,51 @@ func _run() -> void:
 		["drakar", "sun_spear", "special", "fire_wave", "line"],
 		["glups", "silt_field", "q", "lava_ring", "pulses"],
 		["glups", "borrowed_bubbles", "e", "drain", "heal"],
+		["gromm", "storm_mason.lodestone_mill", "special", "tornado", "remote_pulse"],
+		["zevron", "storm_mason.heart_storm", "e", "storm", "center_pulse"],
 	]:
 		await _exercise_swap(variant)
 	if errors.is_empty():
-		print("Combat progression PASS: selected cards %.1f→%.1f actual melee damage, HP proportion preserved, early growth + full form, right-click area vs projectile, five summons vs a real guardian; 10 further variants tested by movement, hit pattern and healing" % [base_damage, next_damage])
+		print("Combat progression PASS: selected cards %.1f→%.1f actual melee damage, HP proportion preserved, early growth + full form, right-click area vs projectile, five summons vs a real guardian; 12 further variants tested by movement, hit pattern and healing" % [base_damage, next_damage])
 	else:
 		for error: String in errors:
 			push_error(error)
 	quit(0 if errors.is_empty() else 1)
 
+func _assert_native_storm_ultimate() -> void:
+	await _setup({0: {"boss": "zevron"}, 1: {"boss": "mortis"}})
+	_place_storm_caster()
+	var cover: StaticBody3D = _storm_cover()
+	var center: Dummy = _dummy(Vector3.ZERO)
+	var rim: Dummy = _dummy(Vector3(-26.0, 0.0, 0.0))
+	await _steps(3)
+	_send(0, "ultimate")
+	await _steps(270)
+	_check(casts.has("storm") and center.blows >= 2 and rim.blows >= 2,
+		"Zevron's original R retains arena-scale rain from above, including targets behind cover")
+	center.queue_free()
+	rim.queue_free()
+	cover.queue_free()
+
+func _place_storm_caster() -> void:
+	var player: Dictionary = host.players[0]
+	player.body.global_position = Vector3(-25.0, 0.0, 0.0)
+	player.pos = player.body.global_position
+
+func _storm_cover() -> StaticBody3D:
+	var wall := StaticBody3D.new()
+	var collider := CollisionShape3D.new()
+	var box := BoxShape3D.new()
+	box.size = Vector3(1.0, 4.0, 8.0)
+	collider.shape = box
+	wall.add_child(collider)
+	arena.add_child(wall)
+	wall.position = Vector3(-10.0, 2.0, 0.0)
+	return wall
+
 func _exercise_swap(row: Array) -> void:
 	var hero: String = row[0]
-	var id: String = "mutation." + str(row[1])
+	var id: String = str(row[1]) if "." in str(row[1]) else "mutation." + str(row[1])
 	var slot: String = row[2]
 	var style: String = row[3]
 	var outcome: String = row[4]
@@ -138,13 +172,20 @@ func _exercise_swap(row: Array) -> void:
 	var build: Build = Build.new(hero)
 	_check(build.apply_upgrade(id, 8), id + " applied")
 	host.set_player_build(0, build.snapshot())
+	var storm_cover: StaticBody3D
+	var in_storm_behind_cover: Dummy
+	if outcome == "center_pulse":
+		_place_storm_caster()
+		storm_cover = _storm_cover()
+		in_storm_behind_cover = _dummy(Vector3(-16.0, 0.0, 0.0))
+		await _steps(3)
 	var before: Dictionary = host.boss_stats(0)
 	if outcome == "heal":
 		host.damage_player(0, 64)
 		before = host.boss_stats(0)
 	var front_distance: float = 18.0 if outcome == "line" else (12.0 if outcome == "cone" or outcome == "heal" else 10.0)
-	var front: Dummy = _dummy(Vector3(-3, 0, 2.0 + front_distance))
-	var back: Dummy = _dummy(Vector3(-3, 0, -1.6))
+	var front: Dummy = _dummy(Vector3.ZERO if outcome == "center_pulse" else Vector3(-3, 0, 2.0 + front_distance))
+	var back: Dummy = _dummy(Vector3(-26.0, 0.0, 0.0) if outcome == "center_pulse" else Vector3(-3, 0, -1.6))
 	_send(0, slot)
 	await _steps(225)
 	var after: Dictionary = host.boss_stats(0)
@@ -159,6 +200,13 @@ func _exercise_swap(row: Array) -> void:
 			_check(back.blows == 1 and front.blows == 0, id + " immediate local circle, no remote hit")
 		"pulses":
 			_check(back.blows >= 3 and front.blows == 0, id + " persistent local pulses")
+		"remote_pulse":
+			_check(front.blows >= 2 and back.blows == 0 and not "projectile" in frames, id + " stationary forward shock pulses, no projectile")
+		"center_pulse":
+			_check(front.blows >= 2 and in_storm_behind_cover.blows >= 2 and back.blows == 0,
+				id + " near-center area rains through cover without inheriting R's arena span")
+			in_storm_behind_cover.queue_free()
+			storm_cover.queue_free()
 	front.queue_free()
 	back.queue_free()
 

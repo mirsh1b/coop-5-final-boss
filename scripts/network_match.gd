@@ -45,6 +45,8 @@ var _cue_retention: Array[Dictionary] = []
 var _ready_delay := 1.4
 var _initialized := false
 var _last_phase := "idle"
+var _last_music_stage := ""
+var _received_result := false
 var _failure_sent := false
 var _configured := false
 var _input_modal := false
@@ -104,7 +106,7 @@ func _ready() -> void:
 		combat.connect("combat_event", _combat_event)
 	if combat.has_signal("all_players_down"):
 		combat.connect("all_players_down", _team_fell)
-	_call_if(audio, &"set_music", ["calm"])
+	_set_music_stage("calm")
 	apply_preferences(_preferences)
 	_connect_lan()
 	_add_hud()
@@ -191,6 +193,7 @@ func _build_arena(arena_id: String) -> bool:
 			_arena = arena_scene.instantiate() as Node3D
 			if not is_instance_valid(_arena):
 				return false
+			_call_if(_arena, &"set_ambient_effects", [_show_ambient_effects(_preferences)])
 			add_child(_arena)
 			_call_if(_arena, &"set_host_mode", [authority])
 			return true
@@ -198,6 +201,7 @@ func _build_arena(arena_id: String) -> bool:
 		return false
 	# The development fixture can use an independent floor before a default arena import.
 	var arena := Node3D.new()
+	_arena = arena
 	arena.name = "ArenaFloor"
 	add_child(arena)
 	var env_node := WorldEnvironment.new()
@@ -277,8 +281,18 @@ func _input_modal_changed(blocked: bool) -> void:
 	_input_modal = blocked
 	_update_local_input()
 
+func _show_ambient_effects(settings: Dictionary) -> bool:
+	return str(settings.get("quality", "balanced")) != "low" and not bool(settings.get("reduced_motion", false))
+
 func apply_preferences(settings: Dictionary) -> void:
 	_preferences = settings.duplicate()
+	if is_instance_valid(_arena):
+		var low_detail := str(settings.get("quality", "balanced")) == "low"
+		# Only the local lights/effects change. This does not disable cover or telegraphs.
+		_call_if(_arena, &"set_ambient_effects", [_show_ambient_effects(settings)])
+		for child: Node in _arena.get_children():
+			if child is DirectionalLight3D:
+				child.shadow_enabled = not low_detail
 	if is_instance_valid(combat):
 		var sensitivity := 0.00275 * clampf(float(settings.get("camera_sensitivity", 1.0)), 0.30, 2.30)
 		if combat.has_method("set_camera_settings"):
@@ -382,8 +396,8 @@ func _receive_snapshot(frame: Dictionary) -> void:
 				continue
 			_peer_cue = event_id
 			_show_cue(record.get("event", {}))
-		_set_combat_active(phase in ["wave", "endless"] and bool(connected.get(0, false)) and bool(connected.get(1, false)) and bool(frame.get("world_pair_ready", true)) and _pair_available())
-	if phase != _last_phase:
+		_set_combat_active(not _received_result and phase in ["wave", "endless"] and bool(connected.get(0, false)) and bool(connected.get(1, false)) and bool(frame.get("world_pair_ready", true)) and _pair_available())
+	if phase != _last_phase and not _received_result:
 		var was_battle := _last_phase in ["wave", "endless"]
 		_last_phase = phase
 		if not authority and not initial_snapshot:
@@ -391,10 +405,14 @@ func _receive_snapshot(frame: Dictionary) -> void:
 				_call_if(audio, &"play", ["wave_start"])
 			elif phase == "break" and was_battle:
 				_call_if(audio, &"play", ["wave_clear"])
-		var stage := "battle" if phase in ["wave", "endless"] else ("results" if phase in ["win", "defeat"] else "calm")
-		if stage == "battle" and int(chart.get("milestone", 0)) > 0:
-			stage = "boss"
-		_call_if(audio, &"set_music", [stage])
+	# Unreliable snapshots may skip the phase in between waves. The score follows
+	# the current authoritative chart, not the presence of an earlier break packet.
+	if _received_result or phase in ["win", "defeat"]:
+		_set_music_stage("results")
+	elif phase in ["wave", "endless"]:
+		_set_music_stage("boss" if int(chart.get("milestone", 0)) > 0 else "battle")
+	else:
+		_set_music_stage("calm")
 	if is_instance_valid(fallback_label):
 		if not bool(connected.get(1, false)):
 			fallback_label.text = "Ожидаем напарника"
@@ -694,8 +712,16 @@ func _run_finished(result: Dictionary) -> void:
 	_set_combat_active(false)
 	lan.call("publish_match_end", result)
 
+func _set_music_stage(stage: String) -> void:
+	if stage != _last_music_stage:
+		_last_music_stage = stage
+		_call_if(audio, &"set_music", [stage])
+
 func _result_received(result: Dictionary) -> void:
+	if _received_result:
+		return
+	_received_result = true
 	_set_combat_active(false)
-	_call_if(audio, &"set_music", ["results"])
+	_set_music_stage("results")
 	_call_if(audio, &"play", ["run_end"])
 	local_run_result.emit(result)

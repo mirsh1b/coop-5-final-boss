@@ -5,6 +5,7 @@ const Breakable = preload("res://arena/breakable.gd")
 const SpawnPlan = preload("res://waves/wave_plan.gd")
 const Livery = preload("res://arena/encounter_livery.gd")
 const RADIUS := 32.0
+const SHIP_ART := "res://assets/models/arena/citadel/sky_galleon.glb"
 const STARTS := [Vector3(-3, 0, 2), Vector3(3, 0, 2)]
 const BUILD_SPOTS: Array[Vector3] = [
 	Vector3(-7, 0, -7), Vector3(-7, 0, 7), Vector3(7, 0, -7),
@@ -293,6 +294,9 @@ func _make_ship() -> void:
 	_ship = Node3D.new()
 	_ship.name = "SkyGalleon"
 	add_child(_ship)
+	if _load_ship_visual():
+		_ship.hide()
+		return
 	var hull := _box(Vector3(2.2, 0.71, 4.4), Color("57394d"), Vector3.ZERO, _ship)
 	hull.rotation.z = 0.12
 	_box(Vector3(2.4, 0.18, 4.6), Color("a57968"), Vector3(0, 0.40, 0), _ship)
@@ -303,6 +307,24 @@ func _make_ship() -> void:
 		_box(Vector3(0.50, 0.16, 1.86), Color("af6a68"), Vector3(side * 1.45, -0.08, 0), _ship)
 		_column(0.29, 0.51, Color("e99d5d"), Vector3(side * 0.79, -0.59, 0), _ship, 0.49, 6)
 	_ship.hide()
+
+
+func _load_ship_visual() -> bool:
+	if not ResourceLoader.exists(SHIP_ART, "PackedScene"):
+		return false
+	var packed := ResourceLoader.load(SHIP_ART, "PackedScene") as PackedScene
+	if packed == null:
+		return false
+	var body := packed.instantiate()
+	if not body is Node3D:
+		body.free()
+		return false
+	_ship.add_child(body)
+	if body is MeshInstance3D:
+		(body as MeshInstance3D).cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	for mesh: Node in body.find_children("*", "MeshInstance3D", true, false):
+		(mesh as MeshInstance3D).cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	return true
 
 
 func _process(delta: float) -> void:

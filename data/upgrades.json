@@ -102,7 +102,9 @@
     "relic.crimson_harvest",
     "relic.black_hole",
     "relic.apocalypse",
-    "relic.berserker"
+    "relic.berserker",
+    "storm_mason.lodestone_mill",
+    "storm_mason.heart_storm"
   ],
   "upgrades": {
     "iron_heart": {
@@ -1524,6 +1526,46 @@
       "tags": [
         "damage",
         "rage"
+      ]
+    },
+    "storm_mason.lodestone_mill": {
+      "id": "storm_mason.lodestone_mill",
+      "name": "Магнитный жернов",
+      "description": "ПКМ оставляет три ударных пульса перед Громмом. Они хорошо держат одну точку, но не долетают до дальнего строя вместо валуна. До конца забега.",
+      "rarity": "rare",
+      "family": "reach",
+      "icon": "МУТАЦИЯ",
+      "max_stacks": 1,
+      "min_wave": 2,
+      "characters": [
+        "gromm"
+      ],
+      "unlock": "draft.storm_mason",
+      "variant": "lodestone_mill",
+      "tags": [
+        "storm",
+        "area",
+        "mutation"
+      ]
+    },
+    "storm_mason.heart_storm": {
+      "id": "storm_mason.heart_storm",
+      "name": "Гроза над сердцем",
+      "description": "E разражается тремя слабее бьющими волнами в центре арены, не в месте прицела. Гроза значительно шире смерча, но восстанавливается дольше. До конца забега.",
+      "rarity": "rare",
+      "family": "reach",
+      "icon": "МУТАЦИЯ",
+      "max_stacks": 1,
+      "min_wave": 2,
+      "characters": [
+        "zevron"
+      ],
+      "unlock": "draft.storm_mason",
+      "variant": "heart_storm",
+      "tags": [
+        "storm",
+        "area",
+        "mutation"
       ]
     }
   }

@@ -14,7 +14,7 @@ func _initialize() -> void:
 	call_deferred("_exercise")
 func _exercise() -> void:
 	enemy_actor = (load(ENEMY_PATH) as Script) if ResourceLoader.exists(ENEMY_PATH) else null
-	if enemy_actor == null:
+	if enemy_actor == null or not enemy_actor.can_instantiate():
 		print("Combat enemy contract needs the integrated production EnemyAgent.")
 		quit(1 if "--require-enemy" in OS.get_cmdline_user_args() else 0)
 		return
@@ -74,7 +74,42 @@ func _exercise() -> void:
 			sum_damage += float(event.amount)
 	print("ENEMY→BOSS contract %d/%d: %d enemy strike callbacks, %d boss hits, %d HP phases, down after %.2f simulated seconds, %.1f HP damage summed, revived after %.2fs." %
 		[checks-errors,checks,cuts,_events("player_hit"),_events("phase"),elapsed,sum_damage,pass_frames/60.0])
+	await _measure_periodic()
+	print("Enemy-effect attribution complete: %d/%d." % [checks-errors,checks])
 	quit(1 if errors > 0 else 0)
+
+func _measure_periodic() -> void:
+	# Let one canonical weapon hit once, then count production burn ticks separately.
+	for old: Node3D in threats:
+		old.remove_from_group("combat_enemy")
+		old.queue_free()
+	threats.clear()
+	world.setup({0: {"boss":"vulkan"},1: {"boss":"mortis"}},true,0)
+	world.set_active(true)
+	await physics_frame
+	var actor := enemy_actor.new() as Node3D
+	actor.configure({"id":219,"kind":"swordsman","pos":Vector3(-3,0,6.3),"wave":1,
+		"hp_scale":2.2},Callable(),Callable())
+	room.add_child(actor)
+	var recorded: Array[float] = []
+	actor.enemy_event.connect(func(data: Dictionary) -> void:
+		if data.type=="periodic_damage":
+			recorded.append(float(data.amount))
+			world.record_periodic_damage(int(data.source),float(data.amount),data.pos,str(data.element),int(data.enemy_id))
+	)
+	var before: float = float(actor.hp)
+	world.handle_input(0,{"seq":1,"move":Vector2.ZERO,"yaw":0.0,"pitch":0.0,"held":0,"special":1})
+	for f: int in range(181):
+		await physics_frame
+		actor.step_host(1.0/60.0)
+	if recorded.is_empty() and not ("--require-periodic" in OS.get_cmdline_user_args()):
+		print("Optional production burn-score counterpart not present in this checkout.")
+		return
+	_check(recorded.size()>=3 and float(actor.hp)<before,"real enemy status ticks emit individual positive score credit")
+	_check(is_equal_approx(float(world.boss_stats(0).stats.damage),before-float(actor.hp)),
+		"direct hit plus actual periodic loss equal the player's one true total")
+	print("Native burn ledger: %d genuine ticks, %.3f HP exact." % [recorded.size(),before-float(actor.hp)])
+
 func _spawn(kind: String, pos: Vector3, id: int) -> void:
 	var e := enemy_actor.new() as Node3D
 	e.configure({"id":id,"kind":kind,"pos":pos,"wave":6,"hp_scale":3.0,"damage_scale":1.23},

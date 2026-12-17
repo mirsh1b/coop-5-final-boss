@@ -21,6 +21,9 @@ const DYES := {
 	&"gate_jewel": Color("bce4eb"),
 }
 const LANDMARK_DIRECTORY := "res://assets/models/arena/frostkeep/"
+const SnowWind = preload("res://arena/frost_weather.gd")
+var _snow: CPUParticles3D
+var _ambient_enabled := true
 
 
 func arena_id() -> String:
@@ -47,7 +50,25 @@ func _battle_theme(milestone: int) -> Dictionary:
 	return carnival
 
 
+func set_ambient_effects(enabled: bool) -> void:
+	# Preferences may be applied before the arena is attached to the match.
+	_ambient_enabled = enabled
+	if is_instance_valid(_snow):
+		_snow.call("set_effects_enabled", enabled)
+
+
+func set_encounter(milestone: int) -> void:
+	var previous: int = _milestone
+	super.set_encounter(milestone)
+	if is_instance_valid(_snow) and previous != _milestone:
+		_snow.call("apply_gust", _milestone)
+
+
 func _make_regional_scenery() -> void:
+	_snow = SnowWind.new()
+	_snow.name = "FrostWind"
+	_snow.call("set_effects_enabled", _ambient_enabled)
+	add_child(_snow)
 	var gallery := Node3D.new()
 	gallery.name = "FrostLandmarks"
 	add_child(gallery)
