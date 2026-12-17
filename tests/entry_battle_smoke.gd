@@ -27,6 +27,7 @@ var pressed: Dictionary = {}
 var kind_start: int
 var shop_attempted := false
 var requested_arena := "citadel"
+var comfort_done := false
 
 func _ready() -> void:
 	var argv := OS.get_cmdline_user_args()
@@ -36,6 +37,10 @@ func _ready() -> void:
 	role = argv[0]
 	port = int(argv[1])
 	requested_arena = "frostkeep" if OS.get_environment("BB_TEST_ARENA") == "frostkeep" else "citadel"
+	if role == "host" and OS.get_environment("BB_TEST_COMFORT") == "1":
+		var older := ConfigFile.new()
+		older.set_value("older_release", "keep", "present")
+		check(older.save("user://boss_menu.cfg") == OK, "prepare isolated original preferences")
 	game = MAIN.instantiate()
 	add_child(game)
 	Lan.match_started.connect(_match)
@@ -155,12 +160,15 @@ func _frame(state: Dictionary) -> void:
 		battlefield_seen = true
 		check(game.get_node("LanMatch").get_node_or_null("CombatWorld/LocalBossCamera") != null, "actual local 3D camera attached")
 		print("ENTRY LIVE ENEMIES")
+		if role == "host" and OS.get_environment("BB_TEST_COMFORT") == "1":
+			_comfort_probe.call_deferred()
 	if not wave_two and int(wave.get("wave", 0)) == 2 and String(wave.get("phase", "")) == "wave":
 		wave_two = true
 		if role != "return":
 			check(chosen, "reached wave 2 only after sending our actual upgrade selection")
 		if role == "host":
 			var match_node: Variant = game.get_node("LanMatch")
+			check(OS.get_environment("BB_TEST_COMFORT") != "1" or comfort_done, "host completed the local in-run settings probe")
 			check(int(match_node.run.statistics[0]["kills"]) + int(match_node.run.statistics[1]["kills"]) > 0, "actual host combat killed enemies")
 			if OS.get_environment("BB_EXPECT_SHOP") == "1":
 				check(shop_attempted, "earned gold before shopping")
@@ -178,6 +186,61 @@ func _frame(state: Dictionary) -> void:
 		if role == "return":
 			print("ENTRY RETURN SAW SAME WAVE")
 			get_tree().create_timer(2.5, true, false, true).timeout.connect(func(): game.call("request_quit"))
+
+func _comfort_probe() -> void:
+	var match_node: Variant = game.get_node_or_null("LanMatch")
+	var sheet: Variant = match_node.hud
+	if not is_instance_valid(sheet) or not bool(sheet.has_method("blocks_gameplay_input")):
+		check(false, "real HUD missing from comfort probe")
+		return
+	var tick: float = float((received.get("wave", {}) as Dictionary).get("active_elapsed", 0.0))
+	var press := InputEventKey.new()
+	press.physical_keycode = KEY_ESCAPE
+	press.pressed = true
+	get_viewport().push_input(press, true)
+	await get_tree().process_frame
+	var open: Button
+	for item: Node in sheet.find_children("*", "Button", true, false):
+		if item is Button and item.text == "Экран и звук" and item.is_visible_in_tree():
+			open = item
+			break
+	if open == null:
+		check(false, "Escape opens the real in-run menu")
+		return
+	open.pressed.emit()
+	await get_tree().process_frame
+	var toggle: CheckButton
+	for item: Node in sheet.find_children("*", "CheckButton", true, false):
+		if item is CheckButton and item.text == "Тряска камеры" and item.is_visible_in_tree():
+			toggle = item
+			break
+	var pref: Variant = game.get("real_menu")
+	check(sheet.blocks_gameplay_input() and not bool(match_node.get("_last_input_enabled")), "settings owns only this client's controls")
+	if toggle == null or not is_instance_valid(pref):
+		check(false, "actual comfort controls missing")
+		return
+	toggle.button_pressed = false
+	for item: Node in sheet.find_children("*", "HSlider", true, false):
+		if item is HSlider and item.tooltip_text == "Музыка" and item.is_visible_in_tree():
+			item.value = 0.45
+			break
+	check(not pref.call("apply_quick_preference", "pause_partner", true), "comfort can't invoke unrelated actions")
+	await get_tree().create_timer(0.65, true, false, true).timeout
+	var cfg := ConfigFile.new()
+	var saved := cfg.load("user://boss_menu.cfg") == OK
+	var local_values: Dictionary = pref.call("preferences")
+	check(saved and not local_values.get("shake", true) and is_equal_approx(float(local_values.get("music_volume", 0.0)), 0.45),
+		"actual buttons changed existing local preferences")
+	check(not cfg.get_value("settings", "shake", true) and is_equal_approx(float(cfg.get_value("settings", "music_volume", 0.0)), 0.45)
+		and cfg.get_value("older_release", "keep", "") == "present", "both choices persisted and unrelated settings stayed intact")
+	check(float((received.get("wave", {}) as Dictionary).get("active_elapsed", 0.0)) > tick + 0.25 and Lan.seat_connected(1),
+		"network partner and authoritative combat advanced while local menu was open")
+	get_viewport().push_input(press, true)
+	await get_tree().process_frame
+	check(not sheet.blocks_gameplay_input() and bool(match_node.get("_last_input_enabled")),
+		"Escape returns from comfort to normal local controls")
+	comfort_done = true
+	print("ENTRY COMFORT LOCAL ONLY")
 
 func _offer(record: Dictionary) -> void:
 	var cards: Array = record.get("cards", [])

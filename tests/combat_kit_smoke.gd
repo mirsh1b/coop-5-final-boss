@@ -146,8 +146,44 @@ func _run() -> void:
 			_check(pair_events.size() == 1 and pair_events[0].get("pattern", "") == recipe.pattern and pair_events[0].get("label", "") == recipe.label, "true joint trigger " + str(recipe.pattern))
 			_check(_total(targets) < starting_hp, "damage and world activity from " + str(recipe.pattern))
 	_check(labels.size() == 15 and patterns.size() == 15 and not patterns.has("twin_blast"), "15 distinct mixed-pair recipes")
+	await _forge_uses_both_cast_origins()
 	print("Kits and synergies: %d passed / %d assertions (%d distinct complementary recipes)." % [checks - failures, checks, patterns.size()])
 	quit(1 if failures > 0 else 0)
+
+
+func _forge_uses_both_cast_origins() -> void:
+	# Far enough apart that a pulse cast at the wrong seat won't hit the same enemy.
+	var anchors: Array[Vector3] = [Vector3(-11, 0, 5), Vector3(11, 0, 5)]
+	for necro: int in [0, 1]:
+		var fire: int = 1 - necro
+		_start("mortis" if necro == 0 else "vulkan", "vulkan" if necro == 0 else "mortis")
+		await _advance(4)
+		var near: Array[Grunt] = []
+		for seat: int in [0, 1]:
+			world.players[seat].body.global_position = anchors[seat]
+			world.players[seat].pos = anchors[seat]
+			var enemy := Grunt.new()
+			arena.add_child(enemy)
+			enemy.global_position = anchors[seat] + Vector3(0, 0, 2)
+			enemy.add_to_group("combat_enemy")
+			near.append(enemy)
+		world.destruction = 1.0
+		_push(0, "pair")
+		await _advance(1)
+		_push(1, "pair")
+		await _advance(80)
+		for role: Array in [[necro, "bone"], [fire, "fire"]]:
+			var caster: int = role[0]
+			var element: String = role[1]
+			var pulses: Array[Dictionary] = events.filter(
+				func(e: Dictionary) -> bool: return e.kind == "pulse" and e.element == element)
+			_check(pulses.size() == 1 and int(pulses[0].seat) == caster
+				and Vector3(pulses[0].position).distance_to(anchors[caster]) < 0.05,
+				"%s duo pulse originates from its credited boss (Mortis seat %d)" % [element, necro])
+		_check(near[necro].statuses.has("mark") and near[fire].statuses.has("burn"),
+			"actual duo statuses reach the proper separated local targets (Mortis seat %d)" % necro)
+		for enemy: Grunt in near:
+			enemy.queue_free()
 
 func _start(a: String, b: String) -> void:
 	world.setup({0: {"boss": a}, 1: {"boss": b}}, true, 0)

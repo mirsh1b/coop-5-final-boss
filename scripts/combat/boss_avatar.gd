@@ -2,6 +2,7 @@ extends Node3D
 ## Animation root lives below the collision body. Clips never drive the simulation.
 
 const Kits = preload("res://scripts/combat/combat_kits.gd")
+const Regalia = preload("res://scripts/combat/local_regalia.gd")
 const MODEL_DIR: String = "res://assets/models/bosses/%s/%s.glb"
 const LOOPING: Array[String] = ["idle", "walk", "run"]
 const RELEASE_MARKERS := {"attack_1": 0.51, "attack_2": 0.53, "attack_3": 0.57, "special": 0.58, "cast": 0.66, "ultimate": 0.62}
@@ -44,6 +45,7 @@ var skeleton: Skeleton3D
 var feet: Array[int] = []
 var foot_rest: Array[float] = []
 var halo_time: float = 0.0
+var _local_trim := Regalia.ORIGINAL
 static var _timing_cache: Dictionary = {}
 static var _timing_checked: bool = false
 
@@ -114,6 +116,14 @@ func paint(delta: float, player: Dictionary, visual_speed: float) -> void:
 		_procedural_pose(delta, speed_ratio)
 	_update_aura(delta, player)
 	_update_rescue_mark(player)
+
+func set_local_regalia(requested: String) -> void:
+	var safe := Regalia.SILVER if requested == Regalia.SILVER else Regalia.ORIGINAL
+	if _local_trim == safe:
+		return
+	_local_trim = safe
+	for recorded: Dictionary in variant_cache.values():
+		Regalia.apply_to(recorded.get("skin") as Node3D, _local_trim)
 
 func flash() -> void:
 	impact_time = 0.28
@@ -208,6 +218,8 @@ func _load_skin(tier: int) -> void:
 			unusable.queue_free()
 			return
 		_build_fallback(tier > 0)
+	elif _local_trim != Regalia.ORIGINAL:
+		Regalia.apply_to(skin, _local_trim)
 	variant_cache[tier] = {"skin": skin, "anim": anim, "torso": torso, "head": head, "cape": cape,
 		"hands": hands, "thighs": thighs, "shins": shins, "boots": boots, "attachments": attachment_nodes,
 		"skeleton": skeleton, "feet": feet, "foot_rest": foot_rest}

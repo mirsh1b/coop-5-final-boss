@@ -10,6 +10,7 @@ var shots: Dictionary = {}
 var enabled: bool = true
 var damage_numbers: bool = true
 var reduced_motion: bool = false
+var camera_shake_enabled: bool = true
 var shake: float = 0.0
 var shake_clock: float = 0.0
 var lifeline: MeshInstance3D
@@ -128,7 +129,7 @@ func play_event(event: Dictionary, slot: int, local_position: Vector3, age: floa
 			_glyph_beacon(at, tone, 2.25, 0.65)
 		_:
 			pass
-	if reduced_motion:
+	if reduced_motion or not camera_shake_enabled:
 		return
 	match kind:
 		"phase", "pair_combo":
@@ -148,7 +149,7 @@ func camera_cadence() -> float:
 func camera_offset(delta: float) -> Vector3:
 	shake_clock += delta
 	shake = lerpf(shake, 0.0, 1.0 - exp(-9.0 * delta))
-	if reduced_motion or shake < 0.001:
+	if reduced_motion or not camera_shake_enabled or shake < 0.001:
 		return Vector3.ZERO
 	return Vector3(sin(shake_clock * 74.0), sin(shake_clock * 61.0 + 1.9) * 0.67, sin(shake_clock * 48.0) * 0.36) * shake
 

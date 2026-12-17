@@ -29,7 +29,8 @@ func _initialize() -> void:
 		var style: String = row[3]
 		var original: Dictionary = Catalog.get_ability(boss, slot)
 		var new_build: Build = Build.new(boss)
-		var preview: Dictionary = new_build.preview_upgrade(card).get("ability_change", {})
+		var offer: Dictionary = new_build.preview_upgrade(card)
+		var preview: Dictionary = offer.get("ability_change", {})
 		_check(not preview.is_empty() and str(preview.get("slot")) == slot and str(preview.get("from")) == str(original.label), card + " exact player-facing replacement")
 		var definition: Dictionary = Catalog.get_upgrade(card)
 		var wave: int = int(definition.get("min_wave", 0))
@@ -40,6 +41,11 @@ func _initialize() -> void:
 		var snapshot: Dictionary = new_build.snapshot()
 		var variant: String = str(snapshot.variants.get(slot, ""))
 		var changed: Dictionary = Catalog.get_ability(boss, slot, variant)
+		var base_delay: Dictionary = preview.get("base_cooldown", {})
+		_check(is_equal_approx(float(base_delay.get("before", -1)), float(original.cooldown))
+			and is_equal_approx(float(base_delay.get("after", -1)), float(changed.cooldown)), card + " preview reads exact both base casting timers")
+		_check(str(base_delay.get("display", "")).begins_with("Базовая перезарядка") and str(offer.effect_text).contains(str(base_delay.display)),
+			card + " cooldown tradeoff clearly labeled base rather than real-time")
 		_check(changed.get("style") == style and str(original.style) != style and str(changed.label) == str(preview.get("to")), card + " routes to a distinct real cast definition")
 		var wrong: Build = Build.new("gromm" if boss == "vulkan" else "vulkan")
 		_check(not wrong.can_apply_upgrade(card, wave), card + " is unavailable to the wrong boss")

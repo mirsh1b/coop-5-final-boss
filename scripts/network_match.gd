@@ -15,6 +15,7 @@ const MAX_ENEMIES := 86
 
 signal setup_failed(detail: String)
 signal local_run_result(result: Dictionary)
+signal local_preference_requested(key: String, value: Variant)
 
 var config: Dictionary = {}
 var lan: Node
@@ -45,6 +46,7 @@ var _cue_retention: Array[Dictionary] = []
 var _ready_delay := 1.4
 var _initialized := false
 var _last_phase := "idle"
+var _last_audio_wave := 0
 var _last_music_stage := ""
 var _received_result := false
 var _failure_sent := false
@@ -252,6 +254,8 @@ func _add_hud() -> void:
 			add_child(hud)
 			if hud.has_signal("modal_changed"):
 				hud.connect("modal_changed", _input_modal_changed)
+			if hud.has_signal("local_preference_requested"):
+				hud.connect("local_preference_requested", _relay_local_preference)
 			_call_if(hud, &"start_match", [config])
 			_call_if(hud, &"apply_preferences", [_preferences])
 			return
@@ -264,6 +268,9 @@ func _add_hud() -> void:
 	fallback_label.add_theme_color_override("font_outline_color", Color("#221a2b"))
 	fallback_label.add_theme_constant_override("outline_size", 7)
 	layer.add_child(fallback_label)
+
+func _relay_local_preference(key: String, value: Variant) -> void:
+	local_preference_requested.emit(key, value)
 
 func _set_combat_active(enabled: bool) -> void:
 	if enabled != _battle_active:
@@ -294,9 +301,10 @@ func apply_preferences(settings: Dictionary) -> void:
 			if child is DirectionalLight3D:
 				child.shadow_enabled = not low_detail
 	if is_instance_valid(combat):
+		_call_if(combat, &"set_local_regalia", [str(settings.get("regalia", "original"))])
 		var sensitivity := 0.00275 * clampf(float(settings.get("camera_sensitivity", 1.0)), 0.30, 2.30)
 		if combat.has_method("set_camera_settings"):
-			combat.call("set_camera_settings", sensitivity, bool(settings.get("reduced_motion", false)) or not bool(settings.get("shake", true)), bool(settings.get("damage_numbers", true)))
+			combat.call("set_camera_settings", sensitivity, bool(settings.get("reduced_motion", false)), bool(settings.get("damage_numbers", true)), bool(settings.get("shake", true)))
 		else:
 			combat.set("camera_sensitivity", sensitivity)
 	_call_if(hud, &"apply_preferences", [_preferences])
@@ -397,14 +405,8 @@ func _receive_snapshot(frame: Dictionary) -> void:
 			_peer_cue = event_id
 			_show_cue(record.get("event", {}))
 		_set_combat_active(not _received_result and phase in ["wave", "endless"] and bool(connected.get(0, false)) and bool(connected.get(1, false)) and bool(frame.get("world_pair_ready", true)) and _pair_available())
-	if phase != _last_phase and not _received_result:
-		var was_battle := _last_phase in ["wave", "endless"]
-		_last_phase = phase
-		if not authority and not initial_snapshot:
-			if phase in ["wave", "endless"]:
-				_call_if(audio, &"play", ["wave_start"])
-			elif phase == "break" and was_battle:
-				_call_if(audio, &"play", ["wave_clear"])
+	if not authority:
+		_sync_guest_wave_audio(phase, int(chart.get("wave", 0)), initial_snapshot)
 	# Unreliable snapshots may skip the phase in between waves. The score follows
 	# the current authoritative chart, not the presence of an earlier break packet.
 	if _received_result or phase in ["win", "defeat"]:
@@ -420,6 +422,21 @@ func _receive_snapshot(frame: Dictionary) -> void:
 			fallback_label.text = "Арена готовится…"
 		else:
 			fallback_label.text = "Волна %s · Герои %s · Казна %s" % [chart.get("wave", 0), chart.get("remaining", 0), frame.get("team_gold", 0)]
+
+## Follow wave identity even when no intervening unreliable break chart arrived.
+func _sync_guest_wave_audio(phase: String, wave: int, initial_snapshot: bool) -> void:
+	if _received_result or wave < _last_audio_wave:
+		return
+	var prior_wave := _last_audio_wave
+	var was_battle := _last_phase in ["wave", "endless"]
+	_last_audio_wave = wave
+	_last_phase = phase
+	if initial_snapshot:
+		return
+	if phase in ["wave", "endless"] and wave > prior_wave:
+		_call_if(audio, &"play", ["wave_start"])
+	elif phase == "break" and was_battle and wave > 0 and wave == prior_wave:
+		_call_if(audio, &"play", ["wave_clear"])
 
 func _spawn_enemy(request: Dictionary) -> void:
 	if not authority or opponents.size() >= MAX_ENEMIES:

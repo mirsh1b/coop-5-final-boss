@@ -105,9 +105,17 @@ func _offer(data: Dictionary) -> void:
 	var wave: int = int(data.get("wave", 0))
 	if selections.has(wave):
 		return
-	var card: String = str(choices[0].get("id", ""))
+	var selected: Dictionary = choices[0]
+	if wave < 4:
+		# Keep a fresh mutation slot for the deterministic fourth-break presentation check.
+		# A valid randomly offered early mutation is not a gameplay failure.
+		for offered: Dictionary in choices:
+			if (offered.get("ability_change", {}) as Dictionary).is_empty():
+				selected = offered
+				break
+	var card: String = str(selected.get("id", ""))
 	if wave == 4:
-		slot_change = choices[0].get("ability_change", {})
+		slot_change = selected.get("ability_change", {})
 		_check(not slot_change.is_empty() and slot_change.get("to") != slot_change.get("from"), "fourth private choice changes a real button")
 	_check(Lan.submit_upgrade(str(data.get("offer_id", "")), card), "authenticated personal choice at wave %d for %s" % [wave, role])
 	selections[wave] = card

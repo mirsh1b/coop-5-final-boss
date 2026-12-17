@@ -68,6 +68,10 @@ func _mix_audio(prefs: Dictionary) -> void:
 		_audio_runtime.call("set_mix", clampf(float(prefs.get("master_volume", 0.8)), 0.0, 1.0),
 			clampf(float(prefs.get("music_volume", 0.65)), 0.0, 1.0), clampf(float(prefs.get("effects_volume", 0.8)), 0.0, 1.0))
 
+func _menu_confirmed() -> void:
+	if not _quitting and is_instance_valid(_audio_runtime):
+		_audio_runtime.call("play", "ui_confirm")
+
 func _calm_menu() -> void:
 	if is_instance_valid(_audio_runtime):
 		_audio_runtime.call("set_music", "menu")
@@ -104,6 +108,8 @@ func _show_menu() -> void:
 			_refresh_preview_detail()
 		if real_menu.has_signal("exit_requested"):
 			real_menu.connect("exit_requested", request_quit)
+		if real_menu.has_signal("ui_confirmed"):
+			real_menu.connect("ui_confirmed", _menu_confirmed)
 		if real_menu.has_signal("preferences_changed"):
 			real_menu.connect("preferences_changed", _settings_changed)
 		_calm_menu()
@@ -124,16 +130,24 @@ func _match_started(config: Dictionary) -> void:
 		# Remove the menu's camera/environment from the active game viewport.
 		backdrop.queue_free()
 		backdrop = null
-	if is_instance_valid(real_menu) and real_menu.has_method("set_menu_visible"):
-		real_menu.call("set_menu_visible", false)
+	if is_instance_valid(real_menu):
+		if real_menu.has_method("preferences"):
+			_preferences = real_menu.call("preferences")
+		if real_menu.has_method("set_menu_visible"):
+			real_menu.call("set_menu_visible", false)
 	if is_instance_valid(shell):
 		shell.hide()
 	active_match = Match.new().with_room(lan, config, _audio_runtime)
 	active_match.name = "LanMatch"
 	active_match.connect("setup_failed", _match_failed)
 	active_match.connect("local_run_result", _record_result)
+	active_match.connect("local_preference_requested", _change_local_preference)
 	active_match.call("apply_preferences", _preferences)
 	add_child(active_match)
+
+func _change_local_preference(key: String, value: Variant) -> void:
+	if not _quitting and is_instance_valid(real_menu) and real_menu.has_method("apply_quick_preference"):
+		real_menu.call("apply_quick_preference", key, value)
 
 func _settings_changed(prefs: Dictionary) -> void:
 	_preferences = prefs.duplicate()

@@ -398,10 +398,13 @@ func award_run(receipt: Dictionary) -> Dictionary:
 	candidate.crystals = mini(MAX_WALLET, int(candidate.crystals) + int(reward.crystals))
 	candidate.total_runs = mini(MAX_WALLET, int(candidate.total_runs) + 1)
 	if bool(reward.won):
+		# A v1 victory already opens Nightmare even if an older writer omitted its explicit flag.
+		var inherited_win: bool = int(candidate.wins) > 0
 		candidate.wins = mini(MAX_WALLET, int(candidate.wins) + 1)
 		if not candidate.unlocks.has("difficulty.nightmare"):
 			candidate.unlocks.append("difficulty.nightmare")
-			reward["new_unlocks"] = ["difficulty.nightmare"]
+			if not inherited_win:
+				reward["new_unlocks"] = ["difficulty.nightmare"]
 	Career.record(candidate.career, reward, receipt)
 	var earned_now: Array[Dictionary] = []
 	var after_goals: Dictionary = Career.summarize(candidate, _mastery_summary(candidate.mastery))

@@ -10,6 +10,7 @@ const Avatar = preload("res://scripts/combat/boss_avatar.gd")
 const FX = preload("res://scripts/combat/combat_fx.gd")
 const Kits = preload("res://scripts/combat/combat_kits.gd")
 const Synergy = preload("res://scripts/combat/combat_synergy.gd")
+const SummonArt = preload("res://scripts/combat/summon_visual.gd")
 const CATALOG_PATH: String = "res://scripts/progression/boss_catalog.gd"
 const RELIC_PATH: String = "res://scripts/progression/battle_relics.gd"
 const ACTIONS: Array[String] = ["primary", "special", "q", "e", "ultimate", "dash", "jump", "pair"]
@@ -72,6 +73,11 @@ var enemy_cache_filled: bool = false
 var catalog: Script
 var battle_relics: RefCounted
 var in_tree: bool = false
+
+func set_local_regalia(style: String) -> void:
+	var private_rig: Variant = (players.get(my_seat, {}) as Dictionary).get("rig")
+	if is_instance_valid(private_rig):
+		private_rig.call("set_local_regalia", style)
 
 func _ready() -> void:
 	in_tree = true
@@ -626,8 +632,8 @@ func _pair_ultimate(seat: int) -> void:
 	match str(recipe.pattern):
 		"forge_bones":
 			var necro: int = _seat_of("mortis")
-			_pair_burst(0.61, necro, p0, 11.3 * radius_mod, strength * 0.93, "mark", "bone", 7.0)
-			_pair_burst(1.04, 1 - necro, p1, 12.2 * radius_mod, strength * 1.17, "burn", "fire", 10.0)
+			_pair_burst(0.61, necro, p0 if necro == 0 else p1, 11.3 * radius_mod, strength * 0.93, "mark", "bone", 7.0)
+			_pair_burst(1.04, 1 - necro, p1 if necro == 0 else p0, 12.2 * radius_mod, strength * 1.17, "burn", "fire", 10.0)
 			_summon_circle(necro, center, "flame_skeleton", 5, 17.0, strength * 0.50)
 		"fissure":
 			for row: int in range(5):
@@ -1877,7 +1883,7 @@ func _paint_minions(delta: float) -> void:
 			minion_views[id] = node
 		node.global_position = node.global_position.lerp(Vector3(m.pos), 1.0 - exp(-14.0 * delta))
 		node.rotation.y = lerp_angle(node.rotation.y, float(m.yaw), 1.0 - exp(-15.0 * delta))
-		var moving: bool = bool(m.get("moving", false))
+		var moving: bool = enabled and bool(m.get("moving", false))
 		var gait: float = float(node.get_meta("gait", 0.0))
 		gait += delta * (11.9 if moving else 3.0)
 		node.set_meta("gait", gait)
@@ -1886,6 +1892,14 @@ func _paint_minions(delta: float) -> void:
 		var arms: Array = node.get_meta("limbs", [])
 		base.position.y = absf(swing) * 1.82
 		base.rotation.z = swing * 0.8
+		match str(node.get_meta("motion_style", "stride")):
+			"hover":
+				base.position.y += 0.49 + 0.19 * sin(gait * 0.53)
+				base.rotation.y += delta * 1.91
+			"squish":
+				var squash: float = sin(gait) * (0.12 if moving else 0.045)
+				var rest: Vector3 = base.get_meta("rest_size", Vector3.ONE)
+				base.scale = rest * Vector3(1.0 + squash,1.0 - squash*1.12,1.0 + squash)
 		if int(m.strike) != int(node.get_meta("strike", 0)):
 			node.set_meta("age", 0.29)
 			node.set_meta("strike", int(m.strike))
@@ -1900,83 +1914,7 @@ func _paint_minions(delta: float) -> void:
 			minion_views.erase(key)
 
 func _make_summon(kind: String) -> Node3D:
-	var root := Node3D.new()
-	var figure := Node3D.new()
-	root.add_child(figure)
-	var body_tint: Color = Color("#a5a58f")
-	var magic: Color = Color("#6be7b0")
-	if kind == "flame_skeleton":
-		body_tint = Color("#58505e")
-		magic = Color("#ff944d")
-	elif kind == "slime":
-		body_tint = Color("#80af43")
-		magic = Color("#d1ffa2")
-	elif kind == "titan":
-		body_tint = Color("#decbbb")
-	elif kind == "storm_wisp":
-		body_tint = Color("#639ccc")
-		magic = Color("#bbeeff")
-	elif kind == "barrack_goblin":
-		body_tint = Color("#627245")
-		magic = Color("#b1d768")
-	elif kind == "portal_guard":
-		body_tint = Color("#a6b3de")
-		magic = Color("#ae83ff")
-	var matte := StandardMaterial3D.new()
-	matte.albedo_color = body_tint
-	matte.roughness = 0.76
-	var glow := StandardMaterial3D.new()
-	glow.albedo_color = magic
-	glow.emission_enabled = true
-	glow.emission = magic
-	glow.emission_energy_multiplier = 1.2
-	if kind == "slime":
-		_figure_mesh(figure, Vector3(0.0, 0.45, 0.0), Vector3(1.3, 0.88, 1.15), matte, true)
-		_figure_mesh(figure, Vector3(0.0, 0.67, 0.49), Vector3(0.59, 0.17, 0.12), glow)
-	else:
-		_figure_mesh(figure, Vector3(0.0, 1.32, 0.0), Vector3(0.59, 0.75, 0.31), matte)
-		_figure_mesh(figure, Vector3(0.0, 1.96, 0.0), Vector3(0.58, 0.57, 0.51), matte, true)
-		_figure_mesh(figure, Vector3(0.0, 1.99, 0.218), Vector3(0.35, 0.084, 0.072), glow)
-		_figure_mesh(figure, Vector3(0.0, 1.29, 0.14), Vector3(0.26, 0.27, 0.12), glow)
-		var limbs: Array[Node3D] = []
-		for height: float in [1.59, 0.97]:
-			for side: float in [-1.0, 1.0]:
-				var pivot := Node3D.new()
-				figure.add_child(pivot)
-				pivot.position = Vector3(side * (0.36 if height > 1.0 else 0.16), height, 0)
-				_figure_mesh(pivot, Vector3(0, -0.36, 0.0), Vector3(0.17, 0.68, 0.18), matte)
-				if height > 1.0 and side > 0:
-					_figure_mesh(pivot, Vector3(0, -0.72, 0.33), Vector3(0.16, 0.86, 0.14), glow)
-				limbs.append(pivot)
-		root.set_meta("limbs", limbs)
-		if kind == "titan":
-			figure.scale = Vector3.ONE * 2.68
-		elif kind in ["elite_skeleton", "portal_guard"]:
-			figure.scale = Vector3.ONE * 1.31
-		elif kind == "barrack_goblin":
-			figure.scale = Vector3(1.12, 0.83, 1.07)
-			for side: float in [-1.0, 1.0]:
-				var ear_pos := Vector3(side * 0.35, 2.00, 0.02)
-				_figure_mesh(figure, ear_pos, Vector3(0.38, 0.16, 0.19), matte, true)
-	return root
-
-func _figure_mesh(parent: Node3D, at: Vector3, size: Vector3, material: StandardMaterial3D, round_shape: bool = false) -> void:
-	var piece := MeshInstance3D.new()
-	if round_shape:
-		var shape := SphereMesh.new()
-		shape.radial_segments = 8
-		shape.rings = 4
-		shape.radius = 0.5
-		shape.height = 1.0
-		piece.mesh = shape
-		piece.scale = size
-	else:
-		var shape := BoxMesh.new()
-		shape.size = size
-		piece.mesh = shape
-	piece.material_override = material
-	parent.add_child(piece)
-	piece.position = at
+	return SummonArt.make(kind)
 
 func _ray(from: Vector3, to: Vector3) -> Dictionary:
 	if from.distance_squared_to(to) < 0.00001 or not is_inside_tree() or get_world_3d() == null:
@@ -2001,11 +1939,14 @@ func _flat(v: Vector3) -> Vector3:
 func _finite_number(value: Variant) -> bool:
 	return (typeof(value) == TYPE_FLOAT or typeof(value) == TYPE_INT) and is_finite(float(value))
 
-func set_camera_settings(sensitivity: float, reduced_motion: bool = false, show_numbers: bool = true) -> void:
+func set_camera_settings(sensitivity: float, reduced_motion: bool = false, show_numbers: bool = true, shake_enabled: bool = true) -> void:
 	camera_sensitivity = clampf(sensitivity, 0.00055, 0.011)
 	if is_instance_valid(effects):
 		effects.reduced_motion = reduced_motion
 		effects.damage_numbers = show_numbers
+		effects.camera_shake_enabled = shake_enabled
+		if reduced_motion or not shake_enabled:
+			effects.shake = 0.0
 
 func _update_camera(delta: float) -> void:
 	if not is_instance_valid(camera) or not players.has(my_seat):

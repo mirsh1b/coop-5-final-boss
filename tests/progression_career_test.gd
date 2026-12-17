@@ -29,6 +29,7 @@ func _initialize() -> void:
 	normal["active_seconds"] = 700.25
 	var history: Dictionary = clean.award_run(normal)
 	_check(history.ok and history.crystals == 39 and history.xp == 590 and history.profile.crystals == 87, "stats don't alter established economy")
+	_check(history.profile.nightmare_unlocked and not history.has("new_unlocks"), "legacy victory already unlocked Nightmare, do not announce it again on migration")
 	_check(_value(history.profile, "best_damage") == 12401 and _value(history.profile, "best_healing") == 1004 and _value(history.profile, "best_revives") == 1, "correct record rounded from real per-seat metrics")
 	_check(_value(history.profile, "fastest_quick") == 701 and _goal(history.profile, "twelve_minutes").unlocked, "combat seconds, rounded up, meet the real record")
 	_check(_goal(history.profile, "trio_of_duets").progress == 1 and _goal(history.profile, "three_masks").progress == 1, "won with a recorded distinct boss pair")

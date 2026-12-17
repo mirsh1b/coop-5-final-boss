@@ -1,11 +1,13 @@
 extends CanvasLayer
 
 signal modal_changed(blocks_input: bool)
+signal local_preference_requested(key: String, value: Variant)
 
 const UiSkin := preload("res://ui/skin.gd")
 const Emblem := preload("res://ui/emblem.gd")
 const CATALOG_PATH := "res://scripts/progression/boss_catalog.gd"
 const GUIDE_PATH := "user://boss_controls_guide.cfg"
+const FOCUS_KEY := &"hud_focus_key"
 const GUIDE := [
 	["Движение", "WASD · мышь — камера · Space — прыжок · Shift — рывок · колёсико — дистанция камеры"],
 	["Приёмы", "ЛКМ/ПКМ · Q/E · R — личная ульта. Шкалы внизу показывают перезарядку."],
@@ -91,6 +93,7 @@ var _local_reward: Dictionary = {}
 var _shop_pending: Dictionary = {}
 var _stats_widgets: Array[Dictionary] = []
 var _reduced_motion := false
+var _comfort: Dictionary = {}
 var _guide_seen := false
 var _guide_started := 0
 var _guide_saved := false
@@ -133,6 +136,7 @@ func set_hud_visible(enabled: bool) -> void:
 
 
 func apply_preferences(settings: Dictionary) -> void:
+	_comfort = settings.duplicate()
 	_reduced_motion = bool(settings.get("reduced_motion", false))
 
 
@@ -720,6 +724,12 @@ func _refresh_modal() -> void:
 	if identity == _modal_id:
 		return
 	var previous := _showing_modal
+	var rebuild_focus := previous == next and next in ["build", "result"]
+	var focus_key := ""
+	if rebuild_focus:
+		var focused := get_viewport().gui_get_focus_owner()
+		if is_instance_valid(focused) and _panel.is_ancestor_of(focused):
+			focus_key = str(focused.get_meta(FOCUS_KEY, ""))
 	var scroll_y := _scroll.scroll_vertical
 	var was_open := not previous.is_empty()
 	_showing_modal = next
@@ -754,20 +764,38 @@ func _refresh_modal() -> void:
 		"build": _build_panel()
 		"leave": _leave_panel()
 		"controls": _control_panel()
+		"comfort": _comfort_panel()
 		_: _pause_panel()
-	if previous != next:
-		_focus_dialog.call_deferred()
+	if previous != next or rebuild_focus:
+		_focus_dialog.call_deferred(focus_key)
 
 
-func _focus_dialog() -> void:
+func _focus_dialog(focus_key: String = "") -> void:
 	if not is_instance_valid(_panel) or not _overlay.visible or not _panel.is_inside_tree():
 		return
-	var nodes := _panel.find_children("*", "Button", true, false)
-	for node: Node in nodes:
+	var focused := get_viewport().gui_get_focus_owner()
+	if is_instance_valid(focused) and _panel.is_ancestor_of(focused):
+		return
+	var first: Button
+	var safe_return: Button
+	for node: Node in _panel.find_children("*", "Button", true, false):
 		var button := node as Button
-		if button and button.is_visible_in_tree() and not button.disabled:
+		if not button or not button.is_visible_in_tree() or button.disabled:
+			continue
+		var key := str(button.get_meta(FOCUS_KEY, ""))
+		if not focus_key.is_empty() and key == focus_key:
 			button.grab_focus()
 			return
+		if key == "shop:return":
+			safe_return = button
+		if not first:
+			first = button
+	# An updated or pending quote can invalidate the selected purchase.
+	# In that case choose the safe back action, not a different purchase.
+	if not focus_key.is_empty() and safe_return:
+		safe_return.grab_focus()
+	elif first:
+		first.grab_focus()
 
 
 func _panel_heading(kicker: String, title: String, subtitle: String) -> void:
@@ -904,9 +932,68 @@ func _pause_panel() -> void:
 	_panel.add_child(UiSkin.button("Продолжить", _set_panel.bind(""), true))
 	_panel.add_child(UiSkin.button("Характеристики", _set_panel.bind("stats")))
 	_panel.add_child(UiSkin.button("Управление [F1]", _set_panel.bind("controls")))
+	_panel.add_child(UiSkin.button("Экран и звук", _set_panel.bind("comfort")))
 	if _construction_available():
 		_panel.add_child(UiSkin.button("Постройки", _set_panel.bind("build")))
 	_panel.add_child(UiSkin.button("Покинуть забег", _set_panel.bind("leave")))
+
+
+func _comfort_panel() -> void:
+	_panel_heading("ТОЛЬКО У ВАС", "Экран и звук", "Настройки применяются сразу. Напарник продолжает бой.")
+	var details := UiSkin.column(6)
+	_panel.add_child(details)
+	for opt: Array in [["shake","Тряска камеры",true], ["reduced_motion","Уменьшить движение",false],
+			["damage_numbers","Цифры урона",true]]:
+		var toggle := CheckButton.new()
+		var key: String = opt[0]
+		toggle.text = opt[1]
+		toggle.button_pressed = bool(_comfort.get(key, opt[2]))
+		toggle.toggled.connect(_comfort_toggle.bind(key))
+		details.add_child(toggle)
+	var quality_line := UiSkin.row(10)
+	details.add_child(quality_line)
+	quality_line.add_child(UiSkin.label("Качество", 15, UiSkin.PAPER))
+	var quality := OptionButton.new()
+	quality.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	for opt: Array in [["low","Производительность"], ["balanced","Баланс"], ["high","Высокая"]]:
+		quality.add_item(opt[1])
+		quality.set_item_metadata(quality.item_count - 1, opt[0])
+		if opt[0] == _comfort.get("quality", "balanced"):
+			quality.select(quality.item_count - 1)
+	quality.item_selected.connect(func(index: int) -> void:
+		local_preference_requested.emit("quality", quality.get_item_metadata(index)))
+	quality_line.add_child(quality)
+	_comfort_slider(details, "Чувствительность", "camera_sensitivity", .30, 2.30, .05, 1.0)
+	_comfort_slider(details, "Общая громкость", "master_volume", 0.0, 1.0, .05, .8)
+	_comfort_slider(details, "Музыка", "music_volume", 0.0, 1.0, .05, .65)
+	_comfort_slider(details, "Эффекты", "effects_volume", 0.0, 1.0, .05, .8)
+	_panel.add_child(UiSkin.button("Назад к меню забега", _set_panel.bind("pause"), true))
+
+
+func _comfort_toggle(on: bool, key: String) -> void:
+	local_preference_requested.emit(key, on)
+
+
+func _comfort_slider(parent: VBoxContainer, caption: String, key: String, low: float, high: float, step: float,
+		fallback: float) -> void:
+	var row := UiSkin.row()
+	parent.add_child(row)
+	row.add_child(UiSkin.label(caption, 15, UiSkin.PAPER))
+	UiSkin.flex(row)
+	var initial := clampf(float(_comfort.get(key, fallback)), low, high)
+	var amount := UiSkin.label("%d%%" % roundi(initial * 100.0), 15, UiSkin.GOLD)
+	row.add_child(amount)
+	var slider := HSlider.new()
+	slider.min_value = low
+	slider.max_value = high
+	slider.step = step
+	slider.value = initial
+	slider.custom_minimum_size.y = 23
+	slider.tooltip_text = caption
+	slider.value_changed.connect(func(next: float) -> void:
+		amount.text = "%d%%" % roundi(next * 100.0)
+		local_preference_requested.emit(key, next))
+	parent.add_child(slider)
 
 
 func _control_panel() -> void:
@@ -1075,12 +1162,15 @@ func _build_panel() -> void:
 		row.add_child(details)
 		var label := "На пределе" if level >= limit else ("Проверяем…" if waiting else "%s · %d" % ["Построить" if level == 0 else "Улучшить", cost])
 		var purchase := UiSkin.button(label, _buy_building.bind(id, level, cost), false)
+		purchase.set_meta(FOCUS_KEY, "shop:buy:" + id)
 		purchase.tooltip_text = reason if not reason.is_empty() else "Потратить %d из общей казны" % cost
 		purchase.disabled = waiting or not can_buy or not _shop_pending.is_empty()
 		purchase.size_flags_horizontal = Control.SIZE_SHRINK_END
 		row.add_child(purchase)
 		_panel.add_child(UiSkin.card(row, Color("#251d36"), UiSkin.LINE, 9, 3))
-	_panel.add_child(UiSkin.button("К улучшениям" if not _draft.is_empty() else "Закрыть постройки", _set_panel.bind(""), true))
+	var close := UiSkin.button("К улучшениям" if not _draft.is_empty() else "Закрыть постройки", _set_panel.bind(""), true)
+	close.set_meta(FOCUS_KEY, "shop:return")
+	_panel.add_child(close)
 	_update_note()
 
 

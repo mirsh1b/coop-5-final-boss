@@ -226,8 +226,19 @@ func _variant_change(upgrade: Dictionary) -> Dictionary:
 	var after: Dictionary = Catalog.get_ability(character_id, slot, id)
 	if current.is_empty() or after.is_empty() or str(current.get("style", "")) == str(after.get("style", "")):
 		return {}
-	return {"id": id, "slot": slot, "key": str(SLOT_LABELS.get(slot, slot)), "from": str(current.label),
+	var shown: Dictionary = {"id": id, "slot": slot, "key": str(SLOT_LABELS.get(slot, slot)), "from": str(current.label),
 		"to": str(after.label), "description": str(spec.get("description", ""))}
+	var before_delay: float = float(current.get("cooldown", 0.0))
+	var after_delay: float = float(after.get("cooldown", 0.0))
+	if is_finite(before_delay) and is_finite(after_delay) and before_delay > 0.0 and after_delay > 0.0:
+		var hint: String = ""
+		if not is_equal_approx(before_delay, after_delay):
+			hint = "Базовая перезарядка %s → %s с" % [_short_time(before_delay), _short_time(after_delay)]
+		shown["base_cooldown"] = {"before": before_delay, "after": after_delay, "display": hint}
+	return shown
+
+static func _short_time(seconds: float) -> String:
+	return ("%.2f" % seconds).trim_suffix("0").trim_suffix("0").trim_suffix(".").replace(".", ",")
 
 func can_apply_upgrade(id: String, completed_wave: int = -1) -> bool:
 	return can_apply_definition(Catalog.get_upgrade(id), completed_wave)
@@ -315,6 +326,9 @@ func preview_upgrade(id: String) -> Dictionary:
 	var mutation: Dictionary = _variant_change(upgrade)
 	if not mutation.is_empty():
 		fragments.append("%s: %s → %s" % [mutation.key, mutation.from, mutation.to])
+		var hint: String = str(mutation.get("base_cooldown", {}).get("display", ""))
+		if not hint.is_empty():
+			fragments.append(hint)
 	var relic: Dictionary = Catalog.get_relic(str(upgrade.get("relic", ""))) if upgrade.has("relic") else {}
 	var relic_change: Dictionary = {}
 	if not relic.is_empty():

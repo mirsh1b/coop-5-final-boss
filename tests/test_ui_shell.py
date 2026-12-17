@@ -40,6 +40,11 @@ def main():
         stage = Path(temp)
         copytree(ROOT / "autoload", stage / "autoload")
         copytree(ROOT / "ui", stage / "ui")
+        # The production menu depends on the small cosmetic policy, not the battle scene.
+        regalia = Path("scripts/combat/local_regalia.gd")
+        if (ROOT / regalia).is_file():
+            (stage / regalia.parent).mkdir(parents=True)
+            copy(ROOT / regalia, stage / regalia)
         (stage / "tests").mkdir()
         for name in ("ui_smoke.gd", "ui_smoke.tscn"):
             copy(ROOT / "tests" / name, stage / "tests" / name)

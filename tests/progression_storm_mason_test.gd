@@ -39,6 +39,12 @@ func _initialize() -> void:
 			_check(_count(first, card) == 0, "not unlocked before the advertised first chance")
 			var choices: Dictionary = draft.open_offer(seat, 2, build, repeated.draft_unlocks())
 			_check(choices.get("cards", []).size() == 3 and _count(choices, card) == 1, "book curates an early real third-card opportunity, no extra pick")
+			var preview_rows: Array = (choices.get("cards", []) as Array).filter(func(item: Dictionary) -> bool: return item.get("id") == card)
+			if not preview_rows.is_empty():
+				var preview: Dictionary = preview_rows[0]
+				var expected_hint: String = "7,7 → 9,9 с" if id == "gromm" else "9,8 → 15,7 с"
+				_check(str(preview.effect_text).contains(expected_hint) and str(preview.ability_change.base_cooldown.display).begins_with("Базовая "),
+					id + " exact accessible cooldown tradeoff shown in the real book offer")
 			_check(_count(locked.open_offer(seat, 2, build), card) == 0, "unowned deck never leaks into private offer")
 			_check(build.snapshot().variants.is_empty(), "equipping book gives no automatic skill or stats")
 			var chosen: Dictionary = draft.choose(seat, str(choices.offer_id), card, build)

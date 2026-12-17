@@ -2,9 +2,11 @@ extends Control
 
 signal preferences_changed(preferences: Dictionary)
 signal exit_requested
+signal ui_confirmed
 
 const UiSkin := preload("res://ui/skin.gd")
 const Emblem := preload("res://ui/emblem.gd")
+const Regalia := preload("res://scripts/combat/local_regalia.gd")
 const PREF_PATH := "user://boss_menu.cfg"
 const CATALOG_PATH := "res://scripts/progression/boss_catalog.gd"
 const PROFILE_PATH := "res://scripts/progression/profile_store.gd"
@@ -31,8 +33,10 @@ var _body: VBoxContainer
 var _content: VBoxContainer
 var _message: Label
 var _focus: Control
+var _home_masthead: Control
 var _nick: LineEdit
 var _address: LineEdit
+var _join_status: Label
 var _bind: OptionButton
 var _match_mode: OptionButton
 var _match_difficulty: OptionButton
@@ -53,12 +57,13 @@ var _mode_value := "classic"
 var _arena_value := "citadel"
 var _difficulty_value := 2
 var _lobby_data: Dictionary = {}
+var _ready_feedback: Dictionary = {}
 var _catalog: Script
 var _profile: Variant
 var _profile_info: Dictionary = {}
 var _career_filter := "all"
 var _settings: Dictionary = {"camera_sensitivity": 1.0, "master_volume": 0.8, "music_volume": 0.65, "effects_volume": 0.8,
-	"shake": true, "reduced_motion": false, "damage_numbers": true, "quality": "balanced", "fullscreen": false}
+	"shake": true, "reduced_motion": false, "damage_numbers": true, "quality": "balanced", "fullscreen": false, "regalia": "original"}
 var _status_code := "offline"
 var _status_message := ""
 var _note := ""
@@ -88,10 +93,11 @@ func _ready() -> void:
 
 
 func set_menu_visible(enabled: bool) -> void:
+	var needs_initial_focus := enabled and not visible
 	visible = enabled
 	if enabled:
 		Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
-		if is_instance_valid(_focus):
+		if needs_initial_focus and is_instance_valid(_focus):
 			_grab_menu_focus.call_deferred()
 
 
@@ -134,7 +140,9 @@ func _sync_lobby_profile() -> void:
 
 
 func preferences() -> Dictionary:
-	return _settings.duplicate()
+	var view := _settings.duplicate()
+	view["regalia"] = Regalia.allowed(_profile_info, _settings.regalia)
+	return view
 
 
 func _create_shell() -> void:
@@ -188,8 +196,10 @@ func _show_page(page: String) -> void:
 	_page = page
 	_note = ""
 	_focus = null
+	_home_masthead = null
 	_nick = null
 	_address = null
+	_join_status = null
 	_bind = null
 	_lobby_caption = null
 	_responsive.clear()
@@ -236,8 +246,20 @@ func _show_page(page: String) -> void:
 
 
 func _grab_menu_focus() -> void:
-	if visible and is_instance_valid(_focus) and _focus.is_inside_tree() and _focus.is_visible_in_tree():
-		_focus.grab_focus()
+	var target := _focus
+	if _page == "home" and size.x < 855.0 and is_instance_valid(_home_masthead):
+		# On the stacked layout, focusing Play first can scroll the entire title
+		# out of view on launch. Tab from the visible masthead still reaches Play.
+		target = _home_masthead
+		target.focus_mode = Control.FOCUS_ALL
+	if not visible or not is_instance_valid(target) or not target.is_inside_tree() or not target.is_visible_in_tree():
+		return
+	target.grab_focus()
+	# New forms can inherit the old scroll offset while their containers reflow.
+	# Ensure only the still-focused control is shown; do not steal a later Tab.
+	await get_tree().process_frame
+	if visible and is_instance_valid(target) and target.is_inside_tree() and get_viewport().gui_get_focus_owner() == target:
+		_scroller.ensure_control_visible(target)
 
 
 func _heading(title: String, description: String = "") -> void:
@@ -262,6 +284,7 @@ func _home() -> void:
 	heading.add_child(crown)
 	var game_title := UiSkin.outlined(UiSkin.title("BOSS\nBROTHERS", 61), 7)
 	game_title.add_theme_constant_override("line_spacing", -6)
+	_home_masthead = game_title
 	heading.add_child(game_title)
 	heading.add_child(UiSkin.outlined(UiSkin.title("Мы финальные боссы", 25), 5))
 	var lead := UiSkin.outlined(UiSkin.label("Соберите дуэт. Защитите трон.\nПусть герои сами о вас рассказывают.", 19, UiSkin.PAPER, true), 5)
@@ -361,6 +384,11 @@ func _setup(host: bool) -> void:
 		_address.text_submitted.connect(func(_value: String) -> void: _join())
 		form.add_child(UiSkin.label("IP ведущего", 15, UiSkin.GOLD))
 		form.add_child(_address)
+		# Keep transport feedback visible alongside the focused address even
+		# when the side instructions and common footer are below the viewport.
+		_join_status = UiSkin.label("", 15, UiSkin.DIM, true)
+		_join_status.custom_minimum_size.y = 40
+		form.add_child(_join_status)
 		var join := UiSkin.button("Войти в комнату", _join, true)
 		form.add_child(join)
 		_setup_buttons.append(join)
@@ -676,8 +704,26 @@ func _select_metadata(option: OptionButton, value: String) -> void:
 
 func _toggle_ready() -> void:
 	var mine: Dictionary = _lobby_data.get("players", {}).get(Lan.local_seat(), {})
-	if not Lan.set_ready(not bool(mine.get("ready", false))):
+	var wanted := not bool(mine.get("ready", false))
+	# Capture the intent first: a host receives its own accepted state synchronously.
+	_ready_feedback = {"wanted": wanted, "room_id": _lobby_data.get("room_id"),
+		"revision": _lobby_data.get("revision"), "until": Time.get_ticks_msec() + 3000}
+	if not Lan.set_ready(wanted):
+		_ready_feedback.clear()
 		_set_note("Пока нет соединения с комнатой.")
+
+
+func _ready_feedback_received(data: Dictionary, mine: Dictionary) -> void:
+	if _ready_feedback.is_empty():
+		return
+	if (Time.get_ticks_msec() >= int(_ready_feedback.until)
+			or data.get("room_id") != _ready_feedback.room_id or data.get("revision") != _ready_feedback.revision
+			or data.get("running", false) or data.get("finished", false)):
+		_ready_feedback.clear()
+		return
+	if mine.get("connected", false) and bool(mine.get("ready", false)) == _ready_feedback.wanted:
+		_ready_feedback.clear()
+		ui_confirmed.emit()
 
 
 func _start() -> void:
@@ -692,9 +738,10 @@ func _leave_room() -> void:
 
 func _on_lobby(data: Dictionary) -> void:
 	_lobby_data = data
+	var me: Dictionary = data.get("players", {}).get(Lan.local_seat(), {})
+	_ready_feedback_received(data, me)
 	if data.get("running", false) or data.get("finished", false):
 		return
-	var me: Dictionary = data.get("players", {}).get(Lan.local_seat(), {})
 	if not me.is_empty():
 		_nick_value = str(me.get("nickname", _nick_value))
 		_boss_id = str(me.get("boss", _boss_id))
@@ -719,6 +766,7 @@ func _on_status(code: String, detail: String) -> void:
 
 func _on_room_closed(detail: String) -> void:
 	_lobby_data = {}
+	_ready_feedback.clear()
 	if visible and _page in ["host", "join"] and not detail.is_empty():
 		_update_message()
 		return
@@ -736,8 +784,15 @@ func _update_message() -> void:
 	if not is_instance_valid(_message):
 		return
 	var is_error := _status_code in ["error", "rejected", "unreachable", "closed"]
-	_message.text = _note if not _note.is_empty() else _status_message
-	_message.add_theme_color_override("font_color", UiSkin.CINDER if is_error else UiSkin.GOLD)
+	var text := _note if not _note.is_empty() else _status_message
+	var ink := UiSkin.CINDER if is_error else UiSkin.GOLD
+	if is_instance_valid(_join_status):
+		_join_status.text = text if not text.is_empty() else "Ведущий может скопировать адрес из своего лобби."
+		_join_status.add_theme_color_override("font_color", UiSkin.DIM if text.is_empty() else ink)
+		_message.text = ""
+	else:
+		_message.text = text
+		_message.add_theme_color_override("font_color", ink)
 
 
 func _roster() -> Array:
@@ -854,6 +909,7 @@ func _profile_page() -> void:
 	var mastery := UiSkin.column(6)
 	var equipped_packs: Array = _profile_info.get("equipped_packs", [])
 	summary.add_child(UiSkin.tag("НАБОРЫ   %d / 2" % equipped_packs.size(), UiSkin.TEAL))
+	_regalia_card()
 	var mastery_card := UiSkin.card(mastery, Color("#171325f5"), UiSkin.LINE)
 	_content.add_child(mastery_card)
 	mastery.add_child(UiSkin.title("Мастерство", 23))
@@ -898,6 +954,26 @@ func _profile_page() -> void:
 	var back := UiSkin.button("В главное меню", func() -> void: _show_page("home"))
 	back.size_flags_horizontal = Control.SIZE_SHRINK_BEGIN
 	_content.add_child(back)
+
+
+func _regalia_card() -> void:
+	var earned := Regalia.medal_earned(_profile_info)
+	var panel := UiSkin.column(7)
+	panel.add_child(UiSkin.title("Отделка своего босса", 20))
+	var palette := OptionButton.new()
+	palette.custom_minimum_size.y = 38
+	palette.add_item("Оригинальная")
+	palette.set_item_metadata(0, Regalia.ORIGINAL)
+	palette.add_item("Лунное серебро" if earned else "Лунное серебро · после первой победы")
+	palette.set_item_metadata(1, Regalia.SILVER)
+	palette.set_item_disabled(1, not earned)
+	_select_metadata(palette, preferences().get("regalia", Regalia.ORIGINAL))
+	palette.item_selected.connect(func(index: int) -> void:
+		var chosen: Variant = palette.get_item_metadata(index)
+		_prefer("regalia", Regalia.allowed(_profile_info, chosen)))
+	panel.add_child(palette)
+	panel.add_child(UiSkin.label("Меняет цвет отделки только в вашем окне. На способности и урон не влияет.", 14, UiSkin.DIM, true))
+	_content.add_child(UiSkin.card(panel, Color("#171325f5"), UiSkin.LINE, 10, 4))
 
 
 func _purchase(id: String) -> void:
@@ -1058,6 +1134,29 @@ func _add_slider(parent: VBoxContainer, caption: String, key: String, lower: flo
 	parent.add_child(slider)
 
 
+## Same local preference store for the title and the in-match comfort panel.
+func apply_quick_preference(key: String, raw: Variant) -> bool:
+	var value: Variant
+	match key:
+		"quality":
+			if not raw is String or not raw in ["low", "balanced", "high"]:
+				return false
+			value = raw
+		"shake", "reduced_motion", "damage_numbers":
+			if not raw is bool:
+				return false
+			value = raw
+		"camera_sensitivity", "master_volume", "music_volume", "effects_volume":
+			if not (raw is float or raw is int) or not is_finite(float(raw)):
+				return false
+			value = clampf(float(raw), 0.30, 2.30) if key == "camera_sensitivity" else clampf(float(raw), 0.0, 1.0)
+		_:
+			return false
+	if _settings[key] != value:
+		_prefer(key, value)
+	return true
+
+
 func _prefer(key: String, value: Variant) -> void:
 	_settings[key] = value
 	_apply_preferences()
@@ -1113,6 +1212,8 @@ func _load_preferences() -> void:
 
 func _save_preferences() -> void:
 	var cfg := ConfigFile.new()
+	# Preserve unrelated preferences written by another version of the game.
+	cfg.load(PREF_PATH)
 	cfg.set_value("identity", "nickname", _nick_value)
 	cfg.set_value("identity", "boss", _boss_id)
 	cfg.set_value("network", "address", _address_value)

@@ -133,3 +133,27 @@ godot4 --headless --fixed-fps 60 --path . -s tests/frostkeep_smoke.gd
 godot4 --headless --fixed-fps 60 --path . -s tests/arena_routing_smoke.gd
 godot4 --headless --path . -s tests/endless_pressure_smoke.gd
 ~~~
+
+### Repeatable entry pacing probe
+
+After Godot imports the project, run this from the source checkout on Linux/WSL
+with a Linux Godot 4 and Python 3. The probe uses isolated XDG profiles, and is
+not included in the Windows export:
+
+~~~sh
+python3 tests/test_campaign_pacing.py --arena citadel --mode quick --speed 1
+python3 tests/test_campaign_pacing.py --arena frostkeep --mode classic --speed 3
+~~~
+
+Two fresh headless processes enter the normal match over an ephemeral UDP loopback
+socket. Both must load the selected map, see two avatars and real enemies, submit
+movement/aim/ability samples and make their own draft selections. The controllers
+can lose. In that case the probe fails rather than inventing a verdict. Temporary
+profiles do not touch a player's real profile. Use --target-wave for a short
+checkpoint, which is not a campaign victory.
+
+The receipt reports benchmark_elapsed (game seconds), wall_elapsed and time_scale
+separately and attests only phases and mechanics seen in replicated snapshots.
+Speed 1 is unaccelerated ordinary game time; speed 3 accelerates the test wall clock
+without changing the selected mode, boss health or normal input path. These are
+native gameplay checks, not people playing or a physical Windows/VPN connection.
