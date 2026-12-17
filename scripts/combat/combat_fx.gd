@@ -5,6 +5,11 @@ const COLORS := {"fire": Color("#ff873c"), "bone": Color("#75ffd2"), "stone": Co
 	"storm": Color("#6dbffd"), "acid": Color("#a4fd58"), "neutral": Color("#f0d6a8"), "pair": Color("#ffdc83")}
 const FX_BUDGET: int = 108
 const OVERLAY_BUDGET: int = 17
+const SPARK_POOL_LIMIT: int = 24
+const SPARK_PALETTE_LIMIT: int = 24
+var _idle_sparks: Array[MeshInstance3D] = []
+var _spark_mesh: BoxMesh
+var _spark_palette: Dictionary = {}
 var items: Array[Dictionary] = []
 var shots: Dictionary = {}
 var enabled: bool = true
@@ -18,9 +23,7 @@ var legend_pause: float = 0.0
 
 func clear() -> void:
 	for item: Dictionary in items:
-		var node: Node3D = item.node
-		if is_instance_valid(node):
-			node.queue_free()
+		_discard_item(item)
 	items.clear()
 	shots.clear()
 	shake = 0.0
@@ -167,7 +170,7 @@ func _process(delta: float) -> void:
 		if progress >= 1.0:
 			if item.has("projectile"):
 				shots.erase(item.projectile)
-			node.queue_free()
+			_discard_item(item)
 			items.remove_at(index)
 			continue
 		match str(item.kind):
@@ -241,13 +244,21 @@ func _track(node: Node3D, lifetime: float, kind: String, data: Dictionary = {}) 
 				break
 		var retired: Dictionary = items[remove]
 		items.remove_at(remove)
-		var old: Node3D = retired.node
-		if is_instance_valid(old):
-			old.queue_free()
+		_discard_item(retired)
 		if retired.has("projectile"):
 			shots.erase(retired.projectile)
 	data.merge({"node": node, "kind": kind, "life": maxf(lifetime, 0.04), "age": 0.0})
 	items.append(data)
+
+func _discard_item(item: Dictionary) -> void:
+	var node: Node3D = item.node
+	if not is_instance_valid(node):
+		return
+	if item.kind == "spark" and node is MeshInstance3D and node.get_parent() == self and _idle_sparks.size() < SPARK_POOL_LIMIT:
+		node.hide()
+		_idle_sparks.append(node as MeshInstance3D)
+	else:
+		node.queue_free()
 
 func _mesh(at: Vector3, geometry: Mesh, m: StandardMaterial3D, parent: Node3D = null) -> MeshInstance3D:
 	var node := MeshInstance3D.new()
@@ -303,14 +314,27 @@ func _sparks(at: Vector3, tint: Color, count: int, speed: float) -> void:
 	if reduced_motion:
 		count = int(ceil(count * 0.45))
 	count = mini(count, 24)
-	var fragment := BoxMesh.new()
-	fragment.size = Vector3(0.10, 0.22, 0.11)
-	var m := _material(tint, 0.93, 1.5)
+	if _spark_mesh == null:
+		_spark_mesh = BoxMesh.new()
+		_spark_mesh.size = Vector3(0.10, 0.22, 0.11)
+	var m: StandardMaterial3D = _spark_palette.get(tint)
+	if m == null:
+		# Sparks only shrink; this shared material is never faded like rings or warnings.
+		m = _material(tint, 0.93, 1.5)
+		if _spark_palette.size() < SPARK_PALETTE_LIMIT:
+			_spark_palette[tint] = m
 	for i: int in range(count):
 		var theta: float = (i * 2.39996 + at.x * 0.17)
 		var v := Vector3(cos(theta) * speed, 1.7 + float(i % 4) * 0.70, sin(theta) * speed)
 		var r: float = 0.62 + float(i % 5) * 0.17
-		var node := _mesh(at, fragment, m)
+		var node: MeshInstance3D
+		if _idle_sparks.is_empty():
+			node = _mesh(at, _spark_mesh, m)
+		else:
+			node = _idle_sparks.pop_back()
+			node.position = at
+			node.material_override = m
+			node.show()
 		node.rotation = Vector3(float(i) * 0.71, theta, theta * 0.52)
 		node.scale = Vector3.ONE * r
 		_track(node, 0.25 + 0.08 * (i % 3), "spark", {"velocity": v * r, "size": r})

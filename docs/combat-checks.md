@@ -11,6 +11,7 @@ godot4 --headless --path . --fixed-fps 60 --script tests/combat_transport_contra
 godot4 --headless --path . --fixed-fps 60 --script tests/combat_enemy_contract.gd -- --require-enemy --require-periodic
 godot4 --headless --path . --fixed-fps 60 --script tests/combat_arena_contract.gd -- --require-maps
 godot4 --headless --path . --fixed-fps 60 --script tests/combat_summon_art_smoke.gd
+godot4 --headless --path . --fixed-fps 60 --script tests/combat_fx_reuse_smoke.gd
 godot4 --headless --path . --fixed-fps 60 --script tests/combat_rig_smoke.gd -- --require-assets --all-heroes --require-apex
 python3 tests/test_entry_battle.py
 ```
