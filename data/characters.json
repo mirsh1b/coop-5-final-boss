@@ -1,0 +1,1052 @@
+{
+  "version": 1,
+  "order": [
+    "vulkan",
+    "mortis",
+    "gromm",
+    "zevron",
+    "drakar",
+    "glups"
+  ],
+  "characters": {
+    "vulkan": {
+      "id": "vulkan",
+      "name": "Вулкан",
+      "role": "Огненный авангард",
+      "description": "Врывается в строй, собирает врагов у себя и превращает тесные группы в огненные цепочки.",
+      "icon": "ЖАР",
+      "color": "#F26938",
+      "accent_color": "#FFC174",
+      "portrait": "",
+      "max_hp": 420,
+      "move_speed": 8.0,
+      "physical_radius": 1.02,
+      "height": 4.8,
+      "element": "fire",
+      "unlock_cost": 0,
+      "enabled": true,
+      "starter": true,
+      "tags": [
+        "fire",
+        "melee",
+        "area",
+        "mobility"
+      ],
+      "passive": {
+        "id": "cinder_chain",
+        "name": "Последняя искра",
+        "description": "Горящие враги вспыхивают после гибели."
+      },
+      "model": "res://assets/actors/vulkan.glb",
+      "evolved_model": "res://assets/actors/vulkan_evo.glb",
+      "awakening": {
+        "id": "vulkan_heat",
+        "name": "Раскалённая броня",
+        "description": "Броня светится сильнее. Урон +10%, радиус +8%.",
+        "look": "ember_trim",
+        "multiply": {
+          "damage": 1.1,
+          "radius": 1.08,
+          "scale": 1.07
+        },
+        "add": {}
+      },
+      "evolutions": [
+        {
+          "id": "vulkan_wings",
+          "name": "Слепое жерло",
+          "description": "Вырастают крылья. Огненные удары накрывают больше врагов.",
+          "look": "lava_wings",
+          "multiply": {
+            "health": 1.12,
+            "radius": 1.21,
+            "scale": 1.18,
+            "damage": 1.14
+          },
+          "add": {}
+        },
+        {
+          "id": "vulkan_crown",
+          "name": "Коронованный вулкан",
+          "description": "Крылья и доспехи заливает жаром. Чем шире толпа, тем больше пользы от каждого каста.",
+          "look": "magma_crown",
+          "multiply": {
+            "health": 1.14,
+            "radius": 1.15,
+            "cooldown": 0.85,
+            "scale": 1.18,
+            "damage": 1.23
+          },
+          "add": {}
+        }
+      ],
+      "abilities": {
+        "primary": {
+          "style": "combo",
+          "label": "Плавильный клинок",
+          "damage": 38,
+          "cooldown": 0.58,
+          "radius": 2.0,
+          "range": 5.9,
+          "element": "fire",
+          "status": "burn",
+          "duration": 2.5,
+          "motion": 0.0,
+          "count": 3,
+          "speed": 24.0,
+          "windup": 0.15,
+          "knockback": 2.2
+        },
+        "special": {
+          "style": "fire_wave",
+          "label": "Огненная волна",
+          "damage": 58,
+          "cooldown": 6.6,
+          "radius": 3.9,
+          "range": 15,
+          "element": "fire",
+          "status": "burn",
+          "duration": 3.0,
+          "motion": 0.0,
+          "count": 1,
+          "speed": 20.0,
+          "windup": 0.15,
+          "knockback": 4.6
+        },
+        "q": {
+          "style": "leap_blast",
+          "label": "Кузнечный прыжок",
+          "damage": 71,
+          "cooldown": 8.4,
+          "radius": 5.4,
+          "range": 9,
+          "element": "fire",
+          "status": "burn",
+          "duration": 2.5,
+          "motion": 7.8,
+          "count": 1,
+          "speed": 24.0,
+          "windup": 0.15,
+          "knockback": 6.0
+        },
+        "e": {
+          "style": "lava_ring",
+          "label": "Кольцо лавы",
+          "damage": 23,
+          "cooldown": 10,
+          "radius": 6.4,
+          "range": 6.4,
+          "element": "fire",
+          "status": "burn",
+          "duration": 4.5,
+          "motion": 0.0,
+          "count": 5,
+          "speed": 24.0,
+          "windup": 0.2,
+          "knockback": 0.0
+        },
+        "ultimate": {
+          "style": "meteor_rain",
+          "label": "Метеоритный дождь",
+          "damage": 82,
+          "cooldown": 28,
+          "radius": 5.3,
+          "range": 17,
+          "element": "fire",
+          "status": "burn",
+          "duration": 3.8,
+          "motion": 0.0,
+          "count": 5,
+          "speed": 24.0,
+          "windup": 0.46,
+          "knockback": 7
+        },
+        "dash": {
+          "style": "dash",
+          "label": "Пламенный шаг",
+          "damage": 0,
+          "cooldown": 3.1,
+          "radius": 0,
+          "range": 5,
+          "element": "fire",
+          "status": "",
+          "duration": 0.24,
+          "motion": 5.3,
+          "count": 1,
+          "speed": 24.0,
+          "windup": 0.0,
+          "knockback": 0.0
+        }
+      },
+      "alternates": {}
+    },
+    "mortis": {
+      "id": "mortis",
+      "name": "Мортис",
+      "role": "Некромант и командир",
+      "description": "Держит дистанцию, возвращает здоровье из толпы и оставляет перед собой верных костяных телохранителей.",
+      "icon": "КОСТЬ",
+      "color": "#59C9AB",
+      "accent_color": "#C5F4CD",
+      "portrait": "",
+      "max_hp": 336,
+      "move_speed": 7.8,
+      "physical_radius": 0.85,
+      "height": 4.8,
+      "element": "bone",
+      "unlock_cost": 0,
+      "enabled": true,
+      "starter": true,
+      "tags": [
+        "bone",
+        "ranged",
+        "summon",
+        "sustain"
+      ],
+      "passive": {
+        "id": "bone_tithe",
+        "name": "Десятина костей",
+        "description": "Каждое десятое убийство пополняет свиту."
+      },
+      "model": "res://assets/actors/mortis.glb",
+      "evolved_model": "res://assets/actors/mortis_evo.glb",
+      "awakening": {
+        "id": "mortis_tithe",
+        "name": "Двор из костей",
+        "description": "Ряды уплотняются: +1 место в призыве, боевые заклинания восстанавливаются на 9% быстрее.",
+        "look": "bone_aura",
+        "multiply": {
+          "cooldown": 0.91,
+          "scale": 1.06
+        },
+        "add": {
+          "extra_minions": 1
+        }
+      },
+      "evolutions": [
+        {
+          "id": "mortis_court",
+          "name": "Костяной двор",
+          "description": "Над головой встаёт корона. В свите больше мест, а живая сила дольше держится.",
+          "look": "floating_crown",
+          "multiply": {
+            "health": 1.13,
+            "damage": 1.15,
+            "scale": 1.17
+          },
+          "add": {
+            "extra_minions": 1,
+            "lifesteal": 0.02
+          }
+        },
+        {
+          "id": "mortis_throne",
+          "name": "Венец пустоты",
+          "description": "Свита становится многочисленнее и касты идут заметно чаще; этот строй не требует стоять в гуще толпы.",
+          "look": "bone_regalia",
+          "multiply": {
+            "health": 1.16,
+            "damage": 1.22,
+            "cooldown": 0.85,
+            "scale": 1.18
+          },
+          "add": {
+            "extra_minions": 2
+          }
+        }
+      ],
+      "abilities": {
+        "primary": {
+          "style": "bolt",
+          "label": "Костяная искра",
+          "damage": 32,
+          "cooldown": 0.56,
+          "radius": 1.25,
+          "range": 18,
+          "element": "bone",
+          "status": "",
+          "duration": 0.0,
+          "motion": 0.0,
+          "count": 1,
+          "speed": 29.0,
+          "windup": 0.15,
+          "knockback": 0.0
+        },
+        "special": {
+          "style": "drain",
+          "label": "Нить праха",
+          "damage": 46,
+          "cooldown": 6.9,
+          "radius": 2.3,
+          "range": 12,
+          "element": "bone",
+          "status": "drain",
+          "duration": 2.25,
+          "motion": 0.0,
+          "count": 3,
+          "speed": 24.0,
+          "windup": 0.2,
+          "knockback": 0.0
+        },
+        "q": {
+          "style": "skeletons",
+          "label": "Костяная гвардия",
+          "damage": 26,
+          "cooldown": 9.7,
+          "radius": 2,
+          "range": 11,
+          "element": "bone",
+          "status": "summon",
+          "duration": 22.0,
+          "motion": 0.0,
+          "count": 5,
+          "speed": 24.0,
+          "windup": 0.3,
+          "knockback": 0.0
+        },
+        "e": {
+          "style": "raise",
+          "label": "Прах в строю",
+          "damage": 32,
+          "cooldown": 9.0,
+          "radius": 6,
+          "range": 13,
+          "element": "bone",
+          "status": "summon",
+          "duration": 19.0,
+          "motion": 0.0,
+          "count": 3,
+          "speed": 24.0,
+          "windup": 0.24,
+          "knockback": 0.0
+        },
+        "ultimate": {
+          "style": "titan",
+          "label": "Костяной титан",
+          "damage": 74,
+          "cooldown": 30.0,
+          "radius": 6.5,
+          "range": 16,
+          "element": "bone",
+          "status": "summon",
+          "duration": 19.0,
+          "motion": 0.0,
+          "count": 1,
+          "speed": 24.0,
+          "windup": 0.5,
+          "knockback": 6
+        },
+        "dash": {
+          "style": "dash",
+          "label": "Проход сквозь прах",
+          "damage": 0,
+          "cooldown": 3.1,
+          "radius": 0,
+          "range": 5,
+          "element": "bone",
+          "status": "",
+          "duration": 0.24,
+          "motion": 5.3,
+          "count": 1,
+          "speed": 24.0,
+          "windup": 0.0,
+          "knockback": 0.0
+        }
+      },
+      "alternates": {}
+    },
+    "gromm": {
+      "id": "gromm",
+      "name": "Громм",
+      "role": "Каменный таран",
+      "description": "Пережидает шквал, а потом сотрясает пол там, где рядом уже некуда отступить.",
+      "icon": "КАМЕНЬ",
+      "color": "#768EC0",
+      "accent_color": "#DFAC58",
+      "portrait": "",
+      "max_hp": 620,
+      "move_speed": 6.3,
+      "physical_radius": 1.18,
+      "height": 4.8,
+      "element": "earth",
+      "unlock_cost": 32,
+      "enabled": false,
+      "starter": false,
+      "tags": [
+        "earth",
+        "melee",
+        "area",
+        "guard"
+      ],
+      "passive": {
+        "id": "layered_stone",
+        "name": "Пластовая броня",
+        "description": "Под ударами каменная кожа становится твёрже."
+      },
+      "model": "res://assets/actors/gromm.glb",
+      "evolved_model": "res://assets/actors/gromm_evo.glb",
+      "awakening": {
+        "id": "gromm_vein",
+        "name": "Живая порода",
+        "description": "В корпусе подсвечиваются прожилки; урон −5 п.п. за счёт брони.",
+        "look": "ochre_seams",
+        "multiply": {
+          "radius": 1.08,
+          "scale": 1.08
+        },
+        "add": {
+          "armor": 0.05
+        }
+      },
+      "evolutions": [
+        {
+          "id": "gromm_ridge",
+          "name": "Ходячий хребет",
+          "description": "Нарастают плиты; ширина земных волн и здоровье становятся больше.",
+          "look": "stone_plates",
+          "multiply": {
+            "health": 1.18,
+            "radius": 1.18,
+            "scale": 1.19
+          },
+          "add": {
+            "armor": 0.05
+          }
+        },
+        {
+          "id": "gromm_mountain",
+          "name": "Шаг горы",
+          "description": "Каждый разлом глубже, а тяжёлые касты возвращаются раньше.",
+          "look": "living_mountain",
+          "multiply": {
+            "health": 1.14,
+            "damage": 1.26,
+            "radius": 1.16,
+            "cooldown": 0.88,
+            "scale": 1.17
+          },
+          "add": {}
+        }
+      ],
+      "abilities": {
+        "primary": {
+          "style": "stone_combo",
+          "label": "Гранитные кулаки",
+          "damage": 52,
+          "cooldown": 0.81,
+          "radius": 3.1,
+          "range": 5.4,
+          "element": "earth",
+          "status": "",
+          "duration": 0.0,
+          "motion": 0.0,
+          "count": 2,
+          "speed": 24.0,
+          "windup": 0.15,
+          "knockback": 4.6
+        },
+        "special": {
+          "style": "boulder",
+          "label": "Валун",
+          "damage": 74,
+          "cooldown": 7.7,
+          "radius": 4.2,
+          "range": 16,
+          "element": "earth",
+          "status": "",
+          "duration": 0.0,
+          "motion": 0.0,
+          "count": 1,
+          "speed": 20,
+          "windup": 0.15,
+          "knockback": 6
+        },
+        "q": {
+          "style": "quake",
+          "label": "Землетрясение",
+          "damage": 78,
+          "cooldown": 10.2,
+          "radius": 7.8,
+          "range": 7.8,
+          "element": "earth",
+          "status": "slow",
+          "duration": 2.4,
+          "motion": 0.0,
+          "count": 1,
+          "speed": 24.0,
+          "windup": 0.15,
+          "knockback": 7.0
+        },
+        "e": {
+          "style": "ram",
+          "label": "Каменный таран",
+          "damage": 62,
+          "cooldown": 7.6,
+          "radius": 3.4,
+          "range": 9.3,
+          "element": "earth",
+          "status": "",
+          "duration": 0.0,
+          "motion": 8.9,
+          "count": 1,
+          "speed": 24.0,
+          "windup": 0.15,
+          "knockback": 7.8
+        },
+        "ultimate": {
+          "style": "colossus",
+          "label": "Горный колосс",
+          "damage": 90,
+          "cooldown": 34,
+          "radius": 8.0,
+          "range": 8.0,
+          "element": "earth",
+          "status": "giant",
+          "duration": 15.0,
+          "motion": 0.0,
+          "count": 1,
+          "speed": 24.0,
+          "windup": 0.15,
+          "knockback": 10.0
+        },
+        "dash": {
+          "style": "dash",
+          "label": "Громовой шаг",
+          "damage": 0,
+          "cooldown": 3.1,
+          "radius": 0,
+          "range": 5,
+          "element": "earth",
+          "status": "",
+          "duration": 0.24,
+          "motion": 5.3,
+          "count": 1,
+          "speed": 24.0,
+          "windup": 0.0,
+          "knockback": 0.0
+        }
+      },
+      "alternates": {}
+    },
+    "zevron": {
+      "id": "zevron",
+      "name": "Зеврон",
+      "role": "Ловчий грозы",
+      "description": "Быстро перебирает позиции и ценит плотные группы, между которыми разряд перескакивает сам.",
+      "icon": "ГРОЗА",
+      "color": "#877CF5",
+      "accent_color": "#9EE4FF",
+      "portrait": "",
+      "max_hp": 320,
+      "move_speed": 9.8,
+      "physical_radius": 0.83,
+      "height": 4.8,
+      "element": "storm",
+      "unlock_cost": 48,
+      "enabled": false,
+      "starter": false,
+      "tags": [
+        "storm",
+        "ranged",
+        "mobility",
+        "chain"
+      ],
+      "passive": {
+        "id": "fifth_thunder",
+        "name": "Пятый удар",
+        "description": "Каждое пятое попадание зовёт дополнительный грозовой разряд."
+      },
+      "model": "res://assets/actors/zevron.glb",
+      "evolved_model": "res://assets/actors/zevron_evo.glb",
+      "awakening": {
+        "id": "zevron_vein",
+        "name": "Контур грозы",
+        "description": "Первые ветви разряда задевают ещё одну цель.",
+        "look": "storm_threads",
+        "multiply": {
+          "move": 1.07,
+          "scale": 1.06
+        },
+        "add": {
+          "extra_targets": 1
+        }
+      },
+      "evolutions": [
+        {
+          "id": "zevron_bolt",
+          "name": "Небесный разлом",
+          "description": "Искры заменяются дугами; цепи становятся длиннее и чаще.",
+          "look": "lightning_crest",
+          "multiply": {
+            "damage": 1.15,
+            "cooldown": 0.9,
+            "scale": 1.17
+          },
+          "add": {
+            "extra_targets": 1
+          }
+        },
+        {
+          "id": "zevron_storm",
+          "name": "Ядро бури",
+          "description": "Ураган растёт вокруг вас, но не отбирает скорость.",
+          "look": "charged_crown",
+          "multiply": {
+            "damage": 1.25,
+            "radius": 1.2,
+            "health": 1.13,
+            "move": 1.04,
+            "cooldown": 0.88,
+            "scale": 1.18
+          },
+          "add": {
+            "extra_targets": 2
+          }
+        }
+      ],
+      "abilities": {
+        "primary": {
+          "style": "shock_bolt",
+          "label": "Игольчатый разряд",
+          "damage": 31,
+          "cooldown": 0.44,
+          "radius": 1.25,
+          "range": 20,
+          "element": "storm",
+          "status": "",
+          "duration": 0.0,
+          "motion": 0.0,
+          "count": 1,
+          "speed": 35,
+          "windup": 0.15,
+          "knockback": 0.0
+        },
+        "special": {
+          "style": "chain",
+          "label": "Цепная молния",
+          "damage": 48,
+          "cooldown": 6.1,
+          "radius": 5.2,
+          "range": 14,
+          "element": "storm",
+          "status": "shock",
+          "duration": 2.1,
+          "motion": 0.0,
+          "count": 3,
+          "speed": 24.0,
+          "windup": 0.15,
+          "knockback": 0.0
+        },
+        "q": {
+          "style": "blink_storm",
+          "label": "Разлом эфира",
+          "damage": 55,
+          "cooldown": 6.5,
+          "radius": 5.0,
+          "range": 9.5,
+          "element": "storm",
+          "status": "shock",
+          "duration": 2.7,
+          "motion": 8.8,
+          "count": 1,
+          "speed": 24.0,
+          "windup": 0.15,
+          "knockback": 0.0
+        },
+        "e": {
+          "style": "tornado",
+          "label": "Вихрь Туч",
+          "damage": 27,
+          "cooldown": 9.8,
+          "radius": 6.0,
+          "range": 15,
+          "element": "storm",
+          "status": "shock",
+          "duration": 4.1,
+          "motion": 0.0,
+          "count": 5,
+          "speed": 24.0,
+          "windup": 0.15,
+          "knockback": 0.0
+        },
+        "ultimate": {
+          "style": "storm",
+          "label": "Грозовой фронт",
+          "damage": 68,
+          "cooldown": 29,
+          "radius": 16,
+          "range": 22,
+          "element": "storm",
+          "status": "shock",
+          "duration": 4.5,
+          "motion": 0.0,
+          "count": 7,
+          "speed": 24.0,
+          "windup": 0.4,
+          "knockback": 0.0
+        },
+        "dash": {
+          "style": "dash",
+          "label": "Фазовый шаг",
+          "damage": 0,
+          "cooldown": 3.1,
+          "radius": 0,
+          "range": 5,
+          "element": "storm",
+          "status": "",
+          "duration": 0.24,
+          "motion": 5.3,
+          "count": 1,
+          "speed": 24.0,
+          "windup": 0.0,
+          "knockback": 0.0
+        }
+      },
+      "alternates": {}
+    },
+    "drakar": {
+      "id": "drakar",
+      "name": "Дракар",
+      "role": "Древний дракон",
+      "description": "Он набирает массу, но умеет ненадолго уйти с земли. Лучшие окна — длинные линии противников.",
+      "icon": "ПЕПЕЛ",
+      "color": "#D88843",
+      "accent_color": "#F4BD5E",
+      "portrait": "",
+      "max_hp": 506,
+      "move_speed": 7.4,
+      "physical_radius": 1.25,
+      "height": 4.8,
+      "element": "fire",
+      "unlock_cost": 64,
+      "enabled": false,
+      "starter": false,
+      "tags": [
+        "fire",
+        "melee",
+        "area",
+        "mobility"
+      ],
+      "passive": {
+        "id": "growing_scales",
+        "name": "Новый пласт чешуи",
+        "description": "Убийства постепенно добавляют роста и жизненной силы."
+      },
+      "model": "res://assets/actors/drakar.glb",
+      "evolved_model": "res://assets/actors/drakar_evo.glb",
+      "awakening": {
+        "id": "drakar_grow",
+        "name": "Живой панцирь",
+        "description": "Чешуя крепнет; здоровья больше, огонь ложится плотнее.",
+        "look": "molten_scales",
+        "multiply": {
+          "health": 1.13,
+          "radius": 1.05,
+          "scale": 1.08
+        },
+        "add": {}
+      },
+      "evolutions": [
+        {
+          "id": "drakar_crest",
+          "name": "Корона пепла",
+          "description": "Крылья и дыхание шире; в движении меньше потерь.",
+          "look": "ashen_wings",
+          "multiply": {
+            "move": 1.08,
+            "radius": 1.18,
+            "scale": 1.16,
+            "damage": 1.13
+          },
+          "add": {}
+        },
+        {
+          "id": "drakar_sun",
+          "name": "Затмение",
+          "description": "Масса растёт, а рёв собирает в одну линию куда более широкую толпу.",
+          "look": "sun_crown",
+          "multiply": {
+            "damage": 1.25,
+            "radius": 1.2,
+            "health": 1.15,
+            "scale": 1.19
+          },
+          "add": {}
+        }
+      ],
+      "abilities": {
+        "primary": {
+          "style": "fang_combo",
+          "label": "Пасть и коготь",
+          "damage": 47,
+          "cooldown": 0.69,
+          "radius": 2.8,
+          "range": 6.1,
+          "element": "fire",
+          "status": "",
+          "duration": 0.0,
+          "motion": 0.0,
+          "count": 2,
+          "speed": 24.0,
+          "windup": 0.15,
+          "knockback": 3.8
+        },
+        "special": {
+          "style": "breath",
+          "label": "Пламенное дыхание",
+          "damage": 35,
+          "cooldown": 7.5,
+          "radius": 4.9,
+          "range": 13,
+          "element": "fire",
+          "status": "burn",
+          "duration": 3.2,
+          "motion": 0.0,
+          "count": 4,
+          "speed": 24.0,
+          "windup": 0.15,
+          "knockback": 0.0
+        },
+        "q": {
+          "style": "tail",
+          "label": "Смахнуть с трона",
+          "damage": 72,
+          "cooldown": 8.4,
+          "radius": 7.8,
+          "range": 7.8,
+          "element": "fire",
+          "status": "",
+          "duration": 0.0,
+          "motion": 0.0,
+          "count": 1,
+          "speed": 24.0,
+          "windup": 0.15,
+          "knockback": 10.0
+        },
+        "e": {
+          "style": "flight",
+          "label": "Отрыв от земли",
+          "damage": 45,
+          "cooldown": 10,
+          "radius": 4.1,
+          "range": 12,
+          "element": "fire",
+          "status": "flight",
+          "duration": 2.8,
+          "motion": 9.5,
+          "count": 1,
+          "speed": 24.0,
+          "windup": 0.15,
+          "knockback": 0.0
+        },
+        "ultimate": {
+          "style": "bombardment",
+          "label": "Падение солнца",
+          "damage": 85,
+          "cooldown": 31,
+          "radius": 6.2,
+          "range": 18,
+          "element": "fire",
+          "status": "burn",
+          "duration": 3.0,
+          "motion": 0.0,
+          "count": 4,
+          "speed": 24.0,
+          "windup": 0.55,
+          "knockback": 8
+        },
+        "dash": {
+          "style": "dash",
+          "label": "Крылатый толчок",
+          "damage": 0,
+          "cooldown": 3.1,
+          "radius": 0,
+          "range": 5,
+          "element": "fire",
+          "status": "",
+          "duration": 0.24,
+          "motion": 5.3,
+          "count": 1,
+          "speed": 24.0,
+          "windup": 0.0,
+          "knockback": 0.0
+        }
+      },
+      "alternates": {}
+    },
+    "glups": {
+      "id": "glups",
+      "name": "Глупс",
+      "role": "Король вязких неприятностей",
+      "description": "Там, где другие стоят на месте, Глупс прыгает, делится и заедает свои ошибки.",
+      "icon": "СЛИЗЬ",
+      "color": "#73C656",
+      "accent_color": "#C2F28A",
+      "portrait": "",
+      "max_hp": 376,
+      "move_speed": 8.2,
+      "physical_radius": 0.98,
+      "height": 4.8,
+      "element": "acid",
+      "unlock_cost": 72,
+      "enabled": false,
+      "starter": false,
+      "tags": [
+        "acid",
+        "ranged",
+        "summon",
+        "sustain",
+        "mobility"
+      ],
+      "passive": {
+        "id": "soft_body",
+        "name": "Густой обед",
+        "description": "Поглощённые существа уплотняют слизь и усиливают тело."
+      },
+      "model": "res://assets/actors/glups.glb",
+      "evolved_model": "res://assets/actors/glups_evo.glb",
+      "awakening": {
+        "id": "glups_bubble",
+        "name": "Царский пузырь",
+        "description": "Тело восстановливается от нанесённого урона чуть лучше и может удержать ещё одного двойника.",
+        "look": "little_bubbles",
+        "multiply": {
+          "health": 1.09,
+          "scale": 1.07
+        },
+        "add": {
+          "lifesteal": 0.02,
+          "extra_minions": 1
+        }
+      },
+      "evolutions": [
+        {
+          "id": "glups_court",
+          "name": "Зелёный двор",
+          "description": "У короля становится больше подданных, и каждому хватает места.",
+          "look": "crowned_blob",
+          "multiply": {
+            "health": 1.15,
+            "damage": 1.12,
+            "scale": 1.17
+          },
+          "add": {
+            "extra_minions": 1
+          }
+        },
+        {
+          "id": "glups_ocean",
+          "name": "Живая трясина",
+          "description": "Кислота растекается заметно дальше; из каждой новой лужи легче начать следующую.",
+          "look": "green_tide",
+          "multiply": {
+            "damage": 1.22,
+            "radius": 1.26,
+            "cooldown": 0.84,
+            "scale": 1.2
+          },
+          "add": {}
+        }
+      ],
+      "abilities": {
+        "primary": {
+          "style": "acid_spit",
+          "label": "Кислотный плевок",
+          "damage": 34,
+          "cooldown": 0.54,
+          "radius": 2.1,
+          "range": 17,
+          "element": "acid",
+          "status": "corrode",
+          "duration": 2.8,
+          "motion": 0.0,
+          "count": 1,
+          "speed": 24,
+          "windup": 0.15,
+          "knockback": 0.0
+        },
+        "special": {
+          "style": "devour",
+          "label": "Глоток победы",
+          "damage": 70,
+          "cooldown": 6.8,
+          "radius": 2.8,
+          "range": 5.6,
+          "element": "acid",
+          "status": "drain",
+          "duration": 1.2,
+          "motion": 1.6,
+          "count": 1,
+          "speed": 24.0,
+          "windup": 0.15,
+          "knockback": 0.0
+        },
+        "q": {
+          "style": "split",
+          "label": "Король в нескольких лицах",
+          "damage": 23,
+          "cooldown": 9.8,
+          "radius": 4.8,
+          "range": 10,
+          "element": "acid",
+          "status": "summon",
+          "duration": 18,
+          "motion": 0.0,
+          "count": 4,
+          "speed": 24.0,
+          "windup": 0.15,
+          "knockback": 0.0
+        },
+        "e": {
+          "style": "slime_leap",
+          "label": "Липкий кометный след",
+          "damage": 65,
+          "cooldown": 7.9,
+          "radius": 5.2,
+          "range": 11,
+          "element": "acid",
+          "status": "corrode",
+          "duration": 3.6,
+          "motion": 8.8,
+          "count": 1,
+          "speed": 24.0,
+          "windup": 0.15,
+          "knockback": 5.8
+        },
+        "ultimate": {
+          "style": "slime_form",
+          "label": "Море с короной",
+          "damage": 83,
+          "cooldown": 29,
+          "radius": 9.5,
+          "range": 9.5,
+          "element": "acid",
+          "status": "giant",
+          "duration": 12,
+          "motion": 0.0,
+          "count": 1,
+          "speed": 24.0,
+          "windup": 0.15,
+          "knockback": 8.2
+        },
+        "dash": {
+          "style": "dash",
+          "label": "Булькающий скачок",
+          "damage": 0,
+          "cooldown": 3.1,
+          "radius": 0,
+          "range": 5,
+          "element": "acid",
+          "status": "",
+          "duration": 0.24,
+          "motion": 5.3,
+          "count": 1,
+          "speed": 24.0,
+          "windup": 0.0,
+          "knockback": 0.0
+        }
+      },
+      "alternates": {}
+    }
+  }
+}
