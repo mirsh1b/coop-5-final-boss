@@ -9,7 +9,8 @@ const MODES := ["quick", "classic", "endless"]
 const STAT_KEYS := ["kills", "damage", "healing", "revives", "downs"]
 const MODE_FIELDS := ["runs", "wins", "best_wave", "top_win_difficulty", "fastest_win", "fastest_normal_win"]
 const MAX_NUMBER := 2_000_000_000
-const SPEED_TARGET := 12 * 60
+# Active combat only. The Quick schedule itself needs over 14 minutes even without surviving enemies.
+const SPEED_TARGET := 15 * 60
 const TITLES := {
 	"vulkan": ["Кузнец лавы", "Страж жерла", "Легенда горна"],
 	"mortis": ["Ключник праха", "Голос склепов", "Легенда пустоты"],

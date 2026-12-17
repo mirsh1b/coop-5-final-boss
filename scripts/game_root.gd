@@ -13,6 +13,7 @@ var _profile: RefCounted
 var _preferences: Dictionary = {}
 var _audio_runtime: Node
 var _quitting := false
+var _application_has_focus := true
 
 var backdrop: Node3D
 var shell: CanvasLayer
@@ -33,8 +34,14 @@ func _ready() -> void:
 	print("BOSS BROTHERS: project entry loaded")
 
 func _notification(what: int) -> void:
-	if what == NOTIFICATION_WM_CLOSE_REQUEST and is_inside_tree() and is_node_ready():
-		request_quit()
+	match what:
+		NOTIFICATION_WM_CLOSE_REQUEST:
+			if is_inside_tree() and is_node_ready():
+				request_quit()
+		NOTIFICATION_APPLICATION_FOCUS_IN, NOTIFICATION_APPLICATION_FOCUS_OUT:
+			_application_has_focus = what == NOTIFICATION_APPLICATION_FOCUS_IN
+			if not _quitting and is_instance_valid(active_match):
+				active_match.call("set_local_window_focus", _application_has_focus)
 
 func request_quit() -> void:
 	if _quitting or not is_inside_tree():
@@ -143,6 +150,7 @@ func _match_started(config: Dictionary) -> void:
 	active_match.connect("local_run_result", _record_result)
 	active_match.connect("local_preference_requested", _change_local_preference)
 	active_match.call("apply_preferences", _preferences)
+	active_match.call("set_local_window_focus", _application_has_focus)
 	add_child(active_match)
 
 func _change_local_preference(key: String, value: Variant) -> void:

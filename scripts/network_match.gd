@@ -52,6 +52,7 @@ var _received_result := false
 var _failure_sent := false
 var _configured := false
 var _input_modal := false
+var _local_window_focus := true
 var _battle_active := false
 var _preferences: Dictionary = {}
 var _public_builds: Dictionary = {}
@@ -279,10 +280,14 @@ func _set_combat_active(enabled: bool) -> void:
 	_update_local_input()
 
 func _update_local_input() -> void:
-	var allowed := _battle_active and not _input_modal
-	if _last_input_enabled != allowed:
+	var allowed := _battle_active and not _input_modal and _local_window_focus
+	if is_instance_valid(combat) and _last_input_enabled != allowed:
 		_last_input_enabled = allowed
 		_call_if(combat, &"set_input_enabled", [allowed])
+
+func set_local_window_focus(focused: bool) -> void:
+	_local_window_focus = focused
+	_update_local_input()
 
 func _input_modal_changed(blocked: bool) -> void:
 	_input_modal = blocked

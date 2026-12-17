@@ -32,7 +32,10 @@ Preview stages, lamps and cameras are never exported with game characters.
 - Loop idle/walk/run; the other actions are one-shots. Game code drives the
   actor root position, yaw, impact timing, vertical clearance and phase scale.
   The hero's world origin never moves in a clip. The rig uses bone-level IK
-  samples and continuous ground-contact arcs. At elapsed time matching game
+  samples and continuous ground-contact arcs. Loop bakes finish on the last
+  frame retained by two-frame glTF sampling, so the exported loop length
+  stays stable and no terminal pose is dropped. Strides are adjusted for the
+  retained frame count to keep planted-foot speed. At time matching game
   travel, the authored gait approximates 3.84 m/s walking and 6.98 m/s running.
 - Marker nodes are `Hand_R`, `Hand_L`, `Cast`, `Head`, `FX_Chest`. These are
   actual children of the corresponding imported joints, not fixed world points.
@@ -44,8 +47,10 @@ Preview stages, lamps and cameras are never exported with game characters.
 Approximate visible contact beats in `assets/actors/animation_timing.json`
 are seconds from the start of the named action. The game can align playback
 with its own authoritative cast without changing combat timing. `check_godot.gd`
-reports real imported contact drift and speed (3.84 / 6.90 m/s). Imported
-walk/run have loop mode 0; set Godot `Animation.LOOP_LINEAR` for locomotion.
+reports real imported contact drift and speed. For regeneration QA,
+`check_gait_delta.py <previous glb directory> <regenerated glb directory>`
+checks exact mesh, skin, non-loop actions, exported lengths and gait closure.
+Imported walk/run have loop mode 0; set Godot `Animation.LOOP_LINEAR` for locomotion.
 
 Gromm and Zevron share the rig naming contract but have their own geometry,
 materials, gesture vocabulary, contact beats, and expanded silhouettes. Their

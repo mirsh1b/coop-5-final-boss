@@ -187,8 +187,8 @@ def defaults(key):
              feet=(0,0),offset_l=0.0,offset_r=0.0,spread=0.0,wings=0.0,cloak=0.0,crown=0.0,grip=0.0)
 
 
-def gait(pose,hum,clip,t):
-    run=clip=='run';stance=.43 if run else .585;span=1.98 if run else 2.02
+def gait(pose,hum,clip,t,stride_scale=1.0):
+    run=clip=='run';stance=.43 if run else .585;span=(1.98 if run else 2.02)*stride_scale
     v=2*pi*t;w=sin(v);double=cos(2*v)
     pose['hip']=(.035*w,-.125 if run else -.038,(-.22 if run else -.17)+.052*double)
     pose['torso']=(20 if run else 8, (5.0 if run else 3.2)*w,(-11 if run else -7)*w)
@@ -211,7 +211,7 @@ def gait(pose,hum,clip,t):
     return a[2],b[2]
 
 
-def animation_sample(r,clip,t):
+def animation_sample(r,clip,t,stride_scale=1.0):
     """Apply a posed sample to numeric constraints; keeps root exactly neutral."""
     hum=r.h;pose=defaults(hum.key);mage=hum.key in ('mortis','zevron')
     phase=2*pi*t;w=sin(phase)
@@ -225,7 +225,7 @@ def animation_sample(r,clip,t):
         pose['l']=blend(pose['l'],(pose['l'][0]+.075,pose['l'][1]+.07,pose['l'][2]+.11),.5-.5*cos(phase))
         pose['wings']=6*w;pose['cloak']=5*w;pose['crown']=.055*(.5-.5*cos(phase))
     elif clip in ('walk','run'):
-        pitch_l,pitch_r=gait(pose,hum,clip,t)
+        pitch_l,pitch_r=gait(pose,hum,clip,t,stride_scale)
     else:
         pose=stage(action_table(hum.key)[clip],t,pose)
     r.reset()
@@ -268,19 +268,33 @@ def animation_sample(r,clip,t):
     r.hand('L',l,pose['la'])
 
 
+def sampled_cycle_end(duration, fps=30, step=2):
+    """End on the last frame the regular glTF sampling lattice already keeps.
+
+    Actions begin on frame one. An odd offset is otherwise authored but
+    omitted by two-frame export sampling, making the skin snap at wrap.
+    Round backward to keep the exported duration and physical stride intact.
+    """
+    end=round(duration*fps)
+    return max(step,end-end%step)
+
+
 def bake(hum,names=None,step=2):
     rig=hum.rig;rig.animation_data_create();p=PoseRig(hum)
     names=names or CLIPS.keys();actions=[]
     for name in names:
         duration,loop=CLIPS[name];a=bpy.data.actions.new(name);a.use_fake_user=True
         rig.animation_data.action=a
-        end=round(duration*30)
+        authored_end=round(duration*30)
+        end=sampled_cycle_end(duration,30,step) if loop else authored_end
+        # Keep the same planted-foot travel per second over the retained cycle.
+        stride_scale=end/authored_end if loop else 1.0
         marker=IMPACTS.get(hum.key,{}).get(name)
         frame_indices=set(range(0,end+1,step))|{end}
         if marker is not None:frame_indices|={round(marker*30),round(marker*30)-1}
         for frame in sorted(frame_indices):
             motion={'drakar':drake_pose,'glups':slime_pose}.get(hum.key,animation_sample)
-            motion(p,name,timing(hum.key,name,frame/end,end/30))
+            motion(p,name,timing(hum.key,name,frame/end,end/30),stride_scale)
             p.key(frame+1)
         # Linear between sampled actions prevents spline overshoot in planted feet.
         for f in a.fcurves:

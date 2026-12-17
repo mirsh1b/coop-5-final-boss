@@ -2,7 +2,7 @@
 from math import cos, pi, sin, sqrt
 
 import bpy
-from forge_actions import blend, p, soft_step, stage
+from forge_actions import blend, p, sampled_cycle_end, soft_step, stage
 from forge_rig import PoseRig
 from legion_designs import PROFILES
 
@@ -93,7 +93,7 @@ def attack(h, t, c):
                   (1,p())],t,default(h))
 
 
-def evaluate(r,clip,t,contact_fraction=0.0):
+def evaluate(r,clip,t,contact_fraction=0.0,sample_stride=1.0):
     h=r.h
     rest=default(h)
     state=rest.copy()
@@ -103,7 +103,7 @@ def evaluate(r,clip,t,contact_fraction=0.0):
                      head=(-2-2*w,1.4*w,-7*w),cape=6*w)
     elif clip in CYCLE:
         _,stance,span,lift=CYCLE[clip];run=clip=='run'
-        span*=stride_scale(h.key,clip)
+        span*=stride_scale(h.key,clip)*sample_stride
         w=sin(2*pi*t);double=cos(4*pi*t)
         shift={'hip':(.018*w,-.033 if run else -.010,(-.173 if run else -.102)+.025*double),
                'chest':(17 if run else 8,4*w,(-13 if run else -7)*w),
@@ -167,7 +167,10 @@ def bake_legion(h):
     poses=PoseRig(h)
     actions=[]
     for name,duration in durations.items():
-        end=round(duration*FPS)
+        loop=name in ('idle','walk','run')
+        authored_end=round(duration*FPS)
+        end=sampled_cycle_end(duration,FPS) if loop else authored_end
+        sample_stride=end/authored_end if loop else 1.0
         contact=round(windup*FPS) if name in ('attack_1','cast') else None
         action=bpy.data.actions.new(name)
         rig.animation_data.action=action
@@ -176,11 +179,11 @@ def bake_legion(h):
         if contact is not None:
             frames|={contact-1,contact}
         for n in sorted(frames):
-            evaluate(poses,name,n/end,contact/end if contact else 0.)
+            evaluate(poses,name,n/end,contact/end if contact else 0.,sample_stride)
             poses.key(n+1)
         for curve in action.fcurves:
             for k in curve.keyframe_points:k.interpolation='LINEAR'
-        action['loop']=name in ('walk','run','idle')
+        action['loop']=loop
         if contact is not None:
             action['visible_contact_seconds']=contact/FPS
         actions.append(action)

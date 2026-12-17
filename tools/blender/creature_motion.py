@@ -81,14 +81,14 @@ def drake_curves(actor,clip):
     return table[clip]
 
 
-def drake_pose(r,clip,t):
+def drake_pose(r,clip,t,stride_scale=1.0):
     q=DRAKE_IDLE.copy();q0=2*pi*t;w=sin(q0);m=cos(q0);walk=clip in ('walk','run')
     pitches=[0,0,0,0]
     if clip=='idle':
         q.update(hip=(.021*w,.009*m,-.075+.031*m),body=(1.7*m,1.7*w,2.4*w),neck=(2.9*m,1.8*w,-5.0*w),
                  face=(3.8*w,2.1*m,3.0*w),jaw=3.2+2.6*w,flap=6*w,tail=15*w)
     elif walk:
-        run=clip=='run';span=1.93 if run else 1.94
+        run=clip=='run';span=(1.93 if run else 1.94)*stride_scale
         stance=.438 if run else .569;lift=.55 if run else .27
         samples=[plant(t+offset,span,stance,lift) for offset in ((0,.5,.47,-.03) if run else (0,.5,.28,.78))]
         q.update(hip=(.044*w,-.12 if run else -.047,(-.30 if run else -.249)+.043*cos(2*q0)),
@@ -155,12 +155,12 @@ def slime_curves(clip):
     return table[clip]
 
 
-def slime_pose(r,clip,t):
+def slime_pose(r,clip,t,stride_scale=1.0):
     phase=2*pi*t;w=sin(phase);m=cos(phase)
     if clip=='idle':q=SLIME_IDLE|p(v=1+.032*m,x=.083*w,y=.021*m,lean=(3*w,3*m,4*w),jaw=2+.7*w,
                                    eyes=-.195*(max(0,sin(phase-.37))**29),lobe=6*w,crown=7*w,wave=11*w)
     elif clip in ('walk','run'):
-        run=clip=='run';stance=.36 if run else .48;span=1.66 if run else 1.57
+        run=clip=='run';stance=.36 if run else .48;span=(1.66 if run else 1.57)*stride_scale
         motion,vertical,_=plant(t,span,stance,.68 if run else .44)
         q=SLIME_IDLE|p(v=1-.19*sin(pi*t/stance) if t<stance else 1+.17*sin(pi*(t-stance)/(1-stance)),
                       z=vertical,x=.082*w,y=motion,lean=(17*w,8*m,6*w),jaw=4+3*m,eyes=.05,lobe=-13*w,crown=11*w,wave=22*w)

@@ -194,6 +194,14 @@ func _comfort_probe() -> void:
 		check(false, "real HUD missing from comfort probe")
 		return
 	var tick: float = float((received.get("wave", {}) as Dictionary).get("active_elapsed", 0.0))
+	game.notification(Node.NOTIFICATION_APPLICATION_FOCUS_OUT)
+	check(not bool(match_node.get("_last_input_enabled")) and bool(match_node.get("_battle_active")),
+		"losing OS focus releases local controls without halting the live authoritative battle")
+	await get_tree().create_timer(0.36, true, false, true).timeout
+	check(float((received.get("wave", {}) as Dictionary).get("active_elapsed", 0.0)) > tick + 0.14,
+		"battle time continues while this window is in the background")
+	game.notification(Node.NOTIFICATION_APPLICATION_FOCUS_IN)
+	check(bool(match_node.get("_last_input_enabled")), "regaining game focus restores available controls")
 	var press := InputEventKey.new()
 	press.physical_keycode = KEY_ESCAPE
 	press.pressed = true
@@ -216,6 +224,9 @@ func _comfort_probe() -> void:
 			break
 	var pref: Variant = game.get("real_menu")
 	check(sheet.blocks_gameplay_input() and not bool(match_node.get("_last_input_enabled")), "settings owns only this client's controls")
+	game.notification(Node.NOTIFICATION_APPLICATION_FOCUS_OUT)
+	game.notification(Node.NOTIFICATION_APPLICATION_FOCUS_IN)
+	check(not bool(match_node.get("_last_input_enabled")), "returning focus must not recapture the mouse behind an open local panel")
 	if toggle == null or not is_instance_valid(pref):
 		check(false, "actual comfort controls missing")
 		return

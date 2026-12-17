@@ -26,12 +26,12 @@ func _initialize() -> void:
 	var normal: Dictionary = _receipt("earned-1", "vulkan", "quick", 2, 15)
 	normal["stats"] = {"kills": 121, "damage": 12400.52, "healing": 1004.1, "revives": 1, "downs": 2}
 	normal["partner_boss"] = "mortis"
-	normal["active_seconds"] = 700.25
+	normal["active_seconds"] = 891.833333332851
 	var history: Dictionary = clean.award_run(normal)
 	_check(history.ok and history.crystals == 39 and history.xp == 590 and history.profile.crystals == 87, "stats don't alter established economy")
 	_check(history.profile.nightmare_unlocked and not history.has("new_unlocks"), "legacy victory already unlocked Nightmare, do not announce it again on migration")
 	_check(_value(history.profile, "best_damage") == 12401 and _value(history.profile, "best_healing") == 1004 and _value(history.profile, "best_revives") == 1, "correct record rounded from real per-seat metrics")
-	_check(_value(history.profile, "fastest_quick") == 701 and _goal(history.profile, "twelve_minutes").unlocked, "combat seconds, rounded up, meet the real record")
+	_check(_value(history.profile, "fastest_quick") == 892 and _goal(history.profile, "twelve_minutes").unlocked, "combat seconds, rounded up, meet the real record")
 	_check(_goal(history.profile, "trio_of_duets").progress == 1 and _goal(history.profile, "three_masks").progress == 1, "won with a recorded distinct boss pair")
 	_check(not _goal(history.profile, "unscathed").unlocked, "downs avoid flawless badge")
 	var items: Array = (history.new_achievements as Array).map(func(row: Dictionary) -> String: return str(row.id))
@@ -68,13 +68,13 @@ func _initialize() -> void:
 	_check(reloaded.load_from_disk() == far.profile, "career record/goal state stable from exact persisted JSON")
 	var timing: Profile = Profile.new(speed_path)
 	var easy: Dictionary = _receipt("easy-speed", "vulkan", "quick", 1, 15)
-	easy["active_seconds"] = 550.0
+	easy["active_seconds"] = 880.0
 	_check(not _goal(timing.award_run(easy).profile, "twelve_minutes").unlocked, "Easy record is shown, not used for Normal speed badge")
 	var slow: Dictionary = _receipt("normal-missed", "vulkan", "quick", 2, 15)
-	slow["active_seconds"] = 720.01
+	slow["active_seconds"] = 900.01
 	_check(not _goal(timing.award_run(slow).profile, "twelve_minutes").unlocked, "one centisecond over the cutoff is not rounded into a win")
 	var exact: Dictionary = _receipt("normal-exact", "vulkan", "quick", 2, 15)
-	exact["active_seconds"] = 720.0
+	exact["active_seconds"] = 900.0
 	_check(_goal(timing.award_run(exact).profile, "twelve_minutes").unlocked, "exact Normal threshold earned")
 	var corrupt: String = '{"version":1,"crystals":100,"career":{"modes":{"quick":{"wins":1,"runs":0}}}}'
 	_write(damaged_path, corrupt)
