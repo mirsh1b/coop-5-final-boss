@@ -16,8 +16,11 @@ from forge_geometry import Forge,mat,rgb
 from forge_rig import Humanoid
 from forge_actions import bake,CLIPS
 from hero_designs import MAIN,sculpt_palette
+from hero_apex import APEX
+from alternate_apex import ALTERNATE_APEX
 from stone_storm import EXTRA
 from creature_designs import CREATURES
+APEX.update(ALTERNATE_APEX)
 MAIN.update(EXTRA)
 MAIN.update({key:model for key,(_rig,model) in CREATURES.items()})
 
@@ -27,20 +30,23 @@ def allowed(op,kwargs):
     return {k:v for k,v in kwargs.items() if k in props}
 
 
-def export_actor(key,evolved,args):
+def export_actor(key,form,args):
+    evolved=form != 'base'
     bpy.ops.wm.read_factory_settings(use_empty=True)
     scene=bpy.context.scene;scene.render.fps=30
     scene.unit_settings.system='METRIC';scene.unit_settings.scale_length=1.0
     hum=CREATURES[key][0]() if key in CREATURES else Humanoid(key);rig=hum.build(key.title())
-    f=Forge(sculpt_palette());MAIN[key](f,hum,evolved)
+    f=Forge(sculpt_palette())
+    if form=='apex':APEX[key](f,hum)
+    else:MAIN[key](f,hum,evolved)
     ob=f.mesh(key.title()+' / forged skin',rig)
-    rig['actor_id']=key;rig['evolution']=int(evolved)
+    rig['actor_id']=key;rig['evolution']={'base':0,'evolved':1,'apex':2}[form]
     hum.anchors()
     names=args.clips.split(',') if args.clips else None
     actions=bake(hum,names)
     # glTF local forward +Z after the built-in Blender -Y -> glTF +Z conversion.
     args.output.mkdir(parents=True,exist_ok=True)
-    base=key+('_evo' if evolved else '')
+    base=key+{'base':'','evolved':'_evo','apex':'_apex'}[form]
     path=args.output/(base+'.glb')
     rig.animation_data.action=actions[0]
     scene.frame_start=1;scene.frame_end=max(round(a.frame_range.y) for a in actions);scene.frame_set(1)
@@ -55,7 +61,7 @@ def export_actor(key,evolved,args):
     settings=allowed(op,choices)
     assert 'export_animation_mode' in settings,'Blender 4.3 or newer glTF exporter required'
     result=op(**settings);assert 'FINISHED' in result,result
-    manifest={'id':key,'form':'evolved' if evolved else 'base','bone_count':len(rig.data.bones),
+    manifest={'id':key,'form':form,'bone_count':len(rig.data.bones),
               'vertices':len(ob.data.vertices),'faces':len(ob.data.polygons),'clips':[a.name for a in actions],
               'glb_bytes':path.stat().st_size,'ready_local_game':True}
     print('FORGE '+json.dumps(manifest),flush=True)
@@ -70,7 +76,7 @@ def export_actor(key,evolved,args):
             name,n,angle=row.split(':');a=next((a for a in actions if a.name==name),None)
             if not a:continue
             rig.animation_data.action=a;scene.frame_set(int(n))
-            studio_view(angle,key,evolved)
+            studio_view(angle,key,evolved,form=='apex')
             scene.render.filepath=str(args.preview/(base+'-'+name+'-'+n+'-'+angle+'.png'))
             bpy.ops.render.render(write_still=True)
     return manifest
@@ -105,17 +111,19 @@ def shade(name,position,target,power,diameter,color):
     o=bpy.data.objects.new(name,la);bpy.context.scene.collection.objects.link(o);o.location=position;look(o,target)
 
 
-def studio_view(angle,key,evolved):
+def studio_view(angle,key,evolved,apex=False):
     s=bpy.context.scene;c=s.camera
     if angle=='front':c.location=(6.9,-13.8,7.3)
     elif angle=='back':c.location=(-6.9,13.8,7.5)
     else:c.location=(12.0,-2.8,5.6)
     target=(0,.02,2.67 if not evolved else 2.79)
     c.data.ortho_scale=8.45 if not evolved else 9.75
+    if apex:
+        c.data.ortho_scale=10.15;target=(0,.05,3.0)
     if key=='drakar':
-        c.data.ortho_scale=11.6 if not evolved else 12.0;target=(0,.42,2.25)
+        c.data.ortho_scale=13.0 if apex else (11.6 if not evolved else 12.0);target=(0,.42,2.37 if apex else 2.25)
     if key=='glups':
-        c.data.ortho_scale=7.8 if not evolved else 8.3;target=(0,.04,2.27)
+        c.data.ortho_scale=8.8 if apex else (7.8 if not evolved else 8.3);target=(0,.04,2.37 if apex else 2.27)
     look(c,target)
 
 
@@ -123,7 +131,7 @@ def cli():
     tail=sys.argv[sys.argv.index('--')+1:] if '--' in sys.argv else []
     p=argparse.ArgumentParser(description=__doc__)
     p.add_argument('--actors',default='vulkan,mortis')
-    p.add_argument('--forms',choices=('base','evolved','both'),default='both')
+    p.add_argument('--forms',choices=('base','evolved','both','apex','all'),default='both')
     p.add_argument('--clips',help='optional comma list; default all named actions')
     p.add_argument('--output',type=Path,default=ROOT/'assets/actors')
     p.add_argument('--source',type=Path,help='save an optional editable Blender project outside git')
@@ -133,8 +141,10 @@ def cli():
     args=p.parse_args(tail)
     for key in args.actors.split(','):
         if key not in MAIN:p.error('unknown actor '+key)
-        for evo in (False,True):
-            if args.forms=='both' or args.forms==('evolved' if evo else 'base'):
-                export_actor(key,evo,args)
+        forms={'both':('base','evolved'),'all':('base','evolved','apex')}.get(args.forms,(args.forms,))
+        for form in forms:
+            if form=='apex' and key not in APEX:
+                continue
+            export_actor(key,form,args)
 
 if __name__=='__main__':cli()

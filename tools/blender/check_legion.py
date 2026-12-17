@@ -7,7 +7,8 @@ from check_glb import load, vals
 
 TRACKS = {'idle','walk','run','attack_1','cast','hurt','death'}
 EXPECTED = {'swordsman': (1.78,.64), 'shieldbearer': (1.9,.78), 'archer': (1.72,.91),
-            'captain': (2.46,1.10), 'king': (3.68,1.42)}
+            'captain': (2.46,1.10), 'king': (3.68,1.42), 'archmage': (2.36,1.22),
+            'paladin': (2.74,1.25), 'golem': (2.78,1.14)}
 
 
 def check(path):

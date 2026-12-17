@@ -72,7 +72,7 @@ func configure(config: Dictionary, allow_test_practice := false) -> bool:
 	draft.configure(seed_value, run_id)
 	for seat: int in SEATS:
 		builds[seat] = Build.new(str(players[seat]["boss"]))
-		statistics[seat] = {"kills": 0, "damage": 0.0, "healing": 0.0, "revives": 0}
+		statistics[seat] = {"kills": 0, "damage": 0.0, "healing": 0.0, "revives": 0, "downs": 0}
 	return true
 
 func _valid_packs() -> Dictionary:
@@ -197,7 +197,7 @@ func record_kill(entity_id: int, seat: int, gold: int) -> bool:
 	return true
 
 func tally(seat: int, key: String, value: float) -> void:
-	if _ended or not _started or not seat in SEATS or not key in ["damage", "healing", "revives"] or not is_finite(value) or value <= 0.0:
+	if _ended or not _started or not seat in SEATS or not key in ["damage", "healing", "revives", "downs"] or not is_finite(value) or value <= 0.0:
 		return
 	var row: Dictionary = statistics[seat]
 	row[key] = minf(9_999_999.0, float(row[key]) + value)

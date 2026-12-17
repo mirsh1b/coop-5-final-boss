@@ -31,7 +31,8 @@ func update_marker(intent: Dictionary, progress: float) -> void:
 		color = Color("ef8dcc")
 	_fill.albedo_color = Color(color.r, color.g, color.b, lerpf(0.16, 0.36, clampf(progress, 0.0, 1.0)))
 	_edge.albedo_color = Color(color.r, color.g, color.b, 0.91)
-	var signature: String = str(intent.get("shape")) + str(intent.get("pos")) + str(intent.get("end")) + str(intent.get("radius")) + str(intent.get("angle")) + str(intent.get("width"))
+	var signature: String = str([intent.get("shape"), intent.get("pos"), intent.get("end"), intent.get("radius"),
+		intent.get("angle"), intent.get("width"), supportive, intent.get("flavor")])
 	if signature != _signature:
 		_signature = signature
 		_reset_mesh(intent)
@@ -77,6 +78,7 @@ func _reset_mesh(intent: Dictionary) -> void:
 		figure.surface_end()
 	else:
 		var radius := float(intent["radius"])
+		var supportive: bool = bool(intent.get("support", false))
 		var front: Vector3 = intent.get("forward", Vector3.BACK)
 		var aim: float = atan2(front.x, front.z)
 		var half: float = float(intent["angle"]) if shape == "arc" else PI
@@ -89,12 +91,20 @@ func _reset_mesh(intent: Dictionary) -> void:
 		figure.surface_end()
 		figure.surface_begin(Mesh.PRIMITIVE_TRIANGLES, _edge)
 		for i in samples:
+			if supportive and posmod(i, 4) == 3:
+				continue
 			var a: float = aim + lerpf(-half, half, float(i) / float(samples))
 			var b: float = aim + lerpf(-half, half, float(i + 1) / float(samples))
 			var u := Vector3(sin(a), 0, cos(a))
 			var v := Vector3(sin(b), 0, cos(b))
 			var inner := maxf(0.01, radius - 0.15)
 			_quad(figure, center + u * inner, center + u * radius, center + v * radius, center + v * inner, 0.05)
+		if supportive:
+			var glyph := minf(0.72, radius * 0.61)
+			if str(intent.get("flavor", "")) == "gear_build":
+				_diamond(figure, center, glyph)
+			else:
+				_plus(figure, center, glyph)
 		if shape == "arc":
 			for a: float in [aim - half, aim + half]:
 				var ray := Vector3(sin(a), 0, cos(a)) * radius
@@ -102,3 +112,20 @@ func _reset_mesh(intent: Dictionary) -> void:
 				_quad(figure, center - side, center + side, center + ray + side, center + ray - side, 0.05)
 		figure.surface_end()
 	mesh = figure
+
+
+func _diamond(figure: ImmediateMesh, center: Vector3, radius: float) -> void:
+	var corners := [Vector3.FORWARD, Vector3.RIGHT, Vector3.BACK, Vector3.LEFT]
+	for i in corners.size():
+		var a: Vector3 = corners[i] * radius
+		var b: Vector3 = corners[(i + 1) % corners.size()] * radius
+		_quad(figure, center + a, center + b, center + b * 0.73, center + a * 0.73, 0.055)
+
+
+func _plus(figure: ImmediateMesh, center: Vector3, radius: float) -> void:
+	var thin: float = radius * 0.20
+	for i in 2:
+		var long := Vector3.RIGHT if i == 0 else Vector3.BACK
+		var short := Vector3.BACK if i == 0 else Vector3.RIGHT
+		_quad(figure, center - long * radius - short * thin, center + long * radius - short * thin,
+			center + long * radius + short * thin, center - long * radius + short * thin, 0.055)

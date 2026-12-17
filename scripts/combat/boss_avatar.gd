@@ -12,6 +12,8 @@ var accent: Color
 var skin: Node3D
 var anim: AnimationPlayer
 var is_evolved: bool = false
+var skin_tier: int = 0
+var apex_asset: String = ""
 var pose: String = ""
 var scale_goal: float = 1.0
 var phase: float = 0.0
@@ -30,11 +32,17 @@ var cape: Node3D
 var shadow: MeshInstance3D
 var materials: Dictionary = {}
 var model_paths: Dictionary = {}
+var staged_paths: Dictionary = {}
+var prepared_models: Dictionary = {}
 var attachment_nodes: Dictionary = {}
 var variant_cache: Dictionary = {}
 var last_pose_token: int = -1
 var replay_animation: bool = false
 var halo: MeshInstance3D
+var rescue: Label3D
+var skeleton: Skeleton3D
+var feet: Array[int] = []
+var foot_rest: Array[float] = []
 var halo_time: float = 0.0
 static var _timing_cache: Dictionary = {}
 static var _timing_checked: bool = false
@@ -43,8 +51,20 @@ func configure(actor: String, data: Dictionary = {}) -> void:
 	hero = actor
 	accent = Color.from_string(str(data.get("accent_color", data.get("color", ""))), Kits.character(hero)["color"])
 	model_paths = data
+	# Only this seat's winning variants are decoded, while the room is still
+	# awaiting both loaded worlds. Transforming never has to decode a big GLB.
+	staged_paths.clear()
+	prepared_models.clear()
+	for tier: int in range(3):
+		var asset: String = _model_path(tier)
+		staged_paths[tier] = asset
+		if not asset.is_empty() and not prepared_models.has(asset):
+			var scene: PackedScene = load(asset) as PackedScene
+			if scene != null:
+				prepared_models[asset] = scene
+	apex_asset = str(staged_paths.get(2, ""))
 	if not is_instance_valid(skin):
-		_load_skin(false)
+		_load_skin(0)
 	if not is_instance_valid(shadow):
 		var m := StandardMaterial3D.new()
 		m.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
@@ -61,13 +81,16 @@ func configure(actor: String, data: Dictionary = {}) -> void:
 		shadow.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 		add_child(shadow)
 		shadow.position.y = 0.028
-	if DisplayServer.get_name() != "headless":
+	if DisplayServer.get_name() != "headless" and not is_instance_valid(halo):
 		_make_aura()
+		_make_rescue_mark()
 
 func paint(delta: float, player: Dictionary, visual_speed: float) -> void:
-	var evolve: bool = int(player.get("phase", 1)) >= 2 or int(player.get("evolution", 0)) > 0
-	if evolve != is_evolved:
-		_load_skin(evolve)
+	var permanent: int = int(player.get("evolution", 0))
+	var evolve: bool = int(player.get("phase", 1)) >= 2 or permanent > 0
+	var wanted: int = 2 if permanent >= 2 and not apex_asset.is_empty() else (1 if evolve else 0)
+	if wanted != skin_tier:
+		_load_skin(wanted)
 	scale_goal = float(player.get("scale", 1.0))
 	if initial_scale:
 		scale = Vector3.ONE * scale_goal
@@ -90,6 +113,7 @@ func paint(delta: float, player: Dictionary, visual_speed: float) -> void:
 	elif torso != null:
 		_procedural_pose(delta, speed_ratio)
 	_update_aura(delta, player)
+	_update_rescue_mark(player)
 
 func flash() -> void:
 	impact_time = 0.28
@@ -102,14 +126,27 @@ func socket_position(key: String, fallback: Vector3) -> Vector3:
 			return point
 	return fallback
 
-func _load_skin(evolved: bool) -> void:
+func _model_path(tier: int) -> String:
+	var qualifier: String = ["base", "evolved", "apex"][clampi(tier, 0, 2)]
+	var located: String = MODEL_DIR % [hero, qualifier]
+	var suffix: String = ["", "_evo", "_apex"][clampi(tier, 0, 2)]
+	var external: String = "res://assets/actors/%s%s.glb" % [hero, suffix]
+	var property: String = ["model", "evolved_model", "apex_model"][clampi(tier, 0, 2)]
+	var hint: String = str(model_paths.get(property, external))
+	for candidate: String in [hint, located, external]:
+		if candidate.begins_with("res://assets/") and ResourceLoader.exists(candidate, "PackedScene"):
+			return candidate
+	return ""
+
+func _load_skin(tier: int) -> void:
 	if is_instance_valid(skin):
 		skin.hide()
 		skin.process_mode = Node.PROCESS_MODE_DISABLED
-	is_evolved = evolved
+	skin_tier = tier
+	is_evolved = tier > 0
 	last_attempted_clip = &""
-	if variant_cache.has(evolved):
-		var saved: Dictionary = variant_cache[evolved]
+	if variant_cache.has(tier):
+		var saved: Dictionary = variant_cache[tier]
 		skin = saved.skin
 		anim = saved.anim
 		torso = saved.torso
@@ -120,6 +157,9 @@ func _load_skin(evolved: bool) -> void:
 		shins = saved.shins
 		boots = saved.boots
 		attachment_nodes = saved.attachments
+		skeleton = saved.skeleton
+		feet = saved.feet
+		foot_rest = saved.foot_rest
 		skin.show()
 		skin.process_mode = Node.PROCESS_MODE_INHERIT
 		return
@@ -132,20 +172,17 @@ func _load_skin(evolved: bool) -> void:
 	shins = []
 	boots = []
 	attachment_nodes = {}
+	skeleton = null
+	feet = []
+	foot_rest = []
 	skin = Node3D.new()
-	skin.name = "AscendedRig" if evolved else "Rig"
+	skin.name = ["Rig", "AscendedRig", "ApexRig"][clampi(tier, 0, 2)]
 	add_child(skin)
-	var selected: String = MODEL_DIR % [hero, "evolved" if evolved else "base"]
-	var conventional: String = "res://assets/actors/%s%s.glb" % [hero, "_evo" if evolved else ""]
-	var elsewhere: String = str(model_paths.get("evolved_model" if evolved else "model", conventional))
-	if not ResourceLoader.exists(selected, "PackedScene") and ResourceLoader.exists(elsewhere, "PackedScene"):
-		selected = elsewhere
-	if evolved and not ResourceLoader.exists(selected, "PackedScene"):
-		selected = MODEL_DIR % [hero, "base"]
-		if not ResourceLoader.exists(selected, "PackedScene"):
-			selected = str(model_paths.get("model", "res://assets/actors/%s.glb" % hero))
-	if ResourceLoader.exists(selected, "PackedScene"):
-		var resource := load(selected) as PackedScene
+	var selected: String = apex_asset if tier == 2 else str(staged_paths.get(tier, ""))
+	if tier == 1 and selected.is_empty():
+		selected = str(staged_paths.get(0, ""))
+	if not selected.is_empty():
+		var resource: PackedScene = prepared_models.get(selected)
 		if resource != null:
 			var instance := resource.instantiate() as Node3D
 			if instance != null:
@@ -153,6 +190,7 @@ func _load_skin(evolved: bool) -> void:
 				anim = _find_animation(instance)
 				if anim != null:
 					_set_loop_modes()
+					_collect_foot_bones(instance)
 					for key: String in ATTACHMENTS:
 						var socket := instance.find_child(key, true, false) as Node3D
 						if socket != null:
@@ -161,9 +199,44 @@ func _load_skin(evolved: bool) -> void:
 					skin.remove_child(instance)
 					instance.queue_free()
 	if anim == null:
-		_build_fallback(evolved)
-	variant_cache[evolved] = {"skin": skin, "anim": anim, "torso": torso, "head": head, "cape": cape,
-		"hands": hands, "thighs": thighs, "shins": shins, "boots": boots, "attachments": attachment_nodes}
+		if tier == 2:
+			# No blank replacement if an optional Apex file is corrupt or not an animated actor.
+			apex_asset = ""
+			var unusable: Node3D = skin
+			_load_skin(1)
+			remove_child(unusable)
+			unusable.queue_free()
+			return
+		_build_fallback(tier > 0)
+	variant_cache[tier] = {"skin": skin, "anim": anim, "torso": torso, "head": head, "cape": cape,
+		"hands": hands, "thighs": thighs, "shins": shins, "boots": boots, "attachments": attachment_nodes,
+		"skeleton": skeleton, "feet": feet, "foot_rest": foot_rest}
+
+func _collect_foot_bones(model: Node3D) -> void:
+	var found: Array[Node] = model.find_children("*", "Skeleton3D", true, false)
+	if found.is_empty():
+		return
+	skeleton = found[0] as Skeleton3D
+	for index: int in range(skeleton.get_bone_count()):
+		var id: String = skeleton.get_bone_name(index).to_lower()
+		if id.contains("foot") or id.contains("paw") or (hero == "glups" and id in ["foot", "pad"]):
+			feet.append(index)
+			var anchor: Transform3D = skeleton.get_bone_global_pose(index)
+			foot_rest.append(maxf(0.0, (skeleton.global_transform * anchor.origin).y - global_position.y) / maxf(scale.y, 0.01))
+			if feet.size() >= 4:
+				break
+
+func foot_points() -> Array[Dictionary]:
+	var points: Array[Dictionary] = []
+	if skeleton == null:
+		for index: int in range(boots.size()):
+			points.append({"position": boots[index].global_position, "floor": 0.24 * scale.y, "key": index})
+		return points
+	for index: int in range(feet.size()):
+		var bone: Transform3D = skeleton.get_bone_global_pose(feet[index])
+		points.append({"position": skeleton.global_transform * bone.origin,
+			"floor": (float(foot_rest[index]) + 0.083) * scale.y, "key": index})
+	return points
 
 func _set_loop_modes() -> void:
 	for name: String in LOOPING:
@@ -501,3 +574,29 @@ func _update_aura(delta: float, player: Dictionary) -> void:
 			tone = tone.lerp(Color("#ffe0c6"), impact_time * 2.3)
 		var c: float = (0.71 if shielding else (0.43 if phase_value == 3 or evolve == 2 else (0.26 if phase_value == 2 else 0.16)))
 		(halo.material_override as StandardMaterial3D).albedo_color = Color(tone, c + 0.09 * sin(halo_time * 4.6))
+
+func _make_rescue_mark() -> void:
+	rescue = Label3D.new()
+	rescue.name = "ReviveSign"
+	rescue.text = "+   F"
+	rescue.billboard = BaseMaterial3D.BILLBOARD_ENABLED
+	rescue.font_size = 64
+	rescue.outline_size = 13
+	rescue.pixel_size = 0.011
+	rescue.modulate = Color("#ffdec2")
+	rescue.outline_modulate = Color("#442537")
+	rescue.no_depth_test = false
+	add_child(rescue)
+	rescue.position.y = 3.12
+	rescue.hide()
+
+func _update_rescue_mark(p: Dictionary) -> void:
+	if not is_instance_valid(rescue):
+		return
+	rescue.visible = bool(p.get("down", false)) and bool(p.get("show_rescue", false))
+	if not rescue.visible:
+		return
+	var progress: float = clampf(float(p.get("revive_progress", 0.0)), 0.0, 1.0)
+	var done: int = clampi(int(progress * 6.0), 0, 6)
+	rescue.text = "+   F" if done == 0 else ("+" + "=".repeat(done) + "-".repeat(6 - done))
+	rescue.modulate = Color("#ffe9c0").lerp(Color("#a8ffd9"), progress)

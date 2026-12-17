@@ -7,13 +7,13 @@ const DEFAULT_STATS: Dictionary = {
 	"health": 1.0, "damage": 1.0, "radius": 1.0, "cooldown": 1.0,
 	"move": 1.0, "scale": 1.0, "gold": 1.0, "crit_power": 1.65,
 	"armor": 0.0, "lifesteal": 0.0, "crit_chance": 0.0, "revive_charges": 0,
-	"extra_minions": 0, "double_cast": 0.0, "extra_targets": 0,
+	"extra_minions": 0, "double_cast": 0.0, "extra_targets": 0, "berserk": 0.0,
 }
 const PERMANENT_LIMITS: Dictionary = {
 	"health": Vector2(.55, 3.8), "damage": Vector2(.55, 4.1), "radius": Vector2(.50, 2.7), "cooldown": Vector2(.43, 1.40),
 	"move": Vector2(.65, 1.95), "scale": Vector2(.85, 2.33), "gold": Vector2(1.0, 3.5), "crit_power": Vector2(1.65, 3.8),
 	"armor": Vector2(0, .60), "lifesteal": Vector2(0, .26), "crit_chance": Vector2(0, .63), "revive_charges": Vector2(0, 2),
-	"extra_minions": Vector2(0, 10), "double_cast": Vector2(0, .42), "extra_targets": Vector2(0, 8),
+	"extra_minions": Vector2(0, 10), "double_cast": Vector2(0, .42), "extra_targets": Vector2(0, 8), "berserk": Vector2(0, .65),
 }
 const TEMPORARY_LIMITS: Dictionary = {
 	"damage": Vector2(.55, 4.95), "radius": Vector2(.50, 3.25), "cooldown": Vector2(.35, 1.40), "armor": Vector2(0, .72),
@@ -23,10 +23,15 @@ const AWAKEN_AFTER: int = 5
 const EFFECT_LABELS: Dictionary = {
 	"health": "Здоровье", "damage": "Урон", "radius": "Радиус", "cooldown": "Перезарядка", "move": "Скорость", "scale": "Размер", "gold": "Золото",
 	"armor": "Броня", "lifesteal": "Исцеление от урона", "crit_chance": "Шанс крита", "crit_power": "Урон крита", "extra_targets": "Доп. цели",
-	"extra_minions": "Прислужники", "revive_charges": "Возвращения", "double_cast": "Шанс повтора",
+	"extra_minions": "Прислужники", "revive_charges": "Возвращения", "double_cast": "Шанс повтора", "berserk": "Макс. бонус раненого",
 }
-const FRACTIONS: Array[String] = ["armor", "lifesteal", "crit_chance", "double_cast"]
+const FRACTIONS: Array[String] = ["armor", "lifesteal", "crit_chance", "double_cast", "berserk"]
 const SLOT_LABELS: Dictionary = {"primary": "ЛКМ", "special": "ПКМ", "q": "Q", "e": "E", "ultimate": "R", "dash": "Shift"}
+# The production resolver only consumes these counters for styles that expand a summon or hit list.
+const STYLE_FEATURES: Dictionary = {
+	"extra_minions": ["skeletons", "split", "raise"],
+	"extra_targets": ["bolt", "shock_bolt", "acid_spit", "boulder", "fire_wave", "drain", "chain"],
+}
 
 var character_id: String
 var _character: Dictionary
@@ -42,6 +47,8 @@ var _stats_cache: Dictionary = {}
 var _base_stats_cache: Dictionary = {}
 var _recipes: Array[Dictionary] = []
 var _variants: Dictionary = {}
+var _relics: Array[String] = []
+var _feature_support: Dictionary = {}
 
 func _init(chosen_character: String = "vulkan") -> void:
 	_character = Catalog.get_character(chosen_character)
@@ -50,6 +57,7 @@ func _init(chosen_character: String = "vulkan") -> void:
 		_character = Catalog.get_character(chosen_character)
 	character_id = chosen_character
 	_recipes = Catalog.resonances()
+	_feature_support = _kit_features(_variants)
 
 static func milestones(max_waves: int) -> Array[int]:
 	if max_waves > 0 and max_waves <= 15:
@@ -106,8 +114,30 @@ func _active_resonances(counts: Dictionary) -> Array[Dictionary]:
 			active.append(recipe)
 	return active
 
-static func _resonance_label(recipe: Dictionary) -> Dictionary:
-	return {"id": str(recipe.id), "name": str(recipe.name), "description": str(recipe.description)}
+func _resonance_label(recipe: Dictionary) -> Dictionary:
+	return {"id": str(recipe.id), "name": str(recipe.name), "description": str(recipe.description) + _style_note(recipe)}
+
+func _kit_features(variants: Dictionary) -> Dictionary:
+	var available: Dictionary = {"extra_minions": false, "extra_targets": false}
+	var abilities: Dictionary = _character.get("abilities", {})
+	var alternates: Dictionary = _character.get("alternates", {})
+	for slot: String in Catalog.SLOTS:
+		var base: Dictionary = abilities.get(slot, {})
+		var change: Dictionary = alternates.get(str(variants.get(slot, "")), {})
+		var after: Dictionary = change.get("ability", {})
+		var style: String = str(after.get("style", base.get("style", "")))
+		for key: String in STYLE_FEATURES:
+			if STYLE_FEATURES[key].has(style):
+				available[key] = true
+	return available
+
+func _style_note(effect: Dictionary) -> String:
+	var inc: Dictionary = effect.get("add", {})
+	if not bool(_feature_support.get("extra_minions", false)) and float(inc.get("extra_minions", 0)) > 0.0:
+		return " Бонус к числу прислужников не действует с текущими заменами."
+	if not bool(_feature_support.get("extra_targets", false)) and float(inc.get("extra_targets", 0)) > 0.0:
+		return " Бонус к числу целей не действует с текущими заменами."
+	return ""
 
 func _links_for_upgrade(id: String) -> Array[Dictionary]:
 	var links: Array[Dictionary] = []
@@ -155,8 +185,19 @@ func _calculate(extra_id: String = "", include_boon: bool = true) -> Dictionary:
 		_accumulate(multipliers, increments, Catalog.get_upgrade(str(id)), int(counts[id]))
 	for recipe: Dictionary in _active_resonances(counts):
 		_accumulate(multipliers, increments, recipe)
+	var support: Dictionary = _feature_support
+	if not extra_id.is_empty():
+		var candidate: Dictionary = Catalog.get_upgrade(extra_id)
+		if candidate.has("variant"):
+			var mutation: Dictionary = _variant_change(candidate)
+			if not mutation.is_empty():
+				var revised: Dictionary = _variants.duplicate()
+				revised[str(mutation.slot)] = str(mutation.id)
+				support = _kit_features(revised)
 	var values: Dictionary = DEFAULT_STATS.duplicate()
 	for key: Variant in values:
+		if STYLE_FEATURES.has(key) and not bool(support.get(key, false)):
+			continue
 		var value: float = _limit(str(key), float(values[key]) * float(multipliers.get(key, 1.0)) + float(increments.get(key, 0.0)))
 		values[key] = roundi(value) if INTEGER_KEYS.has(key) else value
 	if include_boon and not _boon.is_empty():
@@ -210,12 +251,19 @@ func can_apply_definition(upgrade: Dictionary, completed_wave: int = -1) -> bool
 		return false
 	if upgrade.has("variant"):
 		return not _variant_change(upgrade).is_empty()
+	var relic: String = str(upgrade.get("relic", ""))
+	if not relic.is_empty():
+		return not _relics.has(relic) and not Catalog.get_relic(relic).is_empty()
 	# Do not show a permanent card once all its effective stats have reached their caps.
 	# Compare the true stack solution (not a rounded UI preview) even for mixed trade-offs.
-	var before: Dictionary = _base_values()
-	var after: Dictionary = _calculate(id, false)
 	var mul: Dictionary = upgrade.get("multiply", {})
 	var inc: Dictionary = upgrade.get("add", {})
+	for key: String in STYLE_FEATURES:
+		# Once the hero gave up the relevant cast, don't offer a card with an advertised dead bonus.
+		if not _feature_support.get(key, false) and float(inc.get(key, 0)) > 0.0:
+			return false
+	var before: Dictionary = _base_values()
+	var after: Dictionary = _calculate(id, false)
 	for key: Variant in mul:
 		if not before.has(key):
 			continue
@@ -267,8 +315,13 @@ func preview_upgrade(id: String) -> Dictionary:
 	var mutation: Dictionary = _variant_change(upgrade)
 	if not mutation.is_empty():
 		fragments.append("%s: %s → %s" % [mutation.key, mutation.from, mutation.to])
+	var relic: Dictionary = Catalog.get_relic(str(upgrade.get("relic", ""))) if upgrade.has("relic") else {}
+	var relic_change: Dictionary = {}
+	if not relic.is_empty():
+		relic_change = {"id": str(relic.id), "summary": str(relic.get("summary", ""))}
+		fragments.append(str(relic_change.summary))
 	return {"effect_text": " · ".join(fragments), "effects": effects, "new_resonances": links,
-		"ability_change": mutation, "one_wave": temporary}
+		"ability_change": mutation, "relic_change": relic_change, "one_wave": temporary}
 
 func apply_upgrade(id: String, completed_wave: int = -1) -> bool:
 	var upgrade: Dictionary = Catalog.get_upgrade(id)
@@ -281,6 +334,10 @@ func apply_upgrade(id: String, completed_wave: int = -1) -> bool:
 		var mutation: Dictionary = _variant_change(upgrade)
 		if not mutation.is_empty():
 			_variants[str(mutation.slot)] = str(mutation.id)
+			_feature_support = _kit_features(_variants)
+		var relic: String = str(upgrade.get("relic", ""))
+		if not relic.is_empty():
+			_relics.append(relic)
 		_owned[id] = owned_count(id) + 1
 	_count += 1
 	_revision += 1
@@ -298,6 +355,7 @@ func snapshot() -> Dictionary:
 	result["stats_revision"] = _revision
 	result["upgrades"] = _owned.duplicate()
 	result["variants"] = _variants.duplicate()
+	result["relics"] = _relics.duplicate()
 	var links: Array[Dictionary] = []
 	for recipe: Dictionary in _active_resonances(_owned):
 		links.append(_resonance_label(recipe))
@@ -313,6 +371,6 @@ func snapshot() -> Dictionary:
 	elif _awakened:
 		identity = _character.get("awakening", {})
 	result["form_name"] = str(identity.get("name", _character.get("name", "")))
-	result["form_description"] = str(identity.get("description", ""))
+	result["form_description"] = str(identity.get("description", "")) + _style_note(identity)
 	result["look"] = str(identity.get("look", "base"))
 	return result

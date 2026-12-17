@@ -71,6 +71,14 @@ func _focused(pool: Array[Dictionary], used_families: Array[String], completed_w
 			varied.append(def)
 	var available: Array[Dictionary] = varied if not varied.is_empty() else pool
 	var preferred: Array[Dictionary] = []
+	# The fourth intermission shows a real alternative playstyle even on a short run.
+	# Only eligible, unclaimed slots and locally equipped packs enter the pool.
+	if slot == 0 and completed_wave % 4 == 0:
+		for def: Dictionary in available:
+			if not str(def.get("variant", "")).is_empty():
+				preferred.append(def)
+		if not preferred.is_empty():
+			return preferred
 	# An equipped pack must be discoverable in a short run; one existing slot is curated,
 	# not an extra reward. It first appears at break two, then every four completed waves.
 	if slot == CHOICES - 1 and completed_wave % 4 == 2:

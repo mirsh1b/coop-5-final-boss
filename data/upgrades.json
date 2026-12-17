@@ -86,7 +86,23 @@
     "boon_ember",
     "boon_ironside",
     "boon_haste",
-    "boon_reach"
+    "boon_reach",
+    "mutation.forge_breath",
+    "mutation.borrowed_breath",
+    "mutation.siege_anchor",
+    "mutation.rolling_quarry",
+    "mutation.grounded_step",
+    "mutation.sky_needle",
+    "mutation.embers_nest",
+    "mutation.sun_spear",
+    "mutation.silt_field",
+    "mutation.borrowed_bubbles",
+    "relic.frost_heart",
+    "relic.funeral_knell",
+    "relic.crimson_harvest",
+    "relic.black_hole",
+    "relic.apocalypse",
+    "relic.berserker"
   ],
   "upgrades": {
     "iron_heart": {
@@ -394,7 +410,7 @@
     "stolen_lightning": {
       "id": "stolen_lightning",
       "name": "Лишняя ветвь",
-      "description": "Цепные атаки получают ещё 2 цели; +8% к скорости.",
+      "description": "Цепные разряды и пробивающие снаряды получают ещё 2 цели; +8% к скорости.",
       "rarity": "uncommon",
       "family": "reach",
       "icon": "РАЗМАХ",
@@ -645,7 +661,7 @@
     "arc_apprentice": {
       "id": "arc_apprentice",
       "name": "Перегрузка",
-      "description": "Цепная способность получает ещё 4 цели. Радиус +15%.",
+      "description": "Разряды и пробивающие снаряды получают ещё 4 цели. Радиус +15%.",
       "rarity": "rare",
       "family": "reach",
       "icon": "РАЗМАХ",
@@ -723,7 +739,7 @@
     "thunder_choir": {
       "id": "thunder_choir",
       "name": "Хор грозы",
-      "description": "+20% к радиусу, +9% скорости и ещё 3 цели цепной способности.",
+      "description": "+20% к радиусу, +9% к скорости и ещё 3 цели для разрядов и пробивающих снарядов.",
       "rarity": "epic",
       "family": "reach",
       "icon": "РАЗМАХ",
@@ -1217,6 +1233,297 @@
         "summon",
         "area",
         "mutation"
+      ]
+    },
+    "mutation.forge_breath": {
+      "id": "mutation.forge_breath",
+      "name": "Дыхание домны",
+      "description": "E посылает четыре всплеска пламени конусом вперёд. Покрывает далёкий строй, но лишает огненного кольца за спиной. Только на этот забег.",
+      "rarity": "rare",
+      "family": "force",
+      "icon": "МУТАЦИЯ",
+      "max_stacks": 1,
+      "min_wave": 3,
+      "characters": [
+        "vulkan"
+      ],
+      "variant": "forge_breath",
+      "tags": [
+        "fire",
+        "area",
+        "mutation"
+      ]
+    },
+    "mutation.borrowed_breath": {
+      "id": "mutation.borrowed_breath",
+      "name": "Плата живым",
+      "description": "E забирает жизнь у двух целей перед Мортисом и лечит его. Трупы больше не поднимаются этой кнопкой; Q сохраняется. Только на этот забег.",
+      "rarity": "rare",
+      "family": "guard",
+      "icon": "МУТАЦИЯ",
+      "max_stacks": 1,
+      "min_wave": 3,
+      "characters": [
+        "mortis"
+      ],
+      "variant": "borrowed_breath",
+      "tags": [
+        "sustain",
+        "bone",
+        "mutation"
+      ]
+    },
+    "mutation.siege_anchor": {
+      "id": "mutation.siege_anchor",
+      "name": "Осадный якорь",
+      "description": "E оглушает вокруг титана вместо рывка. Держит точку, но не перемещает Громма и не подбрасывает союзного Глупса. Только на этот забег.",
+      "rarity": "rare",
+      "family": "guard",
+      "icon": "МУТАЦИЯ",
+      "max_stacks": 1,
+      "min_wave": 3,
+      "characters": [
+        "gromm"
+      ],
+      "variant": "siege_anchor",
+      "tags": [
+        "stone",
+        "area",
+        "mutation"
+      ]
+    },
+    "mutation.rolling_quarry": {
+      "id": "mutation.rolling_quarry",
+      "name": "Карьер в четыре такта",
+      "description": "Q оставляет четыре небольших осыпи у места каста. Сильнее против неподвижных групп, слабее и уже при первом ударе. Только на этот забег.",
+      "rarity": "epic",
+      "family": "reach",
+      "icon": "МУТАЦИЯ",
+      "max_stacks": 1,
+      "min_wave": 6,
+      "characters": [
+        "gromm"
+      ],
+      "variant": "rolling_quarry",
+      "tags": [
+        "stone",
+        "area",
+        "mutation"
+      ]
+    },
+    "mutation.grounded_step": {
+      "id": "mutation.grounded_step",
+      "name": "Заземление",
+      "description": "Q выпускает близкий круговой разряд вместо телепорта. Поражает окруживших врагов, но больше не выносит из опасной зоны. Только на этот забег.",
+      "rarity": "rare",
+      "family": "guard",
+      "icon": "МУТАЦИЯ",
+      "max_stacks": 1,
+      "min_wave": 3,
+      "characters": [
+        "zevron"
+      ],
+      "variant": "grounded_step",
+      "tags": [
+        "storm",
+        "area",
+        "mutation"
+      ]
+    },
+    "mutation.sky_needle": {
+      "id": "mutation.sky_needle",
+      "name": "Игла небосвода",
+      "description": "ПКМ пробивает дальнюю узкую линию вместо ветвящейся молнии. Бьёт глубже, но не перескакивает в стороны. Только на этот забег.",
+      "rarity": "epic",
+      "family": "reach",
+      "icon": "МУТАЦИЯ",
+      "max_stacks": 1,
+      "min_wave": 6,
+      "characters": [
+        "zevron"
+      ],
+      "variant": "sky_needle",
+      "tags": [
+        "storm",
+        "mobility",
+        "mutation"
+      ]
+    },
+    "mutation.embers_nest": {
+      "id": "mutation.embers_nest",
+      "name": "Гнездо углей",
+      "description": "E оставляет четыре огненные волны вокруг места каста. Удерживает тесный проход, но Дракар не взлетает. Только на этот забег.",
+      "rarity": "rare",
+      "family": "guard",
+      "icon": "МУТАЦИЯ",
+      "max_stacks": 1,
+      "min_wave": 3,
+      "characters": [
+        "drakar"
+      ],
+      "variant": "embers_nest",
+      "tags": [
+        "fire",
+        "area",
+        "mutation"
+      ]
+    },
+    "mutation.sun_spear": {
+      "id": "mutation.sun_spear",
+      "name": "Солнечная спица",
+      "description": "ПКМ бросает один дальний пронизывающий луч вместо серии широких выдохов. Узкий залп достаёт дальний ряд. Только на этот забег.",
+      "rarity": "epic",
+      "family": "reach",
+      "icon": "МУТАЦИЯ",
+      "max_stacks": 1,
+      "min_wave": 6,
+      "characters": [
+        "drakar"
+      ],
+      "variant": "sun_spear",
+      "tags": [
+        "fire",
+        "mobility",
+        "mutation"
+      ]
+    },
+    "mutation.silt_field": {
+      "id": "mutation.silt_field",
+      "name": "Брод из ила",
+      "description": "Q оставляет пять едких пульсов вместо четырёх прислужников. Удерживает одну точку, но слизни больше не преследуют врагов. Только на этот забег.",
+      "rarity": "rare",
+      "family": "reach",
+      "icon": "МУТАЦИЯ",
+      "max_stacks": 1,
+      "min_wave": 3,
+      "characters": [
+        "glups"
+      ],
+      "variant": "silt_field",
+      "tags": [
+        "acid",
+        "area",
+        "mutation"
+      ]
+    },
+    "mutation.borrowed_bubbles": {
+      "id": "mutation.borrowed_bubbles",
+      "name": "Заёмные пузырьки",
+      "description": "E вытягивает здоровье из нескольких врагов перед Глупсом. Лечит с дистанции, но больше не прыгает и не приземляется с ударом. Только на этот забег.",
+      "rarity": "epic",
+      "family": "guard",
+      "icon": "МУТАЦИЯ",
+      "max_stacks": 1,
+      "min_wave": 6,
+      "characters": [
+        "glups"
+      ],
+      "variant": "borrowed_bubbles",
+      "tags": [
+        "acid",
+        "sustain",
+        "mutation"
+      ]
+    },
+    "relic.frost_heart": {
+      "id": "relic.frost_heart",
+      "name": "Ледяное сердце",
+      "description": "Удары без собственного эффекта замедляют врагов. Уже наложенные огонь, яд или оглушение не заменяются.",
+      "rarity": "rare",
+      "family": "reach",
+      "icon": "РЕЛИКВИЯ",
+      "max_stacks": 1,
+      "min_wave": 3,
+      "characters": [
+        "mortis",
+        "gromm",
+        "zevron",
+        "drakar"
+      ],
+      "relic": "frost_heart",
+      "tags": [
+        "slow",
+        "control"
+      ]
+    },
+    "relic.funeral_knell": {
+      "id": "relic.funeral_knell",
+      "name": "Поминальный колокол",
+      "description": "Убитый вами враг взрывается и метит ближайших. До одного взрыва в 0,9 боевой секунды; цепочка сама себя не продолжает.",
+      "rarity": "epic",
+      "family": "force",
+      "icon": "РЕЛИКВИЯ",
+      "max_stacks": 1,
+      "min_wave": 4,
+      "relic": "funeral_knell",
+      "tags": [
+        "kill",
+        "area"
+      ]
+    },
+    "relic.crimson_harvest": {
+      "id": "relic.crimson_harvest",
+      "name": "Багряная жатва",
+      "description": "+18 к максимуму здоровья за каждые 20 ваших убийств, до +126. Доля оставшегося HP не меняется; убийства другими реликвиями не считаются.",
+      "rarity": "epic",
+      "family": "guard",
+      "icon": "РЕЛИКВИЯ",
+      "max_stacks": 1,
+      "min_wave": 3,
+      "relic": "crimson_harvest",
+      "tags": [
+        "kill",
+        "health"
+      ]
+    },
+    "relic.black_hole": {
+      "id": "relic.black_hole",
+      "name": "Чёрная дыра",
+      "description": "Раз в 15 боевых секунд притягивает к вам видимых врагов поблизости. Не наносит урон. Если цель не подошла, ждёт её.",
+      "rarity": "legendary",
+      "family": "reach",
+      "icon": "РЕЛИКВИЯ",
+      "max_stacks": 1,
+      "min_wave": 4,
+      "relic": "black_hole",
+      "tags": [
+        "area",
+        "control"
+      ]
+    },
+    "relic.apocalypse": {
+      "id": "relic.apocalypse",
+      "name": "Апокалипсис",
+      "description": "Раз в 30 боевых секунд над плотной группой врагов поблизости появляется предупреждение и падает огромный метеор. Без целей не тратится.",
+      "rarity": "legendary",
+      "family": "force",
+      "icon": "РЕЛИКВИЯ",
+      "max_stacks": 1,
+      "min_wave": 7,
+      "relic": "apocalypse",
+      "tags": [
+        "fire",
+        "area"
+      ]
+    },
+    "relic.berserker": {
+      "id": "relic.berserker",
+      "name": "Хохот берсерка",
+      "description": "За каждый потерянный процент здоровья получаете +0,40% урона. При половине HP это +20%; максимум здоровья при взятии уменьшается на 6%.",
+      "rarity": "rare",
+      "family": "force",
+      "icon": "ЯРОСТЬ",
+      "max_stacks": 1,
+      "min_wave": 3,
+      "add": {
+        "berserk": 0.4
+      },
+      "multiply": {
+        "health": 0.94
+      },
+      "tags": [
+        "damage",
+        "rage"
       ]
     }
   }

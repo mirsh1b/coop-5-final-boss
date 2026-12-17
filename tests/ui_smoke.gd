@@ -41,15 +41,20 @@ func _test() -> void:
 	if role == "host":
 		await click_text("Настройки")
 		check(test_label("Чувствительность") and test_label("Эффекты"), "settings actual controls")
+		check(descendants(menu, "CheckButton").any(func(toggle: CheckButton) -> bool: return toggle.text == "Уменьшить движение"), "independent reduced-motion preference")
 		await click_text("В главное меню")
 		await click_text("Создать сервер LAN")
 		check(test_label("IP этой комнаты"), "setup is visible")
 		var entries := descendants(menu, "OptionButton")
-		check(entries.size() == 4, "boss, address, mode and difficulty")
+		check(entries.size() == 5, "boss, address, arena, mode and difficulty")
 		option(entries[1], "127.0.0.1")
-		check(entries[2].is_item_disabled(2) and entries[3].is_item_disabled(3), "new profile sees locked Endless and Nightmare")
+		check(entries[2].item_count == 1 and entries[2].disabled, "unshipped arena not offered")
+		check(entries[3].get_selected_metadata() == "classic", "new standard room defaults to measured Classic")
+		check(entries[3].is_item_disabled(2) and entries[4].is_item_disabled(3), "new profile sees locked Endless and Nightmare")
+		option(entries[3], "quick")
 		await click_text("Открыть комнату")
 		check(Lan.is_host(), "created host on the visible screen")
+		check(Lan.configure_arena("frostkeep") == ERR_UNAVAILABLE, "missing optional arena can't be forced by the host")
 		check(test_label("Клятва у трона") and find_button("Начать забег").disabled, "run locked without guest")
 		var invite := descendants(menu, "LineEdit")
 		check(invite.size() == 1 and invite[0].text == "127.0.0.1:7777", "visible player invite contains only IP and port")
@@ -89,6 +94,7 @@ func _test() -> void:
 	check(test_label("Тестовый ведущий") and test_label("Напарник"), "separate player portraits and names")
 	check(test_label("Героев осталось: 8") and test_label("27 золота") and test_label("3 в бою · союзник 3"), "wave/HUD/stats values in visible labels")
 	check(test_label("КОНЕЦ СВЕТА · нажмите T оба"), "cooperative charge visibly ready")
+	check(test_label("Усилений: 2") and test_label("Связка: Лавина"), "live build counters and resonance are read from authored state")
 	if show_capture:
 		capture("hud")
 	send_key(KEY_TAB)
@@ -97,12 +103,22 @@ func _test() -> void:
 	send_key(KEY_TAB)
 	await frames()
 	check(not test_label("Характеристики"), "TAB closes stats panel")
+	send_key(KEY_F1)
+	await frames()
+	check(test_label("Управление"), "non-authoritative local control guide")
+	send_key(KEY_F1)
+	await frames()
+	check(not test_label("Управление"), "F1 returns control without a remote pause")
 	await until(func() -> bool: return test_label("Выберите одно улучшение"), "personal choice opened")
 	var opponent := "Чужой талисман" if role == "host" else "Огненная руна"
 	check(not test_label(opponent), "opponent's precise offer not shown")
 	check(test_label("+15% к силе") and test_label("Связка: Союз"), "effective stat preview and synergy text")
 	if show_capture:
 		capture("draft")
+	var focus_before := get_viewport().gui_get_focus_owner()
+	await until(func() -> bool: return find_button("Постройки [B]") != null, "break snapshot enables store after earlier reliable offer")
+	if is_instance_valid(focus_before):
+		check(focus_before == get_viewport().gui_get_focus_owner(), "late break update does not steal card focus")
 	await click_text("Постройки [B]")
 	check(test_label("Постройки") and test_label("Не хватает золота"), "shop explicitly marks disabled building during personal draft")
 	check(find_button("Построить · 70").disabled, "unaffordable item cannot be selected")
@@ -126,6 +142,7 @@ func _test() -> void:
 func _match(config: Dictionary) -> void:
 	had_match = true
 	started_at = Time.get_ticks_msec()
+	check(Lan.submit_action("world_ready", {}), "native HUD processes can declare real scene setup complete")
 	check(config.players[1].boss == "mortis", "selected character reached authoritative config")
 	if role == "host":
 		_broadcast.call_deferred()
@@ -139,14 +156,10 @@ func _broadcast() -> void:
 	}
 	var timeline := {"wave": 3, "max_waves": 15, "phase": "wave", "remaining": 8, "encounter_name": "Проверка королевства"}
 	var combat := {"players": players, "destruction": 1.0, "pair_ready": true, "minion_counts": {0: 3, 1:3}}
+	var sheet := {"picks": 2, "resonances": [{"name":"Лавина","description":"Проверочная связка"}]}
 	for _i in range(12):
-		Lan.publish_snapshot({"waves": timeline, "combat": combat, "economy": {"gold": 27}})
+		Lan.publish_snapshot({"waves": timeline, "combat": combat, "economy": {"gold": 27}, "builds": {0:sheet, 1:sheet}})
 		await get_tree().create_timer(.18).timeout
-	timeline.phase = "break"
-	timeline.seconds_left = 16.0
-	Lan.publish_snapshot({"waves": timeline, "combat": combat, "economy": {"gold": 27, "buildings": [{"id": "tower", "name": "Башня", "description": "Защищает трон", "level": 0, "cost": 12,
-	"available": true, "slot": -1}, {"id": "altar", "name": "Алтарь", "description": "Лечит союзников", "level": 0, "cost": 70, "available": false,
-	"disabled_reason": "Не хватает золота", "slot": -1}]}})
 	for seat in [0, 1]:
 		var cards: Array[Dictionary] = []
 		for i in range(3):
@@ -155,6 +168,13 @@ func _broadcast() -> void:
 				"effect_text": "+15% к силе", "new_resonances": [{"name": "Союз"}]})
 		Lan.publish_offer(seat, {"offer_id": "offer%d" % seat, "wave": 3, "cards": cards})
 
+	# The authored card is reliable and may arrive before the break/economy snapshot.
+	await get_tree().create_timer(.34).timeout
+	timeline.phase = "break"
+	timeline.seconds_left = 16.0
+	Lan.publish_snapshot({"waves": timeline, "combat": combat, "economy": {"gold": 27, "buildings": [{"id": "tower", "name": "Башня", "description": "Защищает трон", "level": 0, "cost": 12,
+	"available": true, "slot": -1}, {"id": "altar", "name": "Алтарь", "description": "Лечит союзников", "level": 0, "cost": 70, "available": false,
+	"disabled_reason": "Не хватает золота", "slot": -1}]}})
 
 func _purchase_quote(seat: int, kind: String, data: Dictionary) -> void:
 	check(role == "host" and seat == 0 and kind == "build" and data == {"id":"tower","level":0,"cost":12}, "quoted level/cost visible to player")

@@ -1,5 +1,6 @@
 extends Node3D
 ## Cheap, rigged low-poly enemy silhouettes. Gameplay never reads this visual.
+const ActorAnimator = preload("res://enemies/enemy_animator.gd")
 static var palette: Dictionary = {}
 var _body: Node3D
 var _legs: Array[Node3D] = []
@@ -10,6 +11,7 @@ var _clock := 0.0
 var _height := 1.8
 var _look := "melee"
 var _outsourced: AnimationPlayer
+var _animator: RefCounted
 
 
 static func _mat(tint: Color, bright: bool = false) -> StandardMaterial3D:
@@ -67,6 +69,7 @@ func build(kind: String, profile: Dictionary, elite: bool, gold: bool, slot: int
 	_arms.clear()
 	_wheels.clear()
 	_outsourced = null
+	_animator = null
 	_height = float(profile["height"])
 	_look = str(profile["art"])
 	_body = _joint(self, Vector3.ZERO)
@@ -78,7 +81,13 @@ func build(kind: String, profile: Dictionary, elite: bool, gold: bool, slot: int
 			if rig != null:
 				_body.add_child(rig)
 				_outsourced = _find_animation(rig)
-				return
+				if _outsourced != null:
+					_animator = ActorAnimator.new()
+					_animator.call("configure", _outsourced, kind)
+					_build_imported_badge(elite, gold)
+					return
+				_body.remove_child(rig)
+				rig.queue_free()
 	var tint: Color = profile["color"]
 	if kind == "twins" and slot == 1:
 		tint = Color("8bb3ef")
@@ -92,6 +101,9 @@ func build(kind: String, profile: Dictionary, elite: bool, gold: bool, slot: int
 	var h: float = _height / 1.8
 	if _look == "siege":
 		_build_siege(h, tint, ink, trim)
+		return
+	if _look == "turret":
+		_build_turret(tint, ink, trim)
 		return
 	if _look == "rider":
 		_build_mount(tint, ink, trim)
@@ -143,6 +155,21 @@ func build(kind: String, profile: Dictionary, elite: bool, gold: bool, slot: int
 		insignia.rotation.x = PI * 0.5
 
 
+func _build_imported_badge(elite: bool, gold: bool) -> void:
+	if not elite and not gold:
+		return
+	var marker := _joint(_body, Vector3(0, _height + 0.32, 0))
+	marker.name = "GoldBadge" if gold else "EliteBadge"
+	if gold:
+		var token := _point(Vector3(0, 0.04, 0), 0.16, 0.12, Color("f7c958"), marker, true, 6)
+		token.rotation.x = PI * 0.5
+		_box(Vector3(0.065, 0.21, 0.038), Vector3(0, 0.04, 0.083), Color("874829"), marker)
+	else:
+		for i in [-1, 1]:
+			var jewel := _box(Vector3(0.14, 0.14, 0.10), Vector3(i * 0.11, 0, 0), Color("c6a6ee"), marker, true)
+			jewel.rotation.z = PI * 0.25
+
+
 func _build_mount(tint: Color, ink: Color, trim: Color) -> void:
 	_box(Vector3(0.68, 0.64, 1.15), Vector3(0, 0.69, 0), ink, _body)
 	_box(Vector3(0.40, 0.50, 0.45), Vector3(0, 0.96, 0.61), tint, _body)
@@ -165,6 +192,19 @@ func _build_golem(h: float, tint: Color, ink: Color, trim: Color) -> void:
 		var arm := _joint(_body, Vector3(i * 0.58 * h, 1.19 * h, 0))
 		_box(Vector3(0.33, 0.60, 0.39) * h, Vector3(0, -0.26 * h, 0), ink, arm)
 		_arms.append(arm)
+
+
+func _build_turret(tint: Color, ink: Color, trim: Color) -> void:
+	for i in 3:
+		var tripod := _joint(_body, Vector3.ZERO)
+		tripod.rotation.y = float(i) * TAU / 3.0
+		_box(Vector3(0.21, 0.13, 0.73), Vector3(0, 0.11, 0.28), ink, tripod)
+		_point(Vector3(0, 0.145, 0.58), 0.12, 0.11, tint, tripod)
+	_point(Vector3(0, 0.34, 0), 0.31, 0.52, tint, _body, false, 6)
+	var arm := _joint(_body, Vector3(0, 0.64, 0.035))
+	_box(Vector3(0.25, 0.17, 0.57), Vector3(0, 0.06, 0.28), trim, arm)
+	_point(Vector3(0, 0.17, 0.08), 0.12, 0.28, Color("80e4c5"), arm, true, 5)
+	_arms.append(arm)
 
 
 func _build_siege(h: float, tint: Color, ink: Color, trim: Color) -> void:
@@ -192,18 +232,16 @@ func _find_animation(node: Node) -> AnimationPlayer:
 	return null
 
 
-func pose(delta: float, travel: float, windup: float, boss_phase: int, hurt: float, kneeling: bool, dead: bool) -> void:
+func pose(delta: float, travel: float, windup: float, boss_phase: int, hurt: float, kneeling: bool, dead: bool, winding: bool = false) -> void:
 	if _body == null:
 		return
 	_clock += maxf(0, delta)
 	_motion = fmod(_motion + maxf(0, travel) / maxf(0.32, _height * 0.31) * TAU, TAU)
 	var moving: float = minf(1.0, travel / maxf(0.001, delta) / 2.1)
-	if _outsourced:
-		var clip: StringName = &"death" if dead or kneeling else (&"hurt" if hurt > 0.08 else (&"cast" if windup > 0.0 else (&"walk" if moving > 0.10 else &"idle")))
-		if clip == &"cast" and not _outsourced.has_animation(clip):
-			clip = &"attack_1"
-		if _outsourced.has_animation(clip) and _outsourced.current_animation != clip:
-			_outsourced.play(clip, 0.10)
+	var phase_scale: float = 1.0 + clampf(float(boss_phase - 1) * 0.055, 0.0, 0.11)
+	_body.scale = _body.scale.lerp(Vector3.ONE * phase_scale, minf(1, delta * 7.0))
+	if _animator != null:
+		_animator.call("pose", delta, travel / maxf(0.001, delta), windup, winding, hurt, kneeling, dead)
 		return
 	var bend := smoothstep(0.0, 1.0, windup)
 	var desired_bob: float = absf(sin(_motion)) * 0.06 * moving + sin(_clock * 2.8) * 0.028
@@ -211,8 +249,6 @@ func pose(delta: float, travel: float, windup: float, boss_phase: int, hurt: flo
 	_body.position.y = lerpf(_body.position.y, desired_bob - (0.19 if kneeling else 0.0), minf(1, delta * 14.0))
 	_body.rotation.x = lerpf(_body.rotation.x, slump, minf(1, delta * 13.0))
 	_body.rotation.z = lerpf(_body.rotation.z, minf(0.22, hurt * 0.9), minf(1, delta * 18.0))
-	var target_scale: float = 1.0 + clampf(float(boss_phase - 1) * 0.055, 0.0, 0.11)
-	_body.scale = _body.scale.lerp(Vector3.ONE * target_scale, minf(1, delta * 7.0))
 	for i in _legs.size():
 		var parity := float((i + int(i >= 2)) % 2)
 		_legs[i].rotation.x = lerpf(_legs[i].rotation.x, sin(_motion + PI * parity) * 0.70 * moving, minf(1, delta * 19.0))

@@ -20,6 +20,7 @@ func _initialize() -> void:
 		check(float(character.get("max_hp", 0)) > 0 and float(character.get("move_speed", 0)) > 0, id + " body stats")
 		check((character.get("evolutions") as Array).size() == 2, id + " distinct forms")
 		check(str(character.model) == "res://assets/actors/%s.glb" % id, id + " agreed model ID")
+		check(str(card.portrait) == "res://assets/actors/portraits/%s.webp" % id, id + " agreed native portrait path")
 		for slot: String in Catalog.SLOTS:
 			var ability: Dictionary = Catalog.get_ability(id, slot)
 			check(not ability.is_empty() and float(ability.cooldown) > 0.0 and float(ability.range) > 0.0, id + " slot " + slot)

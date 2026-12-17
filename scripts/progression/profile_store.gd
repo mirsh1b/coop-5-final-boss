@@ -8,10 +8,12 @@ const VERSION: int = 1
 const PATH: String = "user://boss_profile.json"
 const META_PATH: String = "res://data/meta_unlocks.json"
 const Catalog = preload("res://scripts/progression/boss_catalog.gd")
+const Career = preload("res://scripts/progression/career_ledger.gd")
 const MAX_LEVEL: int = 50
 const EQUIPPED_PACK_SLOTS: int = 2
 const MAX_WALLET: int = 100_000_000
 const MAX_RECEIPTS: int = 4096
+const MAX_PAID_ENDLESS_WAVES: int = 1000
 const MAX_FILE_SIZE: int = 2_000_000
 const VALID_ID_CHARS: String = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-:."
 const DIFFICULTY_NAMES: Dictionary = {"easy": 1, "normal": 2, "hard": 3, "nightmare": 4}
@@ -29,7 +31,7 @@ func _init(path: String = PATH, draft_packs_enabled: bool = true) -> void:
 	_state = _fresh()
 
 static func _fresh() -> Dictionary:
-	return {"version": VERSION, "crystals": 0, "mastery": {}, "unlocks": [], "equipped_packs": [], "total_runs": 0, "wins": 0, "receipts": []}
+	return {"version": VERSION, "crystals": 0, "mastery": {}, "unlocks": [], "equipped_packs": [], "total_runs": 0, "wins": 0, "receipts": [], "career": Career.fresh()}
 
 static func _valid_id(id: String, limit: int = 90) -> bool:
 	if id.is_empty() or id.length() > limit:
@@ -100,7 +102,7 @@ static func reward_for(receipt: Dictionary) -> Dictionary:
 	if difficulty < 1 or difficulty > 4:
 		return {"ok": false, "error": "invalid_difficulty"}
 	var wave_count: Variant = receipt.get("waves_cleared", receipt.get("wave", -1))
-	var limit: int = 15 if mode == "quick" else (30 if mode == "classic" else 1000)
+	var limit: int = 15 if mode == "quick" else (30 if mode == "classic" else MAX_WALLET)
 	if not _whole(wave_count, limit):
 		return {"ok": false, "error": "invalid_waves"}
 	var waves: int = int(wave_count)
@@ -112,11 +114,12 @@ static func reward_for(receipt: Dictionary) -> Dictionary:
 	if waves == 0:
 		return {"ok": false, "error": "no_progress"}
 	var won: bool = outcome == "win"
-	var milestones: int = floori(waves / 5.0)
+	var paid_waves: int = mini(waves, MAX_PAID_ENDLESS_WAVES) if mode == "endless" else waves
+	var milestones: int = floori(paid_waves / 5.0)
 	var difficulty_factor: float = DIFFICULTY_FACTORS[difficulty - 1]
-	var crystals: int = roundi((2 * waves + milestones + (6 if won else 0)) * difficulty_factor)
-	var xp: int = roundi((28 * waves + milestones * 20 + (110 if won else 0)) * difficulty_factor)
-	return {"ok": true, "run_id": id, "boss": boss, "waves_cleared": waves, "won": won, "crystals": crystals, "xp": xp}
+	var crystals: int = roundi((2 * paid_waves + milestones + (6 if won else 0)) * difficulty_factor)
+	var xp: int = roundi((28 * paid_waves + milestones * 20 + (110 if won else 0)) * difficulty_factor)
+	return {"ok": true, "run_id": id, "boss": boss, "waves_cleared": waves, "won": won, "mode": mode, "difficulty": difficulty, "crystals": crystals, "xp": xp}
 
 func _read_disk() -> Dictionary:
 	if not _valid_path():
@@ -177,6 +180,10 @@ func _read_disk() -> Dictionary:
 				return {"ok": false, "error": "profile_unreadable"}
 			row[field] = int(number)
 		state.mastery[boss] = row
+	var career: Dictionary = Career.normalize(raw.get("career", {}))
+	if career.is_empty():
+		return {"ok": false, "error": "profile_unreadable"}
+	state["career"] = career
 	# Reading never saves, repairs or deletes an existing file, including one from a future version.
 	return {"ok": true, "profile": state}
 
@@ -187,16 +194,24 @@ func load_from_disk() -> Dictionary:
 		_state = disk.profile
 	return summary()
 
-func summary() -> Dictionary:
+static func _mastery_summary(raw: Dictionary) -> Dictionary:
 	var values: Dictionary = {}
 	for hero: Dictionary in Catalog.roster():
 		var id: String = str(hero.id)
-		var mastery: Dictionary = _state.mastery.get(id, {})
+		var mastery: Dictionary = raw.get(id, {})
 		var xp: int = int(mastery.get("xp", 0))
 		var level: int = mastery_level(xp)
 		var floor_xp: int = xp_for_level(level)
+		var milestone: Dictionary = Career.mastery_milestone(id, level)
+		var next_level: int = int(milestone.next_level)
+		milestone["xp_to_title"] = maxi(0, xp_for_level(next_level) - xp) if next_level > 0 else 0
 		values[id] = {"xp": xp, "level": level, "runs": int(mastery.get("runs", 0)), "best_wave": int(mastery.get("best_wave", 0)),
-			"xp_in_level": xp - floor_xp, "xp_to_next": maxi(0, xp_for_level(level + 1) - xp) if level < MAX_LEVEL else 0}
+			"xp_in_level": xp - floor_xp, "xp_to_next": maxi(0, xp_for_level(level + 1) - xp) if level < MAX_LEVEL else 0,
+			"milestone": milestone}
+	return values
+
+func summary() -> Dictionary:
+	var values: Dictionary = _mastery_summary(_state.mastery)
 	var goods: Array[Dictionary] = read_meta_catalog(_draft_packs_enabled)
 	for item: Dictionary in goods:
 		item["unlocked"] = is_unlocked(str(item.id))
@@ -209,6 +224,7 @@ func summary() -> Dictionary:
 		"unlocks": (_state.unlocks as Array).duplicate(), "equipped_packs": draft_unlocks(), "total_runs": int(_state.total_runs),
 		"wins": int(_state.wins), "catalog": goods, "read_error": _read_error,
 		"nightmare_unlocked": difficulty_unlocked,
+		"career": Career.summarize(_state, values),
 		"unlocked_difficulties": [1, 2, 3, 4] if difficulty_unlocked else [1, 2, 3],
 	}
 
@@ -367,6 +383,11 @@ func award_run(receipt: Dictionary) -> Dictionary:
 	if (candidate.receipts as Array).size() >= MAX_RECEIPTS:
 		DirAccess.remove_absolute(lock_path)
 		return {"ok": false, "error": "receipt_history_full"}
+	var before_goals: Dictionary = Career.summarize(candidate, _mastery_summary(candidate.mastery))
+	var earned_before: Dictionary = {}
+	for goal: Dictionary in before_goals.achievements:
+		if bool(goal.unlocked):
+			earned_before[str(goal.id)] = true
 	var id: String = str(reward.boss)
 	var progress: Dictionary = candidate.mastery.get(id, {"xp": 0, "runs": 0, "best_wave": 0})
 	var previous: int = int(progress.get("xp", 0))
@@ -381,6 +402,13 @@ func award_run(receipt: Dictionary) -> Dictionary:
 		if not candidate.unlocks.has("difficulty.nightmare"):
 			candidate.unlocks.append("difficulty.nightmare")
 			reward["new_unlocks"] = ["difficulty.nightmare"]
+	Career.record(candidate.career, reward, receipt)
+	var earned_now: Array[Dictionary] = []
+	var after_goals: Dictionary = Career.summarize(candidate, _mastery_summary(candidate.mastery))
+	for goal: Dictionary in after_goals.achievements:
+		if bool(goal.unlocked) and not earned_before.has(str(goal.id)):
+			earned_now.append({"id": str(goal.id), "name": str(goal.name)})
+	reward["new_achievements"] = earned_now
 	candidate.receipts.append(str(reward.run_id))
 	var written: bool = _write_locked(candidate)
 	DirAccess.remove_absolute(lock_path)

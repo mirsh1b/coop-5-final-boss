@@ -22,6 +22,7 @@ class Dummy extends Node3D:
 var arena: Node3D
 var host: Node3D
 var frames: Array[String] = []
+var casts: Array[String] = []
 var counters: Array[Dictionary] = [{}, {}]
 var sequences: Array[int] = [0, 0]
 var errors: Array[String] = []
@@ -43,7 +44,10 @@ func _run() -> void:
 	floor_body.position.y = -.4
 	host = Combat.new()
 	arena.add_child(host)
-	host.combat_event.connect(func(e: Dictionary) -> void: frames.append(str(e.get("kind", ""))))
+	host.combat_event.connect(func(e: Dictionary) -> void:
+		frames.append(str(e.get("kind", "")))
+		if e.get("kind") == "cast":
+			casts.append(str(e.get("style", ""))))
 	await _setup()
 
 	var baseline: Dummy = _dummy(Vector3(-3, 0, 6.9))
@@ -104,18 +108,66 @@ func _run() -> void:
 	await _steps(40)
 	_check(int(host.snapshot().minion_counts[1]) == 1 and str(host.minions[0].kind) == "titan" and in_arrival.blows > 0, "same Q now summons one guardian and delivers the real arrival hit")
 	in_arrival.queue_free()
+	for variant: Array in [
+		["vulkan", "forge_breath", "e", "breath", "cone"],
+		["mortis", "borrowed_breath", "e", "drain", "heal"],
+		["gromm", "siege_anchor", "e", "tail", "circle"],
+		["gromm", "rolling_quarry", "q", "lava_ring", "pulses"],
+		["zevron", "grounded_step", "q", "quake", "circle"],
+		["zevron", "sky_needle", "special", "fire_wave", "line"],
+		["drakar", "embers_nest", "e", "lava_ring", "pulses"],
+		["drakar", "sun_spear", "special", "fire_wave", "line"],
+		["glups", "silt_field", "q", "lava_ring", "pulses"],
+		["glups", "borrowed_bubbles", "e", "drain", "heal"],
+	]:
+		await _exercise_swap(variant)
 	if errors.is_empty():
-		print("Combat progression PASS: selected cards %.1f→%.1f actual melee damage, HP proportion preserved, early growth + full form, right-click area vs projectile, five summons vs a real guardian" % [base_damage, next_damage])
+		print("Combat progression PASS: selected cards %.1f→%.1f actual melee damage, HP proportion preserved, early growth + full form, right-click area vs projectile, five summons vs a real guardian; 10 further variants tested by movement, hit pattern and healing" % [base_damage, next_damage])
 	else:
 		for error: String in errors:
 			push_error(error)
 	quit(0 if errors.is_empty() else 1)
 
-func _setup() -> void:
-	host.setup(ROSTER, true, 0)
+func _exercise_swap(row: Array) -> void:
+	var hero: String = row[0]
+	var id: String = "mutation." + str(row[1])
+	var slot: String = row[2]
+	var style: String = row[3]
+	var outcome: String = row[4]
+	await _setup({0: {"boss": hero}, 1: {"boss": "vulkan" if hero != "vulkan" else "mortis"}})
+	var build: Build = Build.new(hero)
+	_check(build.apply_upgrade(id, 8), id + " applied")
+	host.set_player_build(0, build.snapshot())
+	var before: Dictionary = host.boss_stats(0)
+	if outcome == "heal":
+		host.damage_player(0, 64)
+		before = host.boss_stats(0)
+	var front_distance: float = 18.0 if outcome == "line" else (12.0 if outcome == "cone" or outcome == "heal" else 10.0)
+	var front: Dummy = _dummy(Vector3(-3, 0, 2.0 + front_distance))
+	var back: Dummy = _dummy(Vector3(-3, 0, -1.6))
+	_send(0, slot)
+	await _steps(225)
+	var after: Dictionary = host.boss_stats(0)
+	_check(casts.has(style), id + " production ability style reached")
+	_check(Vector3(after.pos).distance_to(Vector3(before.pos)) < .25, id + " no unintended lunge/flight")
+	match outcome:
+		"line", "cone":
+			_check(front.blows > 0 and back.blows == 0, id + " forward damage, no hits behind")
+		"heal":
+			_check(front.blows > 0 and float(after.hp) > float(before.hp) + 2.0, id + " selected spell heals after doing actual damage")
+		"circle":
+			_check(back.blows == 1 and front.blows == 0, id + " immediate local circle, no remote hit")
+		"pulses":
+			_check(back.blows >= 3 and front.blows == 0, id + " persistent local pulses")
+	front.queue_free()
+	back.queue_free()
+
+func _setup(lineup: Dictionary = ROSTER) -> void:
+	host.setup(lineup, true, 0)
 	host.configure_seed(404)
 	host.set_active(true)
 	frames.clear()
+	casts.clear()
 	counters = [{}, {}]
 	sequences = [0, 0]
 	await _steps(3)

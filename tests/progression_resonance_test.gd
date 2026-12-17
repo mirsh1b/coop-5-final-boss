@@ -45,7 +45,11 @@ func _initialize() -> void:
 	check((offer.cards as Array).size() == 3, "preview keeps offer protocol intact")
 	for card: Dictionary in offer.cards:
 		check(not str(card.get("effect_text", "")).is_empty(), "every current offer has truthful marginal stats")
-		check((card.get("effects", []) as Array).size() > 0, "structured preview is nonempty")
+		check(not (card.get("effects", []) as Array).is_empty() or not (card.get("ability_change", {}) as Dictionary).is_empty()
+			or not (card.get("relic_change", {}) as Dictionary).is_empty(), "structured preview is an actual stat, matching skill swap, or active relic")
+	var timed: Dictionary = wave.preview_upgrade("relic.black_hole")
+	check(timed.effects.is_empty() and timed.relic_change.id == "black_hole" and str(timed.effect_text).contains("15"),
+		"a periodic relic has an exact interval but no invented immediate stat delta")
 	for definition: Array in [
 		["vulkan", "ember_ledger.crater_seal", "special", "crater_seal", "fire_wave", "lava_ring"],
 		["mortis", "bone_registry.grave_warden", "q", "grave_warden", "skeletons", "titan"],

@@ -5,9 +5,17 @@ signal modal_changed(blocks_input: bool)
 const UiSkin := preload("res://ui/skin.gd")
 const Emblem := preload("res://ui/emblem.gd")
 const CATALOG_PATH := "res://scripts/progression/boss_catalog.gd"
+const GUIDE_PATH := "user://boss_controls_guide.cfg"
+const GUIDE := [
+	["Движение", "WASD · мышь — камера · Space — прыжок · Shift — рывок · колёсико — дистанция камеры"],
+	["Приёмы", "ЛКМ/ПКМ · Q/E · R — личная ульта. Шкалы внизу показывают перезарядку."],
+	["Дуэт", "Когда шкала «Конца света» заполнилась, нажмите T оба в течение трёх секунд."],
+	["Помощь", "Рядом с павшим напарником держите F. На передышке: B — постройки, 1–3 — улучшения."],
+]
 const ABILITIES := [["primary", "ЛКМ", "Атака"], ["special", "ПКМ", "Особая"], ["q", "Q", "Приём I"],
 	["e", "E", "Приём II"], ["ultimate", "R", "Ульта"], ["dash", "SHIFT", "Рывок"]]
 const MODE_LIMIT := {"quick": 15, "classic": 30, "endless": 0}
+const ARENA_TITLE := {"citadel":"Вулканическая цитадель", "frostkeep":"Ледяная крепость"}
 const MODE_TITLE := {"quick": "Быстрый", "classic": "Классика", "endless": "Бесконечный"}
 const RARITIES := {"common": "Обычное", "uncommon": "Необычное", "rare": "Редкое", "epic": "Эпическое", "legendary": "Легендарное"}
 const PHASES := ["", "Фаза I", "Фаза II · Ярость", "Фаза III · Катаклизм"]
@@ -35,15 +43,18 @@ var _wave_info: Label
 var _encounter_label: Label
 var _gold: Label
 var _boosts: Label
+var _power: Label
 var _minions: Label
 var _help: Label
 var _build_hint: Label
 var _pair_bar: ProgressBar
 var _pair_status: Label
 var _network: Label
+var _guide: CenterContainer
 var _reticle: Control
 var _combo_line: Label
 var _modal_note: Label
+var _draft_shop_button: Button
 var _hero_widgets: Array[Dictionary] = []
 var _skills: Dictionary = {}
 var _catalog: Script
@@ -56,6 +67,10 @@ var _players: Dictionary = {}
 var _draft: Dictionary = {}
 var _result: Dictionary = {}
 var _lookup_cache: Dictionary = {}
+var _ability_labels: Dictionary = {}
+var _upgrade_labels: Dictionary = {}
+var _relic_labels: Dictionary = {}
+var _local_build: Dictionary = {}
 var _pending_pick := ""
 var _last_pick := ""
 var _used_default := false
@@ -74,12 +89,19 @@ var _combo_until := 0
 var _local_reward: Dictionary = {}
 var _shop_pending: Dictionary = {}
 var _stats_widgets: Array[Dictionary] = []
+var _reduced_motion := false
+var _guide_seen := false
+var _guide_started := 0
+var _guide_saved := false
 
 
 func _ready() -> void:
 	process_mode = Node.PROCESS_MODE_ALWAYS
 	_catalog = load(CATALOG_PATH) if ResourceLoader.exists(CATALOG_PATH) else null
 	_create_ui()
+	var prefs := ConfigFile.new()
+	if prefs.load(GUIDE_PATH) == OK:
+		_guide_seen = bool(prefs.get_value("controls", "primer_seen", false))
 	set_hud_visible(false)
 	Lan.match_started.connect(start_match)
 	Lan.lobby_returned.connect(_closed)
@@ -89,6 +111,7 @@ func _ready() -> void:
 	Lan.offer_acknowledged.connect(_acknowledge)
 	Lan.match_ended.connect(show_result)
 	Lan.seat_status_changed.connect(_seat_changed)
+	Lan.world_readiness_changed.connect(_world_status_changed)
 	Lan.connection_status_changed.connect(_status_changed)
 	_surface.resized.connect(_refit)
 
@@ -108,6 +131,10 @@ func set_hud_visible(enabled: bool) -> void:
 			_refresh_modal()
 
 
+func apply_preferences(settings: Dictionary) -> void:
+	_reduced_motion = bool(settings.get("reduced_motion", false))
+
+
 func blocks_gameplay_input() -> bool:
 	return _active and not _showing_modal.is_empty()
 
@@ -121,6 +148,7 @@ func start_match(config: Dictionary) -> void:
 	_draft = {}
 	_result = {}
 	_local_reward = {}
+	_local_build = {}
 	_shop_pending = {}
 	_stats_widgets.clear()
 	_model = {}
@@ -133,6 +161,9 @@ func start_match(config: Dictionary) -> void:
 	_chosen_panel = ""
 	_offline = not Lan.seat_connected(1)
 	_boot_targets = true
+	_guide_started = 0
+	_guide_saved = false
+	_guide.hide()
 	_event_seen.clear()
 	_combo_until = 0
 	_combo_line.hide()
@@ -226,6 +257,11 @@ func _seat_changed(_seat: int, _connected: bool) -> void:
 		_refresh_modal()
 
 
+func _world_status_changed(_seat: int, _ready: bool) -> void:
+	if _active:
+		_draw_readings()
+
+
 func _status_changed(code: String, detail: String) -> void:
 	_connection_code = code
 	_connection_detail = detail
@@ -294,18 +330,22 @@ func _create_ui() -> void:
 	var right := UiSkin.column(4)
 	_gold = UiSkin.label("0 золота", 16, UiSkin.GOLD)
 	_boosts = UiSkin.label("", 13, UiSkin.DIM)
+	_power = UiSkin.label("", 13, UiSkin.TEAL, true)
+	_power.visible = false
 	_build_hint = UiSkin.label("", 13, UiSkin.TEAL)
 	_gold.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
 	_boosts.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
+	_power.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
 	_build_hint.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
 	right.add_child(_gold)
 	right.add_child(_boosts)
+	right.add_child(_power)
 	right.add_child(_build_hint)
 	var treasury := UiSkin.card(right, Color("#181528e6"), Color("#7c6259"), 8, 2)
 	treasury.set_anchors_and_offsets_preset(Control.PRESET_TOP_RIGHT)
 	treasury.offset_top = 108
 	treasury.offset_right = -17
-	treasury.offset_left = -174
+	treasury.offset_left = -198
 	_main.add_child(treasury)
 
 	_network = UiSkin.outlined(UiSkin.label("", 16, UiSkin.CINDER), 6)
@@ -313,6 +353,22 @@ func _create_ui() -> void:
 	_network.set_anchors_and_offsets_preset(Control.PRESET_TOP_WIDE)
 	_network.offset_top = 118
 	_main.add_child(_network)
+
+	_guide = CenterContainer.new()
+	_guide.set_anchors_and_offsets_preset(Control.PRESET_TOP_WIDE)
+	_guide.offset_top = 127
+	_guide.offset_left = 174
+	_guide.offset_right = -198
+	_main.add_child(_guide)
+	var primer := UiSkin.column(3)
+	var primer_title := UiSkin.label("Ваша цель — защитить трон вдвоём", 15, UiSkin.GOLD, true)
+	primer_title.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	primer.add_child(primer_title)
+	var primer_keys := UiSkin.label("WASD · ЛКМ — удар · Shift — рывок · F1 — управление", 13, UiSkin.PAPER, true)
+	primer_keys.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	primer.add_child(primer_keys)
+	_guide.add_child(UiSkin.card(primer, Color("#171425ef"), Color("#94745d"), 8, 3))
+	_guide.hide()
 
 	var foot := UiSkin.column(4)
 	var bottom := CenterContainer.new()
@@ -445,6 +501,22 @@ func _lookup(id: String) -> Dictionary:
 	return _lookup_cache[id]
 
 
+func _ability_label(boss: String, slot: String, variant: String, fallback: String, info: Dictionary) -> String:
+	var key := "%s/%s/%s" % [boss, slot, variant]
+	if not _ability_labels.has(key):
+		var supplied: Dictionary = _catalog.get_ability(boss, slot, variant) if _catalog else {}
+		var ability: Dictionary = info.get("abilities", {}).get(slot, {})
+		_ability_labels[key] = str(supplied.get("label", ability.get("label", info.get("ability_names", {}).get(slot, fallback))))
+	return str(_ability_labels[key])
+
+
+func _upgrade_label(id: String) -> String:
+	if not _upgrade_labels.has(id):
+		var entry: Dictionary = _catalog.get_upgrade(id) if _catalog else {}
+		_upgrade_labels[id] = str(entry.get("name", "Временное усиление"))
+	return str(_upgrade_labels[id])
+
+
 func _state(seat: int) -> Dictionary:
 	var found: Dictionary = _players.get(seat, _players.get(str(seat), {}))
 	if found.is_empty():
@@ -477,15 +549,17 @@ func _draw_readings() -> void:
 			controls.bar.value = controls.target
 
 	var player := _state(_local_seat)
-	var mine := _lookup(str(player.get("boss", player.get("hero", ""))))
-	var names: Dictionary = mine.get("ability_names", {})
-	var abilities: Dictionary = mine.get("abilities", {})
+	var boss := str(player.get("boss", player.get("hero", "")))
+	var mine := _lookup(boss)
+	var builds: Dictionary = _model.get("builds", _waves.get("builds", {}))
+	_local_build = builds.get(_local_seat, builds.get(str(_local_seat), player.get("build", {})))
+	var variants: Dictionary = _local_build.get("variants", player.get("variants", {}))
 	var left: Dictionary = player.get("cooldown_seconds", {})
 	var load: Dictionary = player.get("cooldowns", {})
 	for id: String in _skills:
 		var skill: Dictionary = _skills[id]
-		var ability: Dictionary = abilities.get(id, {})
-		skill.name.text = str(names.get(id, ability.get("name", skill.base)))
+		var variant := str(variants.get(id, ""))
+		skill.name.text = _ability_label(boss, id, variant, str(skill.base), mine)
 		var frac := clampf(float(load.get(id, .0)), .0, 1.0)
 		skill.target = frac
 		var t := float(left.get(id, .0))
@@ -515,11 +589,19 @@ func _draw_readings() -> void:
 
 	var gold := int(_economy.get("team_gold", _economy.get("gold", _model.get("team_gold", 0))))
 	_gold.text = "%d золота" % gold
-	var builds: Dictionary = _model.get("builds", _waves.get("builds", {}))
-	var build: Dictionary = builds.get(_local_seat, builds.get(str(_local_seat), player.get("build", {})))
-	var perks: Variant = player.get("upgrades", build.get("upgrades", []))
-	var boost_count := int(player.get("upgrades_count", build.get("picks", perks.size() if perks is Array or perks is Dictionary else 0)))
+	var perks: Variant = player.get("upgrades", _local_build.get("upgrades", []))
+	var boost_count := int(player.get("upgrades_count", _local_build.get("picks", perks.size() if perks is Array or perks is Dictionary else 0)))
 	_boosts.text = "Усилений: %d" % boost_count
+	var links: Array = _local_build.get("resonances", [])
+	var boon_value: Variant = _local_build.get("active_boon", "")
+	var boon := str(boon_value.get("id", "")) if boon_value is Dictionary else (str(boon_value) if boon_value is String else "")
+	if not boon.is_empty():
+		_power.text = "Дар: " + _upgrade_label(boon)
+	elif not links.is_empty() and links[0] is Dictionary:
+		_power.text = "Связка: " + str(links[0].get("name", ""))
+	else:
+		_power.text = ""
+	_power.visible = not _power.text.is_empty()
 	var counts: Dictionary = _combat.get("minion_counts", {})
 	var minion_count: Variant = counts.get(_local_seat, player.get("minion_count", player.get("minions", _combat.get("minion_count", 0))))
 	if minion_count is Array or minion_count is Dictionary:
@@ -532,8 +614,15 @@ func _draw_readings() -> void:
 		_update_stats_widgets()
 	_build_hint.text = "B · Постройки" if _construction_available() else ""
 	_build_hint.visible = not _build_hint.text.is_empty()
-	_network.text = "" if not _offline else ("Напарник потерял связь" if Lan.is_host() else _connection_detail)
+	if _offline:
+		_network.text = "Напарник потерял связь" if Lan.is_host() else _connection_detail
+	elif not Lan.world_pair_ready():
+		_network.text = "Напарник загружает арену…" if Lan.is_world_ready(_local_seat) else "Загружаем арену…"
+	else:
+		_network.text = ""
 	_network.visible = not _network.text.is_empty() and not _overlay.visible
+	if Lan.world_pair_ready() and phase in ["wave", "endless"] and wave == 1 and not _guide_seen and _guide_started == 0:
+		_guide_started = Time.get_ticks_msec()
 	var power := clampf(float(_combat.get("destruction", _model.get("destruction", 0.0))), 0, 1)
 	_pair_bar.value = power
 	var timer := float(_combat.get("pair_window", 0))
@@ -559,7 +648,15 @@ func _draw_readings() -> void:
 func _process(delta: float) -> void:
 	if not _active:
 		return
-	var a := 1.0 - exp(-delta * 15.0)
+	var a := 1.0 if _reduced_motion else 1.0 - exp(-delta * 15.0)
+	var guide_elapsed := Time.get_ticks_msec() - _guide_started
+	_guide.visible = _guide_started > 0 and guide_elapsed < 9200 and _showing_modal.is_empty() and Lan.world_pair_ready()
+	if _guide.visible and guide_elapsed > 2800 and not _guide_saved:
+		_guide_saved = true
+		_guide_seen = true
+		var prefs := ConfigFile.new()
+		prefs.set_value("controls", "primer_seen", true)
+		prefs.save(GUIDE_PATH)
 	for hero: Dictionary in _hero_widgets:
 		hero.bar.value = lerpf(float(hero.bar.value), float(hero.target), a)
 	for label: Dictionary in _skills.values():
@@ -614,6 +711,8 @@ func _refresh_modal() -> void:
 			identity += str(_result.get("match_id", ""))
 		"build":
 			identity += str(_economy.get("team_gold", _economy.get("gold", 0))) + str(buildings()) + str(_shop_pending.get("id", ""))
+	if is_instance_valid(_draft_shop_button):
+		_draft_shop_button.visible = next == "draft" and _construction_available()
 	if identity == _modal_id:
 		return
 	var previous := _showing_modal
@@ -638,6 +737,7 @@ func _refresh_modal() -> void:
 		_panel.remove_child(child)
 		child.queue_free()
 	_modal_note = null
+	_draft_shop_button = null
 	_stats_widgets.clear()
 	if not blocks:
 		return
@@ -649,6 +749,7 @@ func _refresh_modal() -> void:
 		"result": _result_panel()
 		"build": _build_panel()
 		"leave": _leave_panel()
+		"controls": _control_panel()
 		_: _pause_panel()
 	if previous != next:
 		_focus_dialog.call_deferred()
@@ -688,8 +789,9 @@ func _draft_panel() -> void:
 		var cards: Array = _draft.get("cards", [])
 		for i in range(mini(3, cards.size())):
 			grid.add_child(_upgrade_card(cards[i], i))
-	if _construction_available():
-		_panel.add_child(UiSkin.button("Постройки [B]", _set_panel.bind("build")))
+	_draft_shop_button = UiSkin.button("Постройки [B]", _set_panel.bind("build"))
+	_draft_shop_button.visible = _construction_available()
+	_panel.add_child(_draft_shop_button)
 	_modal_note = UiSkin.label("", 15, UiSkin.GOLD, true)
 	_panel.add_child(_modal_note)
 	_update_note()
@@ -797,9 +899,20 @@ func _pause_panel() -> void:
 	_panel.add_child(UiSkin.label("WASD движение · мышь камера · ЛКМ/ПКМ атаки · Q E способности · R ульта · Shift рывок · Space прыжок · F возродить · T совместная ульта", 15, UiSkin.PAPER, true))
 	_panel.add_child(UiSkin.button("Продолжить", _set_panel.bind(""), true))
 	_panel.add_child(UiSkin.button("Характеристики", _set_panel.bind("stats")))
+	_panel.add_child(UiSkin.button("Управление [F1]", _set_panel.bind("controls")))
 	if _construction_available():
 		_panel.add_child(UiSkin.button("Постройки", _set_panel.bind("build")))
 	_panel.add_child(UiSkin.button("Покинуть забег", _set_panel.bind("leave")))
+
+
+func _control_panel() -> void:
+	_panel_heading("ПАМЯТКА БОССА", "Управление", "Памятка открыта только у вас. Бой на стороне напарника продолжается.")
+	for item: Array in GUIDE:
+		var section := UiSkin.column(2)
+		section.add_child(UiSkin.title(item[0], 19, UiSkin.GOLD))
+		section.add_child(UiSkin.label(item[1], 15, UiSkin.PAPER, true))
+		_panel.add_child(section)
+	_panel.add_child(UiSkin.button("Закрыть [F1]", _set_panel.bind(""), true))
 
 
 func _leave_panel() -> void:
@@ -849,8 +962,39 @@ func _update_stats_widgets() -> void:
 
 func _stats_panel() -> void:
 	_panel_heading("ЛЕТОПИСЬ ДУЭТА", "Характеристики", "У каждого босса свой вклад в оборону трона.")
+	var form := str(_local_build.get("form_name", ""))
+	if not form.is_empty():
+		_panel.add_child(UiSkin.tag(form, UiSkin.TEAL))
+	var resonance_rows: Array = _local_build.get("resonances", [])
+	for link: Variant in resonance_rows.slice(0, 3):
+		if link is Dictionary:
+			_panel.add_child(UiSkin.label("%s · %s" % [str(link.get("name", "")), str(link.get("description", ""))], 15, UiSkin.TEAL, true))
+	var relics := _visible_relics()
+	if not relics.is_empty():
+		_panel.add_child(UiSkin.title("Активные реликвии", 21))
+		for relic: Dictionary in relics:
+			_panel.add_child(UiSkin.label("%s · %s" % [relic.name, relic.summary], 15, UiSkin.PAPER, true))
 	_stats_table(_players, true)
 	_panel.add_child(UiSkin.button("Вернуться в бой [TAB]", _set_panel.bind(""), true))
+
+
+func _visible_relics() -> Array[Dictionary]:
+	var selected: Array[Dictionary] = []
+	var claims: Variant = _local_build.get("relics", [])
+	if not _catalog or not claims is Array:
+		return selected
+	for value: Variant in claims.slice(0, 5):
+		if not value is String:
+			continue
+		var id := String(value).trim_prefix("relic.")
+		if not _relic_labels.has(id):
+			var catalogue: Dictionary = _catalog.get_relic(id) if _catalog.has_method("get_relic") else {}
+			var upgrade: Dictionary = _catalog.get_upgrade("relic." + id)
+			var title := str(upgrade.get("name", ""))
+			_relic_labels[id] = {"name": title, "summary": str(catalogue.get("summary", upgrade.get("description", "")))} if not title.is_empty() else {}
+		if not _relic_labels[id].is_empty():
+			selected.append(_relic_labels[id])
+	return selected
 
 
 func _result_panel() -> void:
@@ -860,6 +1004,8 @@ func _result_panel() -> void:
 	var setting := str(MODE_TITLE.get(_result.get("mode", _config.get("mode", "quick")), "Локальный забег"))
 	_panel_heading("ИТОГИ ОСАДЫ", ("Забег окончен" if bool(_result.get("retired", false)) else ("Трон выстоял" if win else "Трон пал")),
 		"Пройдено волн: %d · %s · %02d:%02d" % [finished, setting, floori(elapsed / 60.0), elapsed % 60])
+	var arena_id := str(_result.get("arena_id", _config.get("arena_id", "citadel")))
+	_panel.add_child(UiSkin.label(str(ARENA_TITLE.get(arena_id, ARENA_TITLE.citadel)), 14, UiSkin.DIM, true))
 	var players: Dictionary = _result.get("players", _result.get("stats", _players))
 	_stats_table(players)
 	var local: Dictionary = players.get(_local_seat, players.get(str(_local_seat), {}))
@@ -869,8 +1015,17 @@ func _result_panel() -> void:
 	var xp := int(_local_reward.get("xp", 0))
 	if xp > 0:
 		_panel.add_child(UiSkin.label("+%d опыта мастерства" % xp, 15, UiSkin.TEAL))
+	var reward_error := str(_local_reward.get("error", ""))
+	if reward_error in ["profile_unreadable", "unsupported_profile", "profile_busy", "write_failed", "receipt_history_full"]:
+		_panel.add_child(UiSkin.label("Не удалось сохранить награду. Существующий профиль не заменён.", 15, UiSkin.CINDER, true))
 	if "difficulty.nightmare" in _local_reward.get("new_unlocks", []):
 		_panel.add_child(UiSkin.label("Открыта кошмарная сложность для вашей комнаты.", 15, UiSkin.GOLD))
+	var earned: Array = _local_reward.get("new_achievements", [])
+	if not earned.is_empty() and earned[0] is Dictionary:
+		var name := str(earned[0].get("name", ""))
+		if earned.size() > 1:
+			name += "  +%d" % (earned.size() - 1)
+		_panel.add_child(UiSkin.label("Новое достижение: " + name, 15, UiSkin.TEAL, true))
 	var row := UiSkin.row()
 	_panel.add_child(row)
 	if Lan.is_host():
@@ -957,6 +1112,8 @@ func _input(event: InputEvent) -> void:
 		if _showing_modal in ["lost", "result", "draft"]:
 			return
 		_set_panel("pause" if _showing_modal.is_empty() else "")
+	elif code == KEY_F1 and _showing_modal in ["", "pause", "controls"]:
+		_set_panel("" if _showing_modal == "controls" else "controls")
 	elif code == KEY_TAB and _showing_modal in ["", "stats"]:
 		_set_panel("stats" if _showing_modal.is_empty() else "")
 	elif code == KEY_B and _construction_available() and _showing_modal in ["", "build", "draft"]:

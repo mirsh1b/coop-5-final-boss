@@ -15,6 +15,9 @@ PROFILES = {
     'archer': (1.72, 4.00, .91),
     'captain': (2.46, 4.19, 1.10),
     'king': (3.68, 4.15, 1.42),
+    'archmage': (2.36, 3.68, 1.22),
+    'paladin': (2.74, 4.06, 1.25),
+    'golem': (2.78, 2.92, 1.14),
 }
 
 SCHEMES = {
@@ -24,6 +27,9 @@ SCHEMES = {
     'archer': ('23342a', '436d4e', '816947', '577c46', '345146', 'd4b276', 'bade72'),
     'captain': ('37212b', '77404b', 'a78d8d', 'b84049', '572d40', 'd6a559', 'ffcf7a'),
     'king': ('352b40', '62586b', 'd4d8d2', '793261', '4b274b', 'ddae50', 'ffcf7a'),
+    'archmage': ('241c44', '533980', '958ab9', '532c80', '38255f', 'e2c691', 'cde8fd'),
+    'paladin': ('424458', '6b7184', 'e1d8bc', '987710', '655c30', 'fff0be', 'fff3aa'),
+    'golem': ('24403f', '375958', '9daba4', '388b87', '235a57', 'a3b493', '93efc9'),
 }
 
 
@@ -32,8 +38,8 @@ class Legionnaire(Humanoid):
     def __init__(self, key: str):
         self.key, self.b, self.rig = key, {}, None
         self.size = PROFILES[key][0] / 1.78
-        self.wide = 1.18 if key == 'shieldbearer' else .89 if key == 'archer' else (
-            1.10 if key in ('captain', 'king') else 1.)
+        self.wide = (1.18 if key=='shieldbearer' else 1.20 if key in ('paladin','golem') else
+                     .89 if key in ('archer','archmage') else 1.10 if key in ('captain','king') else 1.)
         self.add('Root', self.v((0, 0, 0)), self.v((0, 0, .18)))
         self.add('Pelvis', self.v((0, 0, .82)), self.v((0, 0, 1.02)), 'Root')
         self.add('Chest', self.v((0, 0, 1.02)), self.v((0, 0, 1.43)), 'Pelvis')
@@ -267,7 +273,159 @@ def equipment(f,h,key):
 
 
 def forge_actor(f,h,key):
+    if key in CRAFTED_LEGENDS:
+        if key!='golem':
+            boots(f,h)
+        CRAFTED_LEGENDS[key](f,h)
+        return
     boots(f,h)
     upper(f,h,key)
     head(f,h,key)
     equipment(f,h,key)
+
+
+def mage_costume(f,h):
+    # Vest and robe share the rig but not the captain's armor silhouette.
+    shell(f,h,[(.707,0,.022,.141,.125),(.810,0,.030,.227,.156),(.917,0,.025,.231,.161)],
+          7,('cloth','crest_dark','cloth_high'),'Pelvis')
+    shell(f,h,[(.914,0,.03,.228,.160),(1.061,0,.023,.235,.167),(1.204,0,.029,.284,.194),
+               (1.330,0,.027,.265,.158),(1.418,0,.020,.183,.129)],8,
+          ('crest_dark','crest','cloth','cloth_high'),'Chest')
+    shell(f,h,[(.854,0,.021,.247,.184),(.933,0,.021,.243,.170)],9,
+          ('trim','dark_metal','crest_dark'),'Pelvis')
+    plate(f,h,[(-.25,1.334),(0,1.415),(.25,1.334),(.184,1.210),(0,1.122),(-.184,1.210)],
+          -.131,.049,('crest','crest_dark','metal','crest'),'Chest','trim')
+    jewel(f,h,0,-.197,1.255,.082,.092,'Chest')
+    for side,s in [('L',1),('R',-1)]:
+        U='UpperArm.'+side;L='Forearm.'+side;H='Hand.'+side;C='Cape.'+side;F='Flap.'+side
+        a=h.head(U);b=h.head(L);c=h.head(H)
+        f.limb(a,b,h.m(.101),h.m(.073),('crest','crest_dark','cloth_high'),U,7,.91)
+        f.limb(b,c,h.m(.061),h.m(.088),('cloth_high','crest_dark','crest'),L,7,.79)
+        f.orb(c,tuple(h.m(q) for q in (.063,.057,.068)),6,('metal','cloth_high','trim'),H,segments=3)
+        shell(f,h,[(1.35,s*.30,.02,.071,.081),(1.442,s*.287,.043,.054,.080),
+                   (1.492,s*.272,.068,.019,.040)],6,('metal','crest','trim'),U)
+        plate(f,h,[(s*.068,.936),(s*.237,.979),(s*.301,.767),(s*.279,.463),
+                   (s*.189,.286),(s*.066,.433)],-.160,.031,
+              ('crest','cloth_high','crest_dark','crest'),F,'trim')
+        jewel(f,h,s*.155,-.210,.706,.061,.124,F)
+        taper=[(s*.196,.981),(s*.373,.901),(s*.398,.620),(s*.376,.350),
+               (s*.226,.268),(s*.188,.481)]
+        plate(f,h,taper,.185,.041,('crest','crest_dark','cloth_high','crest_dark'),C,'trim',outward=1)
+        f.poly([h.v(p) for p in [(0,.198,1.346),(s*.249,.168,1.379),(s*.364,.294,.971),
+                                   (s*.065,.306,.892)]],'cloth_high',
+               ['Chest','Chest',weight('Chest',C,.74),weight('Chest',C,.53)])
+        curve(f,h,[(s*.157,.233,1.294),(s*.240,.313,1.112),(s*.292,.315,.967)],
+              [.013,.017,.009],'trim',C)
+        curve(f,h,[(s*.069,-.17,1.319),(s*.113,-.237,1.313),(s*.163,-.190,1.286)],
+              [.013,.016,.013],'glyph','Chest')
+    shell(f,h,[(1.437,0,-.002,.092,.116),(1.525,0,-.033,.143,.141),
+               (1.666,0,.012,.155,.130),(1.719,0,.038,.123,.114)],8,
+          ('cloth','crest','void','crest_dark'),'Head')
+    plate(f,h,[(-.123,1.628),(0,1.704),(.123,1.628),(.105,1.501),(0,1.464),(-.105,1.501)],
+          -.119,.018,('void','crest_dark','void'),'Head','metal')
+    for s in (-1,1):
+        plate(f,h,[(s*.024,1.581),(s*.089,1.596),(s*.096,1.578),(s*.031,1.562)],
+              -.149,.012,'glyph','Head')
+    # Wide split hood brim and a sharp crescent silhouette demarcate the warden.
+    f.tube([(h.v((0,.047,1.657)),h.m(.235),h.m(.194)),
+            (h.v((.022,.061,1.714)),h.m(.199),h.m(.166)),
+            (h.v((.081,.078,1.808)),h.m(.123),h.m(.118)),
+            (h.v((.124,.126,1.905)),h.m(.071),h.m(.072)),
+            (h.v((.096,.197,2.015)),h.m(.019),h.m(.022))],
+           9,('crest','crest_dark','metal','trim'),'Head',pi/9,tri=True)
+    jewel(f,h,.057,-.142,1.766,.089,.087,'Head')
+    b='Hand.R';q=h.head(b)/h.size;x=q.x/h.wide;y=q.y;z=q.z
+    curve(f,h,[(x,y-.10,z-.63),(x,y-.11,z-.28),(x,y-.108,z+.268),
+               (x,y-.127,z+.541)],[.035,.030,.032,.037],('wood','dark_metal','trim','crest'),b,7)
+    for s in (-1,1):
+        curve(f,h,[(x+s*.026,y-.114,z+.424),(x+s*.174,y-.129,z+.55),
+                   (x+s*.193,y-.160,z+.745),(x+s*.137,y-.173,z+.854)],
+              [.035,.043,.034,.014],('trim','metal','crest'),b,7)
+        curve(f,h,[(x+s*.137,y-.184,z+.692),(x+s*.101,y-.194,z+.815),
+                   (x+s*.042,y-.188,z+.889)],[.017,.022,.010],'glyph',b)
+    jewel(f,h,x,y-.165,z+.713,.097,.170,b)
+    ob=h.head('Hand.L') / h.size
+    jewel(f,h,ob.x/h.wide,-.11,ob.z+.198,.091,.123,'Hand.L')
+
+
+def paladin_extra(f,h):
+    upper(f,h,'paladin')
+    head(f,h,'paladin')
+    equipment(f,h,'paladin')
+    for side,s in [('L',1),('R',-1)]:
+        U='UpperArm.'+side;C='Cape.'+side
+        plate(f,h,[(s*.209,1.352),(s*.275,1.469),(s*.416,1.505),(s*.504,1.454),
+                   (s*.504,1.362),(s*.401,1.276),(s*.259,1.262)],-.157,.157,('metal','edge','crest'),U,'trim')
+        jewel(f,h,s*.375,-.223,1.394,.063,.054,U)
+        plate(f,h,[(s*.014,1.356),(s*.265,1.377),(s*.360,1.113),(s*.361,.764),
+                   (s*.329,.534),(s*.063,.485),(s*.016,.675)],.210,.057,
+              ('crest_dark','crest','cloth_high','crest'),C,'trim',outward=1)
+        curve(f,h,[(s*.067,.288,1.238),(s*.201,.322,1.109),(s*.271,.310,.926),
+                   (s*.262,.297,.742),(s*.216,.296,.672)],
+              [.021,.022,.022,.019,.015],'trim',C)
+        curve(f,h,[(s*.07,-.136,1.686),(s*.116,-.124,1.776),(s*.161,-.059,1.855),
+                   (s*.190,.034,1.870)],[.019,.030,.028,.009],'trim','Head')
+    jewel(f,h,0,-.182,1.736,.063,.074,'Head')
+    b='Hand.L';q=h.head(b)/h.size;x=q.x/h.wide;y=q.y;z=q.z
+    # A tall ceremonial ward escutcheon, silhouette well separated from common shield.
+    q=[(-.310,.334),(-.219,.464),(0,.497),(.219,.464),(.310,.334),(.310,.013),
+       (.229,-.233),(0,-.433),(-.229,-.233),(-.310,.013)]
+    plate(f,h,[(x+a,z+d) for a,d in q],y-.148,.069,('crest','trim','metal','crest_dark'),b,'trim')
+    q=[(-.231,.288),(0,.370),(.231,.288),(.213,.011),(.143,-.177),(0,-.345),
+       (-.143,-.177),(-.213,.011)]
+    plate(f,h,[(x+a,z+d) for a,d in q],y-.230,.055,
+          ('edge','metal','trim','metal'),b,'trim')
+    for s in (-1,1):
+        curve(f,h,[(x+s*.232,y-.274,z+.312),(x+s*.127,y-.307,z+.256),(x+s*.033,y-.319,z+.104),
+                   (x+s*.119,y-.325,z+.016),(x+s*.172,y-.302,z-.074)],
+              [.017,.022,.023,.022,.017],'glyph',b)
+    jewel(f,h,x,y-.333,z+.103,.096,.166,b,'glyph')
+
+
+def golem_body(f,h):
+    # Squared slabs and a physical lit core, not the player's shale-facet colossus.
+    T=('crest_dark','dark_metal','cloth_high','metal')
+    shell(f,h,[(.648,0,.039,.216,.158),(.777,0,.038,.351,.227),(.908,0,.039,.361,.249),
+               (1.057,0,.04,.264,.192)],7,T,'Pelvis')
+    shell(f,h,[(1.002,0,.030,.260,.204),(1.130,0,.033,.394,.245),
+               (1.340,0,.053,.438,.274),(1.506,0,.071,.319,.229),(1.539,0,.067,.208,.187)],
+          7,T,'Chest')
+    for side,s in [('L',1),('R',-1)]:
+        U='UpperArm.'+side;A='Forearm.'+side;H='Hand.'+side;P='Thigh.'+side;K='Shin.'+side
+        a=h.head(U);b=h.head(A);c=h.head(H)
+        f.limb(a,b,h.m(.164),h.m(.110),T,U,6,.95)
+        f.limb(b,c,h.m(.149),h.m(.132),T,A,6,.94)
+        f.orb(mix(a,b,.48),tuple(h.m(d) for d in (.220,.175,.205)),6,
+              ('metal','cloth_high','dark_metal'),U,pi/6,3)
+        f.orb(c,tuple(h.m(d) for d in (.142,.138,.154)),6,T,H,pi/6,3)
+        mid=mix(b,c,.47)
+        contour_pts=[mix(b,c,.12)+Vector((0,-h.m(.136),h.m(.038))),
+                     mid+Vector((0,-h.m(.151),h.m(.012))),
+                     mix(b,c,.89)+Vector((0,-h.m(.141),h.m(.021)))]
+        f.streak(contour_pts,[h.m(.018),h.m(.025),h.m(.014)],'glyph',A,5)
+        a=h.head(P);b=h.head(K);c=h.head('Foot.'+side)
+        f.limb(a,b,h.m(.135),h.m(.119),T,P,6,.95)
+        f.limb(b,c,h.m(.139),h.m(.105),T,K,6,.92)
+        X=s*.190
+        shell(f,h,[(.005,X,-.09,.128,.185),(.071,X,-.092,.142,.191),
+                   (.149,X,-.039,.121,.131),(.208,X,.003,.094,.098)],7,T,'Foot.'+side)
+        jewel(f,h,X,-.14,.421,.074,.104,K)
+        plate(f,h,[(s*.059,1.182),(s*.284,1.359),(s*.383,1.379),(s*.409,1.275),
+                   (s*.318,1.039),(s*.129,1.003)],-.182,.081,T,'Chest','metal')
+        curve(f,h,[(s*.074,.289,1.092),(s*.223,.334,1.203),(s*.276,.288,1.350)],
+              [.023,.030,.016],'glyph','Chest',5)
+        curve(f,h,[(s*.269,-.231,1.356),(s*.311,-.303,1.294),(s*.268,-.308,1.216),
+                   (s*.211,-.323,1.195)],.027,'crest','Chest')
+    jewel(f,h,0,-.285,1.203,.151,.181,'Chest')
+    jewel(f,h,0,.279,1.289,.105,.098,'Chest','crest')
+    shell(f,h,[(1.523,0,.045,.151,.134),(1.571,0,.031,.222,.171),
+               (1.712,0,.040,.236,.182),(1.796,0,.043,.171,.146),(1.815,0,.039,.115,.123)],
+          6,('metal','dark_metal','crest_dark','metal'),'Head')
+    for s in (-1,1):
+        plate(f,h,[(s*.028,1.737),(s*.170,1.753),(s*.211,1.689),(s*.150,1.614),
+                   (s*.024,1.617)],-.136,.059,('dark_metal','crest','cloth_high'),'Head','metal')
+        plate(f,h,[(s*.046,1.686),(s*.149,1.702),(s*.157,1.672),(s*.058,1.653)],
+              -.196,.023,'glyph','Head')
+
+
+CRAFTED_LEGENDS={'archmage':mage_costume,'paladin':paladin_extra,'golem':golem_body}

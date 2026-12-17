@@ -1,0 +1,52 @@
+{
+  "version": 1,
+  "relics": {
+    "frost_heart": {
+      "id": "frost_heart",
+      "kind": "hit_status",
+      "status": "slow",
+      "summary": "Удары без другого эффекта замедляют"
+    },
+    "funeral_knell": {
+      "id": "funeral_knell",
+      "kind": "kill_burst",
+      "interval": 0.9,
+      "radius": 4.8,
+      "damage": 36.0,
+      "force": 5.0,
+      "status": "mark",
+      "element": "bone",
+      "summary": "Убийство даёт один взрыв без цепного повтора"
+    },
+    "crimson_harvest": {
+      "id": "crimson_harvest",
+      "kind": "kill_growth",
+      "kills": 20,
+      "health": 18.0,
+      "max_triggers": 7,
+      "summary": "+18 к пределу HP за 20 убийств, до +126"
+    },
+    "black_hole": {
+      "id": "black_hole",
+      "kind": "timed_pull",
+      "interval": 15.0,
+      "radius": 10.6,
+      "force": 9.1,
+      "element": "bone",
+      "summary": "Собирает видимых врагов раз в 15 боевых секунд"
+    },
+    "apocalypse": {
+      "id": "apocalypse",
+      "kind": "timed_meteor",
+      "interval": 30.0,
+      "search_radius": 26.0,
+      "radius": 7.7,
+      "damage": 118.0,
+      "delay": 0.72,
+      "force": 11.0,
+      "status": "burn",
+      "element": "fire",
+      "summary": "Метеор ищет плотную группу раз в 30 боевых секунд"
+    }
+  }
+}

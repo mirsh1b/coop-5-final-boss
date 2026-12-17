@@ -12,6 +12,8 @@ var damage_numbers: bool = true
 var reduced_motion: bool = false
 var shake: float = 0.0
 var shake_clock: float = 0.0
+var lifeline: MeshInstance3D
+var legend_pause: float = 0.0
 
 func clear() -> void:
 	for item: Dictionary in items:
@@ -21,6 +23,9 @@ func clear() -> void:
 	items.clear()
 	shots.clear()
 	shake = 0.0
+	legend_pause = 0.0
+	if is_instance_valid(lifeline):
+		lifeline.hide()
 
 func color(element: String) -> Color:
 	return COLORS.get(element, COLORS["neutral"])
@@ -79,18 +84,32 @@ func play_event(event: Dictionary, slot: int, local_position: Vector3, age: floa
 				_meteor(at, tone, radius, falling_for, age)
 		"pulse", "phase", "pair_combo", "revive", "dash":
 			var big: bool = kind == "phase" or kind == "pair_combo"
+			if big or (kind == "pulse" and radius >= 8.0 and age < 0.28):
+				_fractures(at, tone, radius, 1.58 if big else 0.83)
+			if kind == "dash" and not reduced_motion:
+				_beam(at + Vector3.UP * 0.68, at - heading * 2.85 + Vector3.UP * 0.92, tone, 0.64)
 			_ring(at, tone, radius, 0.62 if big else 0.36, false)
 			if big or kind == "revive":
 				_ring(at + Vector3.UP * 0.24, tone.lightened(0.41), radius * 0.73, 0.87, false)
 				_glyph_beacon(at, tone, radius * 0.42, 0.75 if big else 0.61)
 			_sparks(at + Vector3.UP * 0.48, tone, 19 if big else 8, radius * (0.82 if big else 1.13))
+		"legend_down":
+			_ring(at, Color("#ffdc90"), radius, 0.84, false)
+			_ring(at + Vector3.UP * 0.3, Color("#d4ac62"), radius * 0.78, 1.16, false)
+			_fractures(at, Color("#ffc468"), radius, 1.22)
+			_sparks(at + Vector3.UP * 1.3, Color("#ffd993"), 24, 5.5)
+			if not reduced_motion and local_position.distance_to(at) < 29.0:
+				legend_pause = 0.39
+		"land":
+			_sparks(at + Vector3.UP * 0.12, tone.darkened(0.12), 6, radius * 1.12)
 		"beam":
 			_beam(at, event.get("end", at), tone, float(event.get("width", 0.33)))
 		"hit", "player_hit":
 			var critical: bool = bool(event.get("critical", false))
 			if critical:
 				tone = Color("#ffe492")
-			_sparks(at + Vector3.UP * 1.0, tone, 8 if critical else 4, 2.8)
+			if not bool(event.get("periodic",false)):
+				_sparks(at + Vector3.UP * 1.0, tone, 8 if critical else 4, 2.8)
 			if damage_numbers and (kind == "hit" or source == slot) and local_position.distance_to(at) < 32.0:
 				_number(at, float(event.get("amount", 0.0)), tone if critical else Color("#fff7dc"), critical,
 					int(event.get("target", -1 if kind == "hit" else -9 - source)))
@@ -116,11 +135,15 @@ func play_event(event: Dictionary, slot: int, local_position: Vector3, age: floa
 			if local_position.distance_to(at) < radius + 14.0:
 				shake = maxf(shake, 0.41 if kind == "phase" else 0.57)
 		"hit", "slash", "player_hit":
-			if source == slot:
-				shake = maxf(shake, 0.14 if kind != "player_hit" else 0.27)
+			if source == slot and not bool(event.get("periodic",false)) and (kind != "hit" or local_position.distance_to(at) < 11.5):
+				shake = maxf(shake, (0.12 if kind != "player_hit" else 0.27))
 		"pulse":
 			if source == slot:
 				shake = maxf(shake, minf(radius * 0.024, 0.42))
+
+func camera_cadence() -> float:
+	# Purely presentation: input, timers, hit windows and ENet clocks continue normally.
+	return 0.62 + (1.0 - minf(1.0, legend_pause * 2.56)) * 0.38 if legend_pause > 0.0 and not reduced_motion else 1.0
 
 func camera_offset(delta: float) -> Vector3:
 	shake_clock += delta
@@ -130,13 +153,15 @@ func camera_offset(delta: float) -> Vector3:
 	return Vector3(sin(shake_clock * 74.0), sin(shake_clock * 61.0 + 1.9) * 0.67, sin(shake_clock * 48.0) * 0.36) * shake
 
 func _process(delta: float) -> void:
+	legend_pause = maxf(0.0, legend_pause - delta)
 	for index: int in range(items.size() - 1, -1, -1):
 		var item: Dictionary = items[index]
 		var node: Node3D = item.node
 		if not is_instance_valid(node):
 			items.remove_at(index)
 			continue
-		item.age += delta
+		var tick: float = delta * (camera_cadence() if str(item.kind) in ["ring", "beacon", "fracture", "spark"] else 1.0)
+		item.age += tick
 		var progress: float = float(item.age) / float(item.life)
 		if progress >= 1.0:
 			if item.has("projectile"):
@@ -153,8 +178,8 @@ func _process(delta: float) -> void:
 				var pulse: float = 0.60 + 0.27 * sin(progress * TAU * 2.0)
 				_fade(item.material, pulse)
 			"spark":
-				node.position += Vector3(item.velocity) * delta
-				item.velocity += Vector3.DOWN * 11.0 * delta
+				node.position += Vector3(item.velocity) * tick
+				item.velocity += Vector3.DOWN * 11.0 * tick
 				node.scale = Vector3.ONE * (1.0 - progress * 0.8) * float(item.size)
 			"projectile":
 				var bend: Vector3 = Vector3(item.get("steering", Vector3.ZERO))
@@ -167,6 +192,8 @@ func _process(delta: float) -> void:
 				var fade: float = clampf((1.0 - progress) * 3.0, 0.0, 1.0) * (0.18 + 0.09 * sin(progress * TAU * 6.0))
 				_fade(item.material, fade)
 				node.rotation.y += delta * 0.20
+			"footprint", "fracture":
+				_fade(item.material, pow(1.0 - progress, 0.83) * float(item.get("intensity", 0.51)))
 			"field_ornament":
 				var fade: float = clampf((1.0 - progress) * 3.0, 0.0, 1.0) * (0.37 + 0.25 * sin(progress * TAU * 4.0))
 				_fade(item.material, fade)
@@ -208,7 +235,7 @@ func _track(node: Node3D, lifetime: float, kind: String, data: Dictionary = {}) 
 	if items.size() >= FX_BUDGET:
 		var remove: int = 0
 		for index: int in range(items.size()):
-			if str(items[index].kind) in ["spark", "number"]:
+			if str(items[index].kind) in ["spark", "number", "footprint"]:
 				remove = index
 				break
 		var retired: Dictionary = items[remove]
@@ -401,3 +428,71 @@ func _meteor(at: Vector3, tint: Color, radius: float, duration: float, age: floa
 	var trail := _crystal(Vector3(0.0, 0.0, size * 1.55), tint.lightened(0.36), size * 0.49, orb)
 	trail.scale = Vector3(1.0, 1.0, 5.1)
 	_track(orb, maxf(0.04, duration - age), "meteor", {"velocity": velocity})
+
+func footfall(at: Vector3, yaw: float, scale_value: float, hero: String, phase: int) -> void:
+	if not enabled or DisplayServer.get_name() == "headless":
+		return
+	var pigment: String = {"vulkan":"fire","mortis":"bone","gromm":"stone","zevron":"storm","drakar":"fire","glups":"acid"}.get(hero,"neutral")
+	var color_value: Color = color(pigment).darkened(0.41)
+	var life: float = clampf(1.9 + (scale_value - 1.0) * 0.44, 1.8, 3.2)
+	var footprint := ImmediateMesh.new()
+	var width: float = 0.35 * minf(2.68, scale_value)
+	var length: float = 0.62 * minf(2.68, scale_value)
+	footprint.surface_begin(Mesh.PRIMITIVE_TRIANGLES)
+	var design := PackedVector2Array([Vector2(-0.56,-0.62),Vector2(0.55,-0.62),Vector2(0.75,0.23),Vector2(0.52,0.82),Vector2(0.0,0.99),Vector2(-0.52,0.82),Vector2(-0.75,0.23)])
+	for i: int in range(design.size()):
+		var a: Vector2 = design[i]
+		var b: Vector2 = design[(i+1)%design.size()]
+		footprint.surface_add_vertex(Vector3.ZERO)
+		footprint.surface_add_vertex(Vector3(a.x*width,0.0,a.y*length))
+		footprint.surface_add_vertex(Vector3(b.x*width,0.0,b.y*length))
+	footprint.surface_end()
+	var tint := _material(color_value, 0.43, 0.28)
+	var trail := _mesh(Vector3(at.x, maxf(0.057, at.y + 0.038), at.z), footprint, tint)
+	trail.rotation.y = yaw
+	_track(trail, life, "footprint", {"material": tint, "intensity": 0.54 if phase >= 3 else 0.38})
+
+func _fractures(at: Vector3, tint: Color, radius: float, life: float) -> void:
+	var surf := ImmediateMesh.new()
+	surf.surface_begin(Mesh.PRIMITIVE_TRIANGLES)
+	var r: float = clampf(radius, 2.2, 11.5)
+	for spoke: int in range(9):
+		var angle: float = TAU * spoke / 9.0 + sin(at.x * 0.31 + spoke) * 0.21
+		var ray := Vector3(sin(angle),0.0,cos(angle))
+		var side := Vector3(ray.z,0.0,-ray.x)
+		var frontier := ray * (r * 0.13)
+		for segment: int in range(4):
+			var fraction: float = float(segment + 2) / 5.6
+			var jitter: float = sin((spoke + segment + 1) * 3.7) * r * 0.094
+			var tip: Vector3 = ray * r * fraction + side * jitter
+			var a: Vector3 = frontier + side * r * 0.024 * (1.0 - float(segment) * 0.14)
+			var b: Vector3 = frontier - side * r * 0.024 * (1.0 - float(segment) * 0.14)
+			surf.surface_add_vertex(a)
+			surf.surface_add_vertex(b)
+			surf.surface_add_vertex(tip)
+			if segment == 1:
+				surf.surface_add_vertex(frontier)
+				surf.surface_add_vertex(frontier + side * r * 0.038)
+				surf.surface_add_vertex(frontier + (ray * 0.17 + side * 0.13) * r)
+			frontier = tip
+	surf.surface_end()
+	var hot := _material(tint.lightened(0.11), 0.56, 1.56)
+	_track(_mesh(Vector3(at.x,0.083,at.z),surf,hot),life,"fracture",{"material":hot,"intensity":0.51})
+
+func rescue_link(start: Vector3, finish: Vector3, fraction: float) -> void:
+	if not enabled or DisplayServer.get_name() == "headless" or start.distance_squared_to(finish) <= 0.02:
+		if is_instance_valid(lifeline):
+			lifeline.hide()
+		return
+	if not is_instance_valid(lifeline):
+		var shape := CylinderMesh.new()
+		shape.height = 1.0
+		shape.top_radius = 0.052
+		shape.bottom_radius = 0.044
+		shape.radial_segments = 7
+		lifeline = _mesh(Vector3.ZERO, shape, _material(Color("#aaffd0"),0.8,1.40))
+	var bridge: Vector3 = finish - start
+	lifeline.show()
+	lifeline.position = start.lerp(finish, 0.5)
+	lifeline.quaternion = Quaternion(Vector3.UP,bridge.normalized())
+	lifeline.scale = Vector3(1.0 + fraction * 0.51,bridge.length(),1.0 + fraction * 0.51)

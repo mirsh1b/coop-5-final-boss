@@ -97,7 +97,7 @@ def drake_wing(f,h,side,evolved):
         f.tube([(p[4],.068,.061,w[4]),(t,.021,.020,T)],6,'mint_dark',T)
 
 
-def build_drakar(f,h,evolved=False):
+def build_drakar(f,h,evolved=False,apex=False):
     for side,s in [('L',1),('R',-1)]:
         for rear in (False,True):
             b=('RearThigh' if rear else 'Thigh')+'.'+side
@@ -109,7 +109,7 @@ def build_drakar(f,h,evolved=False):
             f.tube([(mix(B,C,.36),.313,.275),(mix(B,C,.62),.276,.254)],8,('warm','copper','ash'),c)
             drake_paw(f,h,side,rear)
             f.orb(A+Vector((s*.12,.044,.19)),(.592,.637,.537 if rear else .682),8,DRAGON_SCALE,b,pi/8)
-        drake_wing(f,h,side,evolved)
+        if not apex:drake_wing(f,h,side,evolved)
     f.tube([((0,1.30,1.94),.41,.40,'Pelvis'),((0,.84,2.02),.81,.76,'Pelvis'),
             ((0,.295,2.11),.844,.842,'Spine'),((0,-.376,2.27),.951,.848,'Chest'),
             ((0,-.91,2.48),.95,.731,'Chest'),((0,-1.28,2.51),.593,.492,'Chest')],
@@ -164,7 +164,7 @@ def build_drakar(f,h,evolved=False):
         fiss= [(s*.59,-2.089,3.579),(s*.634,-1.806,3.445),(s*.522,-1.524,3.155)]
         contour(f,fiss,'mint_dark' if evolved else 'copper','NeckTip',.046)
     f.wedgegem((0,-2.706,3.713),(.163,.194),.083,('ember','fire','lava'),'copper','Head')
-    if evolved:
+    if evolved and not apex:
         crystal(f,(0,-1.682,3.737),(.183,.138,.705),('ember','lava','fire','teal'),'Crown')
         crystal(f,(-.273,-1.70,3.671),(.13,.112,.484),('horn','ember','gold'),'Crown',-1)
         crystal(f,(.273,-1.70,3.671),(.13,.112,.484),('horn','ember','gold'),'Crown',1)
@@ -197,7 +197,7 @@ class Slime(Creature):
 GEL=('sap','deep_sap','jade','sap','lime','mint_dark','sap','mint_dark')
 
 
-def gel_core(f,evolved):
+def gel_core(f,evolved,tone=GEL):
     extra=1.15 if evolved else 1.0
     r=[(0.006,.98,.89,.09,'Puddle'),(.174,1.29,1.10,.12,'Puddle'),(.421,1.55,1.29,.116,weight('Puddle','Body',.61)),
        (.875,1.705,1.39,.087,'Body'),(1.341,1.721,1.397,.093,'Body'),
@@ -212,7 +212,7 @@ def gel_core(f,evolved):
             wave=1+.073*cos(3*angle+.73*z)+.027*sin(5*angle+.41*k)
             ring.append(((cos(angle)*rx*wave*extra,y+sin(angle)*ry*wave*extra,z*(1.02 if evolved else 1)),bone))
         sections.append(ring)
-    f.rings(sections,GEL,'deep_sap',True)
+    f.rings(sections,tone,tone[1],True)
 
 
 def slime_crown(f,evolved):
@@ -230,8 +230,11 @@ def slime_crown(f,evolved):
     if evolved:segmented_ring(f,(0,.098,z+.485),.78,.241,7,('lime','gold','soul'),hero,.41,.032)
 
 
-def build_glups(f,h,evolved=False):
-    k=1.14 if evolved else 1.0;gel_core(f,evolved)
+def build_glups(f,h,evolved=False,apex=False):
+    k=1.14 if evolved else 1.0
+    tone=('storm','teal','jade','mint_dark','arc','cyan','teal','sap') if apex else GEL
+    gel_core(f,evolved,tone)
+
     for s,side in [(-1,'R'),(1,'L')]:
         b='Lobe.'+side;j='Hand.'+side;eye='Eye.'+side
         # Side blobs function as squishy nonhuman appendages. Weight changes
@@ -240,7 +243,7 @@ def build_glups(f,h,evolved=False):
                 ((s*1.49*k,-.146,1.62),.42,.417,b),
                 ((s*1.81*k,-.35,1.67),.316,.338,weight(b,j,.72)),
                 ((s*1.97*k,-.47,1.82),.214,.229,j),((s*2.013*k,-.43,1.931),.052,.078,j)],
-               8,GEL,b,pi/8,tri=True)
+               8,tone,b,pi/8,tri=True)
         ex=s*.509*k;ey=-1.00*k;ez=2.71 if s>0 else 2.77
         f.orb((ex,ey+.08,ez),(.434,.221,.379),9,('jade','deep_sap','mint_dark'),eye,pi/9,5)
         f.orb((ex,ey-.085,ez),(.334,.195,.280 if s>0 else .311),9,('ivory','soul','ivory_low'),eye,pi/9,5)
@@ -254,7 +257,7 @@ def build_glups(f,h,evolved=False):
             xx=s*(.961+ix*.174)*k
             zz=.64+ix*.19 if s>0 else 1.08+ix*.19
             f.orb((xx,-.82*k+ix*.074,zz),(.189-ix*.03,.127,.18-ix*.025),6,('sap','mint_dark','mint'),b,pi/6)
-        if evolved:
+        if evolved and not apex:
             v='Fin.'+side;m='Bubble.'+side
             f.tube([((s*.79,.58,2.58),.406,.286,v),((s*1.209,.85,2.94),.374,.279,v),
                     ((s*1.54,.999,3.359),.251,.206,weight(v,m,.647)),
@@ -266,8 +269,8 @@ def build_glups(f,h,evolved=False):
     f.plate([(-.09,2.086),(.087,2.071),(.056,1.966),(-.046,1.969)],-1.259*k,.029,
             ('ivory','soul'),'Jaw',.146,.013,'ivory_low')
     f.tube([((0,1.02,.459),.418,.361),((.175,1.43,.418),.404,.272),
-            ((.373,1.75,.415),.149,.129),((.494,1.864,.462),.037,.042)],8,GEL,'Trail',tri=True)
-    slime_crown(f,evolved)
+            ((.373,1.75,.415),.149,.129),((.494,1.864,.462),.037,.042)],8,tone,'Trail',tri=True)
+    if not apex:slime_crown(f,evolved)
 
 
 CREATURES={'drakar':(Drake,build_drakar),'glups':(Slime,build_glups)}

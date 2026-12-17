@@ -27,6 +27,11 @@ def main():
             out.parent.mkdir(exist_ok=True)
             copy(ROOT / relative, out)
         (stage / "project.godot").write_text(PROJECT)
+        # The transport fixture tests a whitelisted ID and file-presence gate only.
+        # Actual Frostkeep geometry/physics is exercised by the packaged entry probe.
+        arena = stage / "arena"
+        arena.mkdir()
+        (arena / "frostkeep.tscn").write_text('[gd_scene format=3]\n[node name="TemporaryLanArenaStub" type="Node3D"]\n')
         ip = os.getenv("LAN_TEST_BIND", "127.0.0.1")
         with socket(AF_INET, SOCK_DGRAM) as probe:
             probe.bind((ip, int(os.getenv("LAN_TEST_PORT", "0"))))
@@ -63,11 +68,14 @@ def main():
             host = launch("host", "host")
             wait(host, "HOST_OPEN")
             guest = launch("guest", "returning-seat")
+            wait(host, "SLOW_WORLD_HELD")
+            wait(host, "BOTH_WORLDS_READY 1")
             wait(guest, "FIRST_GUEST_LIVE")
             wait(host, "INPUT_CONFIRMED")
             wait(host, "ACTION_CONFIRMED")
             wait(guest, "AUTO_GUEST_RETURNED")
             wait(host, "SAME_SEAT_RETURNED 2")
+            wait(host, "BOTH_WORLDS_READY 2")
             guest[0].kill()
             guest[0].wait(timeout=4)
             wait(host, "SEAT_RESERVED 2", 19)
@@ -76,6 +84,7 @@ def main():
             assert stranger[0].wait(timeout=4) == 0
             returning = launch("return", "returning-seat")
             wait(host, "SAME_SEAT_RETURNED 3")
+            wait(host, "BOTH_WORLDS_READY 3")
             wait(returning, "RESUMED_CHOICE_AND_RESULT")
             wait(returning, "GUEST_PASS")
             wait(host, "HOST_PASS")
@@ -85,7 +94,7 @@ def main():
             stale = launch("stale", "returning-seat")
             wait(stale, "STALE_TICKET_REJECTED")
             assert stale[0].wait(timeout=4) == 0
-            print(f"PASS real ENet UDP {ip}:{port}: separate processes, both ready and mode reset; authoritative input,"
+            print(f"PASS real ENet UDP {ip}:{port}: separate processes, both ready; mode and arena reset; slow world gate; authoritative input,"
                   " 120 actors in sub-MTU chunks, missing fragment held, private offer, unauthorized replacement rejected,"
                   " both same-process automatic and fresh-process resume, draft selected once, result, rematch, and stale-room refusal.")
         except Exception:

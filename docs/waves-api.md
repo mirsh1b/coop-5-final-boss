@@ -56,7 +56,7 @@ count only `is_alive()` units (a kneeling twin remains alive until the window re
   under its pressure cap with their own unique IDs. `terrain_impact` includes radius/strength for
   decorative/arbitrary arena destructibles. Late warnings and damage never target disconnected seats.
 - Static world bit 1; hero bit 2; enemy bit 4 / mask 1. Enemy bodies do not physically jam each other.
-  Read-only pose stage is `idle/walk/windup/recover/kneel/dead`; the rig steers feet by traveled distance.
+  Read-only pose stage is `idle/walk/retreat/screen/flank/windup/recover/kneel/dead`; the rig steers feet by traveled distance.
   If present, a matching `assets/models/enemies/{kind}.glb` replaces the procedural visual only.
 
 ```sh
@@ -104,3 +104,32 @@ Pacing is combat-paced, not a mandatory timer. Waves use a widening recipe of 10
 smaller squads, with the same maximum live headcount. A new warning can start early after
 a fast clear, and a wave never ends until its last scheduled squad and living actors are gone.
 Major opponents arrive in the second half, so a great boss kill leaves little generic cleanup.
+
+The host reuses nearby allies at its normal thinking cadence. Wounded mobile units can
+briefly retreat to an actual healer without pausing the wave. A shield can screen one nearby
+ranged ally from a frontal strike, never from the exposed side. Sly actors prefer a wounded
+seat within a small distance margin. With the optional target forward/yaw, the assassin can
+move around that seat briefly before its fixed, avoidable blink windup. None of these rules
+add a packet or advance an enemy's decisions on the guest.
+
+### Regional layouts
+
+The default **citadel** still loads res://arena/stronghold.tscn. The allowlisted
+**frostkeep** selection loads res://arena/frostkeep.tscn: a lighter ice palette,
+fourteen different shatterable ice objects and two open north/south courtyard routes.
+Both keep the same six nonblocking shop pedestals, player feet at Y=0, eight spawn
+lanes, boundary and damage API. Selecting ice does **not** impose hidden slipping
+or change a hero's movement speed. An arena snapshot states its arena_id; a
+replica does not apply another layout's prop IDs. Older frames without a map field
+are read as the replica's own map. Imported gate sculptures are decoration only;
+a procedural gallery covers a missing optional art import.
+
+Verification of floor physics, break/rejoin and ordinary actors approaching through
+both distinct cover layouts:
+
+~~~sh
+godot4 --headless --fixed-fps 60 --path . -s tests/arena_smoke.gd
+godot4 --headless --fixed-fps 60 --path . -s tests/frostkeep_smoke.gd
+godot4 --headless --fixed-fps 60 --path . -s tests/arena_routing_smoke.gd
+godot4 --headless --path . -s tests/endless_pressure_smoke.gd
+~~~

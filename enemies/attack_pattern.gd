@@ -132,6 +132,15 @@ static func make(skill: String, origin: Vector3, target: Vector3, step: int, pha
 	return output
 
 
+static func construction(origin: Vector3, marker: Vector3) -> Dictionary:
+	# The engineering action is safe to stand near; the finished device then
+	# acquires targets with its own ordinary, red bolt windups.
+	return {"shape": "circle", "origin": ground(origin), "pos": marker, "end": marker,
+		"forward": direction(origin, marker), "radius": 0.90, "angle": PI, "width": 0.52,
+		"duration": 1.28, "damage": 0.0, "status": "", "flavor": "gear_build",
+		"support": true, "terrain": false, "charge": false}
+
+
 static func _circle(out: Dictionary, center: Vector3, radius: float) -> void:
 	out["shape"] = "circle"
 	out["pos"] = ground(center)

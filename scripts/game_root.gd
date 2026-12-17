@@ -3,6 +3,7 @@ extends Node
 const Preview := preload("res://scripts/menu_vista.gd")
 const Match = preload("res://scripts/network_match.gd")
 const MENU_PATH := "res://ui/main_menu.tscn"
+const AUDIO_PATH := "res://addons/boss_audio/runtime.gd"
 const Profile = preload("res://scripts/progression/profile_store.gd")
 
 var lan: Node
@@ -10,6 +11,7 @@ var real_menu: Node
 var active_match: Node3D
 var _profile: RefCounted
 var _preferences: Dictionary = {}
+var _audio_runtime: Node
 
 var backdrop: Node3D
 var shell: CanvasLayer
@@ -19,6 +21,7 @@ func _ready() -> void:
 	_profile = Profile.new("user://boss_profile.json", is_instance_valid(lan) and lan.has_method("set_draft_unlocks"))
 	if is_instance_valid(lan):
 		_profile.call("load_from_disk")
+	_initialize_optional_audio()
 	_show_menu()
 	if is_instance_valid(lan):
 		lan.connect("match_started", _match_started)
@@ -26,6 +29,29 @@ func _ready() -> void:
 		if lan.has_signal("lobby_returned"):
 			lan.connect("lobby_returned", _lobby_returned)
 	print("BOSS BROTHERS: project entry loaded")
+
+func _initialize_optional_audio() -> void:
+	if not ResourceLoader.exists(AUDIO_PATH, "GDScript"):
+		return
+	var script := load(AUDIO_PATH) as GDScript
+	if script == null or not script.can_instantiate():
+		return
+	var module: Object = script.new()
+	if module is Node and module.has_method("play") and module.has_method("set_music"):
+		_audio_runtime = module
+		_audio_runtime.name = "LocalSoundscape"
+		add_child(_audio_runtime)
+	elif module is Node:
+		module.free()
+
+func _mix_audio(prefs: Dictionary) -> void:
+	if is_instance_valid(_audio_runtime) and _audio_runtime.has_method("set_mix"):
+		_audio_runtime.call("set_mix", clampf(float(prefs.get("master_volume", 0.8)), 0.0, 1.0),
+			clampf(float(prefs.get("music_volume", 0.65)), 0.0, 1.0), clampf(float(prefs.get("effects_volume", 0.8)), 0.0, 1.0))
+
+func _calm_menu() -> void:
+	if is_instance_valid(_audio_runtime):
+		_audio_runtime.call("set_music", "menu")
 
 func _show_menu() -> void:
 	if is_instance_valid(backdrop):
@@ -37,6 +63,7 @@ func _show_menu() -> void:
 	if is_instance_valid(real_menu):
 		if real_menu.has_method("set_menu_visible"):
 			real_menu.call("set_menu_visible", true)
+		_calm_menu()
 		return
 	if is_instance_valid(lan) and ResourceLoader.exists(MENU_PATH, "PackedScene"):
 		var menu_layer := CanvasLayer.new()
@@ -49,13 +76,16 @@ func _show_menu() -> void:
 		menu_layer.add_child(real_menu)
 		if real_menu.has_method("preferences"):
 			_preferences = real_menu.call("preferences")
+			_mix_audio(_preferences)
 		if real_menu.has_signal("preferences_changed"):
 			real_menu.connect("preferences_changed", _settings_changed)
+		_calm_menu()
 		return
 	if not is_instance_valid(shell):
 		_make_splash()
 	else:
 		shell.show()
+	_calm_menu()
 
 func _match_started(config: Dictionary) -> void:
 	if is_instance_valid(active_match):
@@ -69,7 +99,7 @@ func _match_started(config: Dictionary) -> void:
 		real_menu.call("set_menu_visible", false)
 	if is_instance_valid(shell):
 		shell.hide()
-	active_match = Match.new().with_room(lan, config)
+	active_match = Match.new().with_room(lan, config, _audio_runtime)
 	active_match.name = "LanMatch"
 	active_match.connect("setup_failed", _match_failed)
 	active_match.connect("local_run_result", _record_result)
@@ -78,6 +108,7 @@ func _match_started(config: Dictionary) -> void:
 
 func _settings_changed(prefs: Dictionary) -> void:
 	_preferences = prefs.duplicate()
+	_mix_audio(_preferences)
 	if is_instance_valid(active_match):
 		active_match.call("apply_preferences", _preferences)
 
@@ -119,6 +150,20 @@ func _record_result(result: Dictionary) -> void:
 		"difficulty": int(result.get("difficulty", 2)),
 		"outcome": "win" if bool(result.get("victory", false)) else "defeat",
 	}
+	var other: Dictionary = members.get(1 - seat, members.get(str(1 - seat), {}))
+	if other.get("boss") is String:
+		receipt["partner_boss"] = other["boss"]
+	var time: Variant = result.get("active_seconds")
+	if time is float or time is int:
+		if is_finite(float(time)):
+			receipt["active_seconds"] = float(time)
+	var stats: Dictionary = {}
+	for key: String in ["kills", "damage", "healing", "revives", "downs"]:
+		var value: Variant = member.get(key)
+		if (value is int or value is float) and is_finite(float(value)):
+			stats[key] = int(value) if key in ["kills", "revives", "downs"] else float(value)
+	if not stats.is_empty():
+		receipt["stats"] = stats
 	var local_reward: Dictionary = _profile.call("award_run", receipt)
 	if is_instance_valid(active_match):
 		var player_hud: Variant = active_match.get("hud")

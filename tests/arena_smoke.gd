@@ -1,5 +1,6 @@
 extends SceneTree
 const Arena = preload("res://arena/stronghold.tscn")
+const Livery = preload("res://arena/encounter_livery.gd")
 const Enemy = preload("res://enemies/enemy_agent.gd")
 var _stage: Node3D
 var _checks := 0
@@ -67,9 +68,34 @@ func _run() -> void:
 	await physics_frame
 	_expect(not _clear_at(origin) and not _stage.get_node("SkyGalleon").visible, "snapshot restores stage and hides old landmark")
 	_stage.set_host_mode(true)
+	_check_liveries()
 	await _check_walk()
 	print("Stronghold: %d checks, %d failures" % [_checks, _errors])
 	quit(1 if _errors else 0)
+
+
+func _check_liveries() -> void:
+	var emblem := _stage.get_node("EncounterLivery/DistantGateEmblems") as MultiMeshInstance3D
+	var sky: WorldEnvironment = _stage.get("_sky")
+	var sun: DirectionalLight3D = _stage.get("_sun")
+	var original_energy: Vector2 = Vector2(sky.environment.ambient_light_energy, sun.light_energy)
+	var stamps := {}
+	for stage: int in [5, 10, 15, 20, 25, 30, 0]:
+		_stage.set_encounter(stage)
+		_stage._process(0.80)
+		var expected: Dictionary = Livery.for_stage(stage)
+		_expect(sky.environment.ambient_light_color == expected["ambient"] and sun.light_color == expected["sun"], "lighting settles into authoritative milestone palette")
+		_expect(is_equal_approx(sky.environment.ambient_light_energy, original_energy.x) and is_equal_approx(sun.light_energy, original_energy.y), "stage does not cut floor and warning illumination")
+		_expect(emblem.multimesh.instance_count >= 8 and Livery.tile_at(0, Vector2(0, -2)).origin.y > 4.50, "all emblems are above players, not telegraph-like floor marks")
+		var previous: MultiMesh = emblem.multimesh
+		_stage.set_encounter(stage)
+		_expect(previous == emblem.multimesh, "duplicate snapshot does not rebuild landmark meshes")
+		_expect(_stage.broken_prop_ids().is_empty() and not _clear_at(Vector3(-9, 0, 7)), "encounter atlas leaves cover collidable")
+		for lane in 8:
+			_expect(_clear_at(_stage.spawn_at(lane, 0, 1)), "each themed gate retains its free entrance")
+		stamps[str(expected["emblem"])] = true
+	_expect(stamps.size() == 7, "all boss themes have separate shaped gate symbols")
+	_expect(_stage.get_node("EncounterLivery").find_children("*", "CollisionObject3D", true, false).is_empty(), "decorative atlas adds no physics or nav obstacle")
 
 
 func _check_walk() -> void:

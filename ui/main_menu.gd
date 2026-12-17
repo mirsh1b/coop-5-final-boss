@@ -17,9 +17,10 @@ const FALLBACK := [
 ]
 const MODES := [
 	["quick", "Быстрый · 15 волн"],
-	["classic", "Классика · 30 волн"],
+	["classic", "Классика · 30 волн (стандарт)"],
 	["endless", "Бесконечный · без лимита"],
 ]
+const ARENA_NAMES := {"citadel": "Вулканическая цитадель", "frostkeep": "Ледяная крепость"}
 const DIFFICULTIES := ["Лёгкая", "Нормальная", "Высокая", "Кошмарная"]
 const KEYBOARD := "WASD движение · мышь камера · ЛКМ атака · ПКМ особая · Q E способности · R ульта · Shift рывок · Space прыжок · F взаимодействие · Tab характеристики · T совместная ульта"
 
@@ -34,6 +35,7 @@ var _address: LineEdit
 var _bind: OptionButton
 var _match_mode: OptionButton
 var _match_difficulty: OptionButton
+var _arena_choice: OptionButton
 var _leader_lobby: Button
 var _check_ready: Button
 var _release_seat: Button
@@ -44,14 +46,16 @@ var _nick_value := "Босс"
 var _boss_id := "vulkan"
 var _address_value := ""
 var _bind_value := ""
-var _mode_value := "quick"
+var _mode_value := "classic"
+var _arena_value := "citadel"
 var _difficulty_value := 2
 var _lobby_data: Dictionary = {}
 var _catalog: Script
 var _profile: Variant
 var _profile_info: Dictionary = {}
+var _career_filter := "all"
 var _settings: Dictionary = {"camera_sensitivity": 1.0, "master_volume": 0.8, "music_volume": 0.65, "effects_volume": 0.8,
-	"shake": true, "quality": "balanced", "fullscreen": false}
+	"shake": true, "reduced_motion": false, "damage_numbers": true, "quality": "balanced", "fullscreen": false}
 var _status_code := "offline"
 var _status_message := ""
 var _note := ""
@@ -109,10 +113,14 @@ func _link_profile() -> void:
 
 
 func _sync_lobby_profile() -> void:
+	var readable := str(_profile_info.get("read_error", "")).is_empty()
 	if _profile and _profile.has_method("draft_unlocks"):
-		Lan.set_draft_unlocks(_profile.draft_unlocks())
-	Lan.set_nightmare_unlocked(bool(_profile_info.get("nightmare_unlocked", false)))
-	Lan.set_endless_unlocked(int(_profile_info.get("wins", 0)) > 0)
+		var packs: Array[String] = []
+		if readable:
+			packs.assign(_profile.draft_unlocks())
+		Lan.set_draft_unlocks(packs)
+	Lan.set_nightmare_unlocked(readable and bool(_profile_info.get("nightmare_unlocked", false)))
+	Lan.set_endless_unlocked(readable and int(_profile_info.get("wins", 0)) > 0)
 
 
 func preferences() -> Dictionary:
@@ -179,6 +187,7 @@ func _show_page(page: String) -> void:
 	_seat_widgets.clear()
 	_match_mode = null
 	_match_difficulty = null
+	_arena_choice = null
 	_leader_lobby = null
 	_check_ready = null
 	_release_seat = null
@@ -204,6 +213,7 @@ func _show_page(page: String) -> void:
 		"lobby": _lobby_page()
 		"heroes": _heroes()
 		"profile": _profile_page()
+		"career": _career_page()
 		"settings": _settings_page()
 		"help": _help_page()
 	_fit()
@@ -219,7 +229,11 @@ func _grab_menu_focus() -> void:
 
 
 func _heading(title: String, description: String = "") -> void:
-	_content.add_child(UiSkin.title(title, 34))
+	var heading := UiSkin.title(title, 34)
+	heading.focus_mode = Control.FOCUS_ALL
+	_content.add_child(heading)
+	if not is_instance_valid(_focus):
+		_focus = heading
 	if not description.is_empty():
 		_content.add_child(UiSkin.label(description, 16, UiSkin.DIM, true))
 
@@ -307,6 +321,9 @@ func _setup(host: bool) -> void:
 		form.add_child(_bind)
 		_bind.item_selected.connect(func(index: int) -> void: _bind_value = str(_bind.get_item_metadata(index)))
 		_refresh_addresses()
+		_arena_choice = _arena_picker(_arena_value, true)
+		form.add_child(_field("Арена", _arena_choice))
+		_arena_choice.item_selected.connect(func(index: int) -> void: _arena_value = str(_arena_choice.get_item_metadata(index)))
 		var environment := UiSkin.row()
 		_match_mode = _mode_picker(_mode_value)
 		_match_difficulty = _difficulty_picker(_difficulty_value)
@@ -380,7 +397,7 @@ func _host() -> void:
 	if _bind_value.is_empty():
 		_set_note("Выберите локальный IP. Для Radmin сверьте адрес в окне VPN.")
 		return
-	Lan.start_host(_nick_value, _boss_id, _mode_value, _difficulty_value, _bind_value)
+	Lan.start_host(_nick_value, _boss_id, _mode_value, _difficulty_value, _bind_value, Lan.PORT, _arena_value)
 
 
 func _join() -> void:
@@ -431,6 +448,24 @@ func _mode_picker(selected: String, govern: bool = true) -> OptionButton:
 	return widget
 
 
+func _arena_picker(selected: String, govern: bool) -> OptionButton:
+	var widget := OptionButton.new()
+	widget.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	widget.custom_minimum_size.y = 42
+	var allowed := Lan.available_arenas()
+	for id in allowed:
+		widget.add_item(str(ARENA_NAMES[id]))
+		widget.set_item_metadata(widget.item_count - 1, id)
+		if id == selected:
+			widget.select(widget.item_count - 1)
+	if not govern and ARENA_NAMES.has(selected) and not allowed.has(selected):
+		widget.add_item(str(ARENA_NAMES[selected]) + " · нет в этой сборке")
+		widget.set_item_metadata(widget.item_count - 1, selected)
+		widget.select(widget.item_count - 1)
+	widget.disabled = not govern or allowed.size() <= 1
+	return widget
+
+
 func _difficulty_picker(chosen: int, govern: bool = true) -> OptionButton:
 	var widget := OptionButton.new()
 	widget.size_flags_horizontal = Control.SIZE_EXPAND_FILL
@@ -472,6 +507,16 @@ func _lobby_page() -> void:
 		_difficulty_value = index + 1
 		if Lan.configure(str(_match_mode.get_selected_metadata()), _difficulty_value) == OK:
 			_save_preferences())
+	_arena_choice = _arena_picker(str(_lobby_data.get("arena_id", "citadel")), Lan.is_host())
+	form.add_child(_field("Арена", _arena_choice))
+	_arena_choice.item_selected.connect(func(index: int) -> void:
+		var id := str(_arena_choice.get_item_metadata(index))
+		if Lan.configure_arena(id) == OK:
+			_arena_value = id
+			_save_preferences()
+		else:
+			_update_lobby()
+			_set_note("Арена недоступна; готовность не изменилась."))
 	var address_row := UiSkin.row(10)
 	form.add_child(address_row)
 	var invitation := LineEdit.new()
@@ -492,7 +537,6 @@ func _lobby_page() -> void:
 	form.add_child(actions)
 	_check_ready = UiSkin.button("Я готов", _toggle_ready, true)
 	actions.add_child(_check_ready)
-	_focus = _check_ready
 	if Lan.is_host():
 		_leader_lobby = UiSkin.button("Начать забег", _start, true)
 		actions.add_child(_leader_lobby)
@@ -566,6 +610,8 @@ func _update_lobby() -> void:
 			_select_metadata(widgets.selector, str(player.get("boss", "")))
 	_select_metadata(_match_mode, str(_lobby_data.get("mode", "")))
 	_match_difficulty.select(clampi(int(_lobby_data.get("difficulty", 2)) - 1, 0, 3))
+	if is_instance_valid(_arena_choice):
+		_select_metadata(_arena_choice, str(_lobby_data.get("arena_id", "citadel")))
 	var me: Dictionary = players.get(Lan.local_seat(), {})
 	var guest: Dictionary = players.get(1, {})
 	var paired := bool(guest.get("connected", false))
@@ -580,7 +626,7 @@ func _update_lobby() -> void:
 		var loop := str(_lobby_data.get("invite", "")).begins_with("127.")
 		_lobby_caption.text = "Пришлите адрес напарнику. Этот IP доступен только на этом компьютере." if loop else "Пришлите адрес напарнику. Оба должны быть в одной локальной сети или сети Radmin VPN."
 	elif ready_count < 2:
-		_lobby_caption.text = "Готовность: %d из 2. Смена режима, сложности или босса сбрасывает готовность." % ready_count
+		_lobby_caption.text = "Готовность: %d из 2. Смена арены, режима, сложности или босса сбрасывает готовность." % ready_count
 	else:
 		_lobby_caption.text = "Готовность: 2 из 2. " + ("Можно начать забег." if Lan.is_host() else "Ожидаем ведущего.")
 
@@ -675,7 +721,7 @@ func _available() -> Array:
 	return _roster().filter(func(info: Dictionary) -> bool:
 		if not bool(info.get("enabled", false)):
 			return false
-		if _profile and _profile.has_method("can_select_boss"):
+		if _profile and _profile.has_method("can_select_boss") and str(_profile_info.get("read_error", "")).is_empty():
 			return bool(_profile.can_select_boss(str(info.id)))
 		return bool(info.get("starter", false)))
 
@@ -707,10 +753,23 @@ func _heroes() -> void:
 		var card := UiSkin.card(details, Color("#1c162af5"), art.ink if selected else UiSkin.LINE, 10, 4)
 		card.custom_minimum_size = Vector2(260, 140)
 		grid.add_child(card)
+	var chosen := _lookup(_boss_id)
+	var moves: Dictionary = chosen.get("ability_names", {})
+	if not chosen.is_empty() and not moves.is_empty():
+		var card := UiSkin.column(4)
+		card.add_child(UiSkin.label("НАБОР ПРИЁМОВ · " + str(chosen.get("name", "")).to_upper(), 14, UiSkin.GOLD))
+		var names := HFlowContainer.new()
+		names.add_theme_constant_override("h_separation", 9)
+		names.add_theme_constant_override("v_separation", 6)
+		card.add_child(names)
+		for slot: Array in [["primary", "ЛКМ"], ["special", "ПКМ"], ["q", "Q"], ["e", "E"], ["ultimate", "R"], ["dash", "SHIFT"]]:
+			var title := str(moves.get(slot[0], ""))
+			if not title.is_empty():
+				names.add_child(UiSkin.tag("%s · %s" % [slot[1], title], UiSkin.PAPER))
+		_content.add_child(UiSkin.card(card, Color("#181224f2"), UiSkin.LINE, 11, 2))
 	var back := UiSkin.button("В главное меню", func() -> void: _show_page("home"))
 	back.size_flags_horizontal = Control.SIZE_SHRINK_BEGIN
 	_content.add_child(back)
-	_focus = back
 
 
 func _hero_chosen(id: String) -> void:
@@ -726,6 +785,32 @@ func _profile_page() -> void:
 		_profile_info = _profile.summary()
 		_sync_lobby_profile()
 	_heading("Постоянная прокачка", "Кристаллы и мастерство хранятся на этом компьютере.")
+	if not str(_profile_info.get("read_error", "")).is_empty():
+		var broken := UiSkin.column(9)
+		broken.add_child(UiSkin.title("Профиль недоступен", 23, UiSkin.CINDER))
+		broken.add_child(UiSkin.label("Не удалось прочитать карьеру. Игра не меняла файл сохранения.", 16, UiSkin.PAPER, true))
+		broken.add_child(UiSkin.button("Повторить чтение", func() -> void: _show_page("profile"), true))
+		broken.add_child(UiSkin.button("В главное меню", func() -> void: _show_page("home")))
+		_content.add_child(UiSkin.card(broken, Color("#241926"), UiSkin.CINDER))
+		return
+	var career: Dictionary = _profile_info.get("career", {})
+	if not career.is_empty():
+		var snapshot := UiSkin.column(5)
+		var brief := UiSkin.row()
+		snapshot.add_child(brief)
+		var ratio := "%d / %d" % [int(career.get("completed", 0)), int(career.get("total", 0))]
+		brief.add_child(UiSkin.tag("ДОСТИЖЕНИЯ   " + ratio, UiSkin.GOLD))
+		UiSkin.flex(brief)
+		var open := UiSkin.button("Рекорды и достижения", func() -> void: _show_page("career"))
+		open.size_flags_horizontal = Control.SIZE_SHRINK_END
+		open.custom_minimum_size.y = 38
+		brief.add_child(open)
+		var upcoming: Array = career.get("next", [])
+		for next: Variant in upcoming.slice(0, 2):
+			if next is Dictionary:
+				snapshot.add_child(UiSkin.label("%s · %d / %d" % [str(next.get("name", "")), int(next.get("progress", 0)), int(next.get("target", 0))],
+					14, UiSkin.DIM, true))
+		_content.add_child(UiSkin.card(snapshot, Color("#1b1529f8"), Color("#796153"), 9, 3))
 	var summary := UiSkin.row()
 	_content.add_child(summary)
 	summary.add_child(UiSkin.tag("КРИСТАЛЛЫ ВЛАСТИ   %d" % int(_profile_info.get("crystals", 0)), UiSkin.GOLD))
@@ -738,7 +823,15 @@ func _profile_page() -> void:
 	mastery.add_child(UiSkin.title("Мастерство", 23))
 	for entry: Dictionary in _available():
 		var record: Dictionary = by_hero.get(entry.id, {})
-		mastery.add_child(UiSkin.label("%s · Уровень %d / 50 · Лучшая волна %d" % [entry.name, int(record.get("level", 1)), int(record.get("best_wave", 0))], 15, UiSkin.PAPER))
+		mastery.add_child(UiSkin.label("%s · Уровень %d / 50 · Лучшая волна %d" % [entry.name, int(record.get("level", 1)), int(record.get("best_wave", 0))], 15, UiSkin.PAPER, true))
+		var milestone: Dictionary = record.get("milestone", {})
+		var title := str(milestone.get("title", ""))
+		var next_title := str(milestone.get("next_title", ""))
+		if not title.is_empty():
+			mastery.add_child(UiSkin.label("Титул · " + title, 14, UiSkin.GOLD, true))
+		if not next_title.is_empty():
+			mastery.add_child(UiSkin.label("Далее: %s · уровень %d · осталось %d опыта" % [next_title,
+				int(milestone.get("next_level", 0)), int(milestone.get("xp_to_title", 0))], 13, UiSkin.DIM, true))
 	var catalog: Array = _profile_info.get("catalog", [])
 	for item: Dictionary in catalog:
 		if not item.get("implemented", false):
@@ -769,7 +862,6 @@ func _profile_page() -> void:
 	var back := UiSkin.button("В главное меню", func() -> void: _show_page("home"))
 	back.size_flags_horizontal = Control.SIZE_SHRINK_BEGIN
 	_content.add_child(back)
-	_focus = back
 
 
 func _purchase(id: String) -> void:
@@ -791,8 +883,90 @@ func _equip_pack(id: String, enabled: bool) -> void:
 func _profile_changed(profile: Dictionary) -> void:
 	_profile_info = profile
 	_sync_lobby_profile()
-	if _page == "profile":
-		_show_page("profile")
+	if _page in ["profile", "career"]:
+		_show_page(_page)
+
+
+func _career_page() -> void:
+	var data: Dictionary = _profile_info.get("career", {})
+	_heading("Рекорды и достижения", "Здесь только ваши результаты, сохранённые на этом компьютере.")
+	var split := _split()
+	var record_body := UiSkin.column(8)
+	var badges := UiSkin.column(9)
+	var left := UiSkin.card(record_body, Color("#1a1528f6"), UiSkin.LINE)
+	left.size_flags_vertical = Control.SIZE_SHRINK_BEGIN
+	split.add_child(left)
+	split.add_child(UiSkin.card(badges, Color("#1a1528f6"), UiSkin.LINE))
+	record_body.add_child(UiSkin.title("Рекорды", 23))
+	var records: Array = data.get("records", [])
+	if records.is_empty():
+		record_body.add_child(UiSkin.label("Пока нет рекордов. Завершите забег, чтобы наполнить летопись.", 16, UiSkin.DIM, true))
+	else:
+		for record: Variant in records:
+			if record is Dictionary:
+				var row := UiSkin.row()
+				var label := UiSkin.label(str(record.get("label", "")), 14, UiSkin.DIM, true)
+				label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+				row.add_child(label)
+				row.add_child(UiSkin.label(_record_value(record), 16, UiSkin.GOLD))
+				record_body.add_child(row)
+	badges.add_child(UiSkin.title("Достижения · %d / %d" % [int(data.get("completed", 0)), int(data.get("total", 0))], 22))
+	var filter := OptionButton.new()
+	filter.add_item("Все достижения")
+	filter.set_item_metadata(0, "all")
+	filter.add_item("Полученные")
+	filter.set_item_metadata(1, "unlocked")
+	filter.add_item("Ближайшие цели")
+	filter.set_item_metadata(2, "next")
+	filter.custom_minimum_size.y = 38
+	_select_metadata(filter, _career_filter)
+	filter.item_selected.connect(func(index: int) -> void:
+		_career_filter = str(filter.get_item_metadata(index))
+		_show_page("career"))
+	badges.add_child(filter)
+	var rows: Array = data.get("next", []) if _career_filter == "next" else data.get("achievements", [])
+	var count := 0
+	for item: Variant in rows:
+		if not item is Dictionary or (_career_filter == "unlocked" and not item.get("unlocked", false)):
+			continue
+		count += 1
+		var received := bool(item.get("unlocked", false))
+		var goal := maxi(1, int(item.get("target", 1)))
+		var progress := clampi(int(item.get("progress", 0)), 0, goal)
+		var badge := UiSkin.column(3)
+		var heading := UiSkin.row()
+		badge.add_child(heading)
+		var name := UiSkin.title(str(item.get("name", "")), 17, UiSkin.TEAL if received else UiSkin.PAPER)
+		name.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		name.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+		heading.add_child(name)
+		heading.add_child(UiSkin.label("ПОЛУЧЕНО" if received else "%d / %d" % [progress, goal], 12, UiSkin.GOLD))
+		badge.add_child(UiSkin.label(str(item.get("description", "")), 14, UiSkin.DIM, true))
+		var bar := UiSkin.bar(UiSkin.TEAL if received else UiSkin.GOLD, 5)
+		bar.value = 1.0 if received else float(progress) / goal
+		badge.add_child(bar)
+		badges.add_child(UiSkin.card(badge, Color("#251b34"), Color("#536c64") if received else UiSkin.LINE, 7, 1))
+	if count == 0:
+		badges.add_child(UiSkin.label("В этом разделе пока пусто.", 15, UiSkin.DIM, true))
+	var back := UiSkin.button("К постоянной прокачке", func() -> void: _show_page("profile"))
+	back.size_flags_horizontal = Control.SIZE_SHRINK_BEGIN
+	_content.add_child(back)
+
+
+static func _record_value(record: Dictionary) -> String:
+	var unit := str(record.get("unit", ""))
+	var value: Variant = record.get("value")
+	if value == null or str(value).is_empty():
+		return "—"
+	if unit in ["с", "сек", "сек.", "секунды"] and (value is int or value is float):
+		var seconds := maxi(0, roundi(float(value)))
+		if seconds <= 0:
+			return "—"
+		var minutes := floori(seconds / 60.0)
+		if minutes >= 60:
+			return "%d ч %02d мин" % [floori(minutes / 60.0), minutes % 60]
+		return "%02d:%02d" % [minutes, seconds % 60]
+	return "%s%s" % [str(value), " " + unit if not unit.is_empty() else ""]
 
 
 func _settings_page() -> void:
@@ -812,7 +986,7 @@ func _settings_page() -> void:
 		_select_metadata(quality, str(_settings.quality))
 	quality.item_selected.connect(func(index: int) -> void: _prefer("quality", quality.get_item_metadata(index)))
 	controls.add_child(_field("Качество", quality))
-	for info: Array in [["shake", "Тряска камеры"], ["fullscreen", "Полноэкранный режим"]]:
+	for info: Array in [["shake", "Тряска камеры"], ["reduced_motion", "Уменьшить движение"], ["damage_numbers", "Цифры урона"], ["fullscreen", "Полноэкранный режим"]]:
 		var selector := CheckButton.new()
 		var key: String = info[0]
 		selector.text = info[1]
@@ -827,7 +1001,6 @@ func _settings_page() -> void:
 	var back := UiSkin.button("В главное меню", func() -> void: _show_page("home"))
 	back.size_flags_horizontal = Control.SIZE_SHRINK_BEGIN
 	_content.add_child(back)
-	_focus = back
 
 
 func _add_slider(parent: VBoxContainer, caption: String, key: String, lower: float, upper: float, step: float) -> void:
@@ -885,9 +1058,12 @@ func _load_preferences() -> void:
 	_address_value = str(cfg.get_value("network", "address", _address_value))
 	_bind_value = str(cfg.get_value("network", "bind", _bind_value))
 	_mode_value = str(cfg.get_value("network", "mode", _mode_value))
+	_arena_value = str(cfg.get_value("network", "arena_id", _arena_value))
+	if not Lan.available_arenas().has(_arena_value):
+		_arena_value = "citadel"
 	_difficulty_value = clampi(int(cfg.get_value("network", "difficulty", _difficulty_value)), 1, 4 if _profile_info.get("nightmare_unlocked", false) else 3)
 	if not Lan.MODES.has(_mode_value) or (_mode_value == "endless" and int(_profile_info.get("wins", 0)) <= 0):
-		_mode_value = "quick"
+		_mode_value = "classic"
 	for key: String in _settings:
 		var value: Variant = cfg.get_value("settings", key, _settings[key])
 		if typeof(value) != typeof(_settings[key]):
@@ -905,6 +1081,7 @@ func _save_preferences() -> void:
 	cfg.set_value("network", "address", _address_value)
 	cfg.set_value("network", "bind", _bind_value)
 	cfg.set_value("network", "mode", _mode_value)
+	cfg.set_value("network", "arena_id", _arena_value)
 	cfg.set_value("network", "difficulty", _difficulty_value)
 	for key: String in _settings:
 		cfg.set_value("settings", key, _settings[key])
@@ -928,7 +1105,6 @@ func _help_page() -> void:
 	var back := UiSkin.button("В главное меню", func() -> void: _show_page("home"))
 	back.size_flags_horizontal = Control.SIZE_SHRINK_BEGIN
 	_content.add_child(back)
-	_focus = back
 
 
 func _quit_dialog() -> void:
@@ -952,6 +1128,8 @@ func _unhandled_key_input(event: InputEvent) -> void:
 		_cancel_setup()
 	elif _page == "lobby":
 		return
+	elif _page == "career":
+		_show_page("profile")
 	elif _page != "home":
 		_show_page("home")
 	else:

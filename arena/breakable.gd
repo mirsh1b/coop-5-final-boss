@@ -18,7 +18,7 @@ func setup(id: int, kind: String, at: Vector3, authority: bool = true) -> void:
 	prop_kind = kind
 	position = at
 	_host = authority
-	max_hp = 132.0 if kind == "column" else (78.0 if kind == "crate" else 94.0)
+	max_hp = float({"column": 132.0, "crate": 78.0, "ice_pillar": 108.0, "ice_cluster": 72.0, "frost_lamp": 90.0}.get(kind, 94.0))
 	hp = max_hp
 
 
@@ -73,6 +73,9 @@ func _cylinder(radius: float, height: float, at: Vector3, tint: Color, parent: N
 
 
 func _build() -> void:
+	if prop_kind in ["ice_pillar", "ice_cluster", "frost_lamp"]:
+		_build_ice()
+		return
 	var stone := Color("665768")
 	var cap := Color("9f6772")
 	if prop_kind == "column":
@@ -109,6 +112,45 @@ func _build() -> void:
 		var a: float = float(i) * TAU / 5.0 + float(prop_id % 7) * 0.23
 		var rock := _box(Vector3(0.32, 0.20, 0.16), Vector3(sin(a) * 0.72, 0.12, cos(a) * 0.72), stone, _rubble)
 		rock.rotation = Vector3(a * 0.41, a, 0.26)
+
+
+func _build_ice() -> void:
+	var blue := Color("679aaf")
+	var glacial := Color("a1c8dc")
+	var snow := Color("d5ebee")
+	if prop_kind == "ice_pillar":
+		_cylinder(0.79, 0.28, Vector3(0, 0.14, 0), Color("486578"), _intact, 0.75)
+		_cylinder(0.71, 1.88, Vector3(0, 1.24, 0), blue, _intact, 0.53)
+		_cylinder(0.54, 0.82, Vector3(0, 2.58, 0), glacial, _intact, 0.055).rotation.y = 0.19
+		for sign_value: float in [-1.0, 1.0]:
+			var slab := _box(Vector3(0.15, 0.93, 0.11), Vector3(sign_value * 0.31, 1.08, 0.52), snow, _intact, true)
+			slab.rotation.z = sign_value * 0.35
+		var collider := CylinderShape3D.new()
+		collider.height = 2.70
+		collider.radius = 0.71
+		_collider.position.y = 1.35
+		_collider.shape = collider
+	elif prop_kind == "ice_cluster":
+		_box(Vector3(1.55, 0.35, 1.14), Vector3(0, 0.18, 0), Color("729eaf"), _intact)
+		for i in 3:
+			var side: float = (i - 1.0) * 0.43
+			_cylinder(0.35, 0.86 + float(i % 2) * 0.32, Vector3(side, 0.62, side * 0.53), glacial if i == 1 else blue, _intact, 0.03).rotation.z = side * 0.41
+		var collider := BoxShape3D.new()
+		collider.size = Vector3(1.55, 0.88, 1.12)
+		_collider.position.y = 0.44
+		_collider.shape = collider
+	else:
+		_cylinder(0.49, 1.24, Vector3(0, 0.62, 0), Color("628391"), _intact, 0.34)
+		_box(Vector3(0.43, 0.43, 0.43), Vector3(0, 1.28, 0), Color("abece8"), _intact, true).rotation.y = 0.56
+		var collider := CylinderShape3D.new()
+		collider.height = 1.38
+		collider.radius = 0.52
+		_collider.position.y = 0.69
+		_collider.shape = collider
+	for i in 6:
+		var arc: float = TAU * float(i) / 6.0 + float(prop_id % 5) * 0.19
+		var point := Vector3(sin(arc) * 0.67, 0.12, cos(arc) * 0.67)
+		_cylinder(0.15, 0.24 + float(i % 3) * 0.07, point, glacial if i % 2 == 0 else blue, _rubble, 0.02).rotation = Vector3(0.38, arc, 0.46)
 
 
 func _point_rune(at: Vector3, parent: Node3D) -> void:

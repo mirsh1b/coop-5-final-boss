@@ -114,10 +114,13 @@ func _run() -> void:
 	_check(float(host.boss_stats(0).pos.y) > 0.75, "jump leaves the floor")
 	await _frames(46)
 	_check(float(host.boss_stats(0).pos.y) < 0.12, "lands on the shared arena surface")
-	_send(0, "dash", Vector2(-1, 0))
+	var pre_dash: Vector3 = host.boss_stats(0).pos
+	_send(0, "dash")
 	await _frames(4)
 	_check(not host.damage_player(0, 30, Vector3.ZERO), "dash short i-frame consumes no HP")
 	await _frames(44)
+	var dash_distance: float = pre_dash.distance_to(Vector3(host.boss_stats(0).pos))
+	_check(dash_distance > 4.2 and dash_distance < 8.7, "dash stops instead of skating after the authored burst (distance %.2f)" % dash_distance)
 
 	var maximum: float = host.boss_stats(0).max_hp
 	_check(host.damage_player(0, maximum * 0.56), "authority accepts damage")
@@ -127,9 +130,14 @@ func _run() -> void:
 	await _frames(100)
 	_check(not host.damage_player(0, 100.0), "phase grants full two-second invulnerability")
 	await _frames(25)
+	var tracked: Dictionary = host.players[0]
+	tracked.cooldowns.ultimate = 10.0
+	tracked.lengths.ultimate = 20.0
 	host.damage_player(0, maximum * 0.31)
 	var stage3: Dictionary = host.boss_stats(0)
 	_check(int(stage3.phase) == 3 and is_equal_approx(float(stage3.scale), 1.50) and seen.count("phase") == phase_events + 1, "20 percent phase crosses into distinct stronger form")
+	_check(is_equal_approx(float(stage3.cooldown_seconds.ultimate), 6.0) and is_equal_approx(float(stage3.cooldowns.ultimate), 0.50),
+		"third form accelerates even an already recharging ultimate without jumping its completion bar")
 	await _frames(125)
 	host.heal_player(0, maximum)
 	host.damage_player(0, maximum * 0.56)
@@ -219,6 +227,17 @@ func _run() -> void:
 	host.set_active(false)
 	await _frames(9)
 	_check(relics.ticks == live_ticks, "leaving battle pauses the relic cooldown")
+	host.set_active(true)
+	await _frames(132)
+	var app_wipes: Array[bool] = []
+	host.all_players_down.connect(func() -> void: app_wipes.append(true))
+	host.damage_player(0, float(host.boss_stats(0).max_hp)*2.0)
+	_check(app_wipes.is_empty(), "one down cannot end the run")
+	host.damage_player(1, float(host.boss_stats(1).max_hp)*2.0)
+	host.damage_player(1, 9999.0)
+	_sync()
+	_check(app_wipes.size() == 1 and bool(host.snapshot().all_down) and bool(guest.snapshot().all_down),
+		"two down are a single defeat, shared identically with the guest")
 	print("Combat smoke: %d passed; %d failed (host simulation, two bosses, staged hits, snapshot playback, phase gates, revival, joint attack)." % [checks - failed, failed])
 	quit(1 if failed > 0 else 0)
 

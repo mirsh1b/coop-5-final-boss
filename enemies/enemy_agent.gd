@@ -8,6 +8,8 @@ const Pattern = preload("res://enemies/attack_pattern.gd")
 const Visual = preload("res://enemies/enemy_visual.gd")
 const Warning = preload("res://enemies/enemy_warning.gd")
 const Deploy = preload("res://enemies/deploy_position.gd")
+const Ward = preload("res://enemies/enemy_ward.gd")
+const Orders = preload("res://enemies/squad_orders.gd")
 
 var entity_id: int = 0
 var kind: String = "swordsman"
@@ -49,13 +51,25 @@ var _burn_source := -1
 var _rally_left := 0.0
 var _rally_strength := 0.0
 var _barrier_left := 0.0
+var _ward_left := 0.0
+var _ward_radius := 0.0
+var _ward_pos := Vector3.ZERO
+var _ward_visual: Node3D
 var _cooldown := 0.7
 var _thought := 0.0
 var _cast_number := 0
+var _has_deployed := false
 var _intent: Dictionary = {}
 var _intent_time := 0.0
 var _target: Dictionary = {}
 var _support: Node3D
+var _screening: Node3D
+var _retreat_healer: Node3D
+var _retreat_left := 0.0
+var _retreat_cooldown := 0.0
+var _flank_left := 0.0
+var _flank_cooldown := 0.0
+var _flank_fallback := Vector3.BACK
 var _separation := Vector3.ZERO
 var _push := Vector3.ZERO
 var _summon_time := 0.0
@@ -115,6 +129,14 @@ func _ready() -> void:
 
 
 func _rebuild_body() -> void:
+	if is_inside_tree() and _authority and (kind == "paladin" or (kind == "general" and boss_slot == 4)):
+		add_to_group("enemy_ward_caster")
+	elif is_in_group("enemy_ward_caster"):
+		remove_from_group("enemy_ward_caster")
+	if is_inside_tree() and _authority and kind == "shieldbearer":
+		add_to_group("enemy_squad_screen")
+	elif is_in_group("enemy_squad_screen"):
+		remove_from_group("enemy_squad_screen")
 	collision_layer = 4 if _authority and not _dead else 0
 	collision_mask = 1 if _authority and not _dead else 0
 	if _shape == null:
@@ -175,7 +197,12 @@ func receive_hit(amount: float, origin: Vector3, knockback: float, source: int, 
 	if shield and angle.dot(front) > 0.31 and status not in ["acid", "shock"]:
 		damage *= 0.49
 		_emit("enemy_block", {"source": source, "amount": damage})
-	if _barrier_left > 0.0:
+	if kind in Orders.SCREENED and status not in ["acid", "shock"]:
+		var guard: Node3D = _covering_guard(origin)
+		if guard != null:
+			damage *= 0.83
+			guard.call("_present_shield_assist", entity_id, source, damage)
+	if _has_ward_protection():
 		damage *= 0.73
 	if _mark > 0.0:
 		damage *= 1.12
@@ -198,7 +225,7 @@ func receive_hit(amount: float, origin: Vector3, knockback: float, source: int, 
 			_mark = maxf(_mark, 2.8)
 		"shock":
 			_stun = maxf(_stun, 0.12 if legend else 0.32)
-	if is_finite(knockback) and knockback > 0.0:
+	if kind != "turret" and is_finite(knockback) and knockback > 0.0:
 		_push = (_push - angle * minf(12.0, knockback) * (0.33 if legend else 1.0)).limit_length(14.5)
 	_hurt = 0.21
 	_apply_damage(damage, _last_source)
@@ -305,6 +332,7 @@ func _finish_death(source: int) -> void:
 	_intent.clear()
 	_intent_time = 0
 	_summons.clear()
+	_ward_left = 0.0
 	set_deferred("collision_layer", 0)
 	set_deferred("collision_mask", 0)
 	_emit("enemy_defeated", {"source": source, "gold": gold, "legend": legend})
@@ -328,7 +356,7 @@ func rally(left: float, strength: float, barrier: bool = false) -> void:
 
 
 func receive_impulse(origin: Vector3, strength: float) -> bool:
-	if not _authority or _dead or twin_down or not origin.is_finite() or not is_finite(strength) or strength <= 0:
+	if not _authority or _dead or twin_down or kind == "turret" or not origin.is_finite() or not is_finite(strength) or strength <= 0:
 		return false
 	var aim := (_pos() - origin).slide(Vector3.UP).normalized()
 	_push = (_push + aim * minf(12, strength) * (0.33 if legend else 1.0)).limit_length(14.5)
@@ -354,6 +382,12 @@ func _targets() -> Array[Dictionary]:
 			"id": seat, "position": point,
 			"hp": float(entry.get("hp", 1.0)), "max_hp": maxf(1, float(entry.get("max_hp", 1.0))),
 		})
+		var facing: Variant = entry.get("forward")
+		var yaw: Variant = entry.get("yaw")
+		if facing is Vector3 and facing.is_finite() and facing.length_squared() >= 0.30:
+			targets[-1]["forward"] = facing.slide(Vector3.UP).normalized()
+		elif (yaw is float or yaw is int) and is_finite(float(yaw)):
+			targets[-1]["forward"] = Orders.forward(float(yaw))
 	return targets
 
 
@@ -364,7 +398,7 @@ func _choose_target(rows: Array[Dictionary]) -> Dictionary:
 		var point: Vector3 = row["position"]
 		var d: float = _pos().distance_to(point)
 		var health: float = clampf(float(row["hp"]) / float(row["max_hp"]), 0.0, 1.0)
-		var preference: float = (health * 2.6 if kind in ["hunter", "assassin", "berserker"] else 0.0)
+		var preference: float = Orders.target_bias(kind, health)
 		if int(row["id"]) == int(_target.get("id", -1)):
 			preference -= 1.8
 		if d + preference < score:
@@ -383,7 +417,7 @@ func _allies() -> Array[Node3D]:
 	return friends
 
 
-func _consider_support() -> Node3D:
+func _consider_support(friends: Array[Node3D]) -> Node3D:
 	var skill: String = str(_profile["skill"])
 	if skill not in ["heal", "rally", "paladin", "general"]:
 		return null
@@ -391,7 +425,7 @@ func _consider_support() -> Node3D:
 		return null
 	var best: Node3D
 	var score: float = INF
-	for ally in _allies():
+	for ally in friends:
 		var d: float = _pos().distance_to(ally.global_position)
 		if d > (9.2 if skill == "heal" else 6.1):
 			continue
@@ -405,14 +439,113 @@ func _consider_support() -> Node3D:
 	return best
 
 
-func _crowd_offset() -> Vector3:
+func _crowd_offset(friends: Array[Node3D]) -> Vector3:
 	var total := Vector3.ZERO
-	for ally in _allies():
+	for ally in friends:
 		var diff: Vector3 = (_pos() - ally.global_position).slide(Vector3.UP)
 		var ds: float = diff.length_squared()
 		if ds > 0.0003 and ds < 2.05:
 			total += diff.normalized() * (1.0 - sqrt(ds / 2.05))
 	return total.limit_length(0.92)
+
+
+func _reconsider_formation(friends: Array[Node3D]) -> void:
+	if kind == "shieldbearer":
+		var pick: Node3D
+		var best := INF
+		for ally in friends:
+			if str(ally.get("kind")) not in Orders.SCREENED:
+				continue
+			var d: float = _pos().distance_to(ally.global_position)
+			if d > 7.8:
+				continue
+			var same_squad_bonus := 0.85 if squad > 0 and int(ally.get("squad")) == squad else 0.0
+			var stick := 0.6 if ally == _screening else 0.0
+			if d - same_squad_bonus - stick < best:
+				pick = ally
+				best = d - same_squad_bonus - stick
+		_screening = pick
+	if legend or kind in ["healer", "turret", "siege", "berserker"] or _retreat_cooldown > 0.0 or hp > max_hp * 0.37:
+		return
+	var healer: Node3D
+	var nearest := 11.0
+	for ally in friends:
+		if str(ally.get("kind")) != "healer":
+			continue
+		var d: float = _pos().distance_to(ally.global_position)
+		if d < nearest:
+			nearest = d
+			healer = ally
+	if healer != null:
+		_retreat_healer = healer
+		_retreat_left = 3.55
+		_retreat_cooldown = 10.0
+
+
+func _covering_guard(strike_from: Vector3) -> Node3D:
+	if not is_inside_tree():
+		return null
+	for mate in get_tree().get_nodes_in_group("enemy_squad_screen"):
+		if mate != self and mate.get_parent() == get_parent() and mate.has_method("_can_screen") and mate.call("_can_screen", self, strike_from):
+			return mate as Node3D
+	return null
+
+
+func _can_screen(friend: Node3D, strike_from: Vector3) -> bool:
+	return (_authority and not _dead and _screening == friend and _retreat_left <= 0
+		and _stun <= 0 and _intent.is_empty()
+		and Orders.is_between(strike_from, friend.global_position, _pos(), Orders.forward(rotation.y)))
+
+
+func _present_shield_assist(ally_id: int, source: int, amount: float) -> void:
+	_hurt = maxf(_hurt, 0.09)
+	_emit("enemy_block", {"source": source, "amount": amount, "protected_id": ally_id})
+
+
+func _move_formation(dt: float, aim: Vector3, dir: Vector3, reach: float, distance: float, speed: float) -> bool:
+	if _retreat_left > 0.0:
+		if not is_instance_valid(_retreat_healer) or not _retreat_healer.call("is_alive") or hp >= max_hp * 0.62:
+			_retreat_left = 0.0
+		elif distance > reach * 0.64 or _cooldown > 0.0:
+			var destination: Vector3 = _retreat_healer.global_position
+			var toward: Vector3 = Pattern.direction(_pos(), destination) if _pos().distance_squared_to(destination) > 2.15 else Vector3.ZERO
+			_face(toward if toward.length_squared() > 0.01 else dir, dt)
+			_role_tag = "retreat"
+			_present(dt, _travel(dt, toward + _separation * 0.34, speed * 1.03))
+			return true
+	if kind == "shieldbearer" and distance > reach * 0.97 and is_instance_valid(_screening) and _screening.call("is_alive"):
+		var ally_position: Vector3 = _screening.global_position
+		if ally_position.distance_squared_to(aim) >= 5.3 and ally_position.distance_squared_to(_pos()) <= 63.0:
+			var line := Pattern.direction(ally_position, aim)
+			var side := Vector3(line.z, 0, -line.x) * (0.30 if entity_id % 2 == 0 else -0.30)
+			var ideal := Pattern.ground(ally_position + line * 1.84 + side)
+			var amount := (ideal - _pos()).slide(Vector3.UP)
+			var toward := amount.limit_length(0.92) if amount.length_squared() > 0.10 else Vector3.ZERO
+			_face(dir, dt)
+			_role_tag = "screen"
+			_present(dt, _travel(dt, toward + _separation * 0.25, speed))
+			return true
+	if kind == "assassin" and distance > 0.73 and distance < 9.8:
+		var radial := -dir
+		if _flank_cooldown <= 0 and _cooldown < 0.32:
+			_flank_fallback = radial
+			var heading: Vector3 = _target.get("forward", radial)
+			if radial.dot(-heading) < 0.42:
+				_flank_left = 1.43
+				_flank_cooldown = 5.7
+		if _flank_left > 0:
+			var heading: Vector3 = _target.get("forward", _flank_fallback)
+			if heading.length_squared() < 0.10:
+				heading = _flank_fallback
+			if radial.dot(-heading) > 0.61:
+				_flank_left = 0.0
+			else:
+				var orbit := Orders.curve_around(radial, heading, distance, 1.0 if entity_id % 2 == 0 else -1.0)
+				_face(orbit, dt)
+				_role_tag = "flank"
+				_present(dt, _travel(dt, orbit, speed))
+				return true
+	return false
 
 
 func _cover_clear(from: Vector3, to: Vector3) -> bool:
@@ -432,6 +565,9 @@ func _face(direction: Vector3, delta: float) -> void:
 
 
 func _travel(delta: float, toward: Vector3, speed: float) -> float:
+	if kind == "turret":
+		velocity = Vector3.ZERO
+		return 0.0
 	var start := _pos()
 	var direction := toward.slide(Vector3.UP)
 	if direction.length_squared() > 1:
@@ -461,15 +597,42 @@ func _begin_cast(at: Vector3) -> void:
 	var target: Vector3 = _support.global_position if is_instance_valid(_support) and kind == "healer" else at
 	_intent = Pattern.make(str(_profile["skill"]), _pos(), target, _cast_number, boss_phase, boss_slot,
 		float(_profile["windup"]), float(_profile["damage"]) * _damage_scale * (1 + _rally_strength if _rally_left > 0 else 1), float(_profile["reach"]), is_instance_valid(_support))
+	if kind == "engineer" and not _has_deployed:
+		var direction := Pattern.direction(_pos(), at)
+		var construction: Variant = Deploy.find_open(get_world_3d() if is_inside_tree() else null,
+			_pos() + direction * 2.15, 0.56, [_pos()], _hero_points())
+		if construction is Vector3 and _pos().distance_squared_to(construction) <= 19.36:
+			_intent = Pattern.construction(_pos(), construction)
 	_cast_number += 1
 	_intent_time = float(_intent["duration"])
 	_role_tag = "windup"
 	_emit("attack_warning", {"telegraph": _intent.duplicate(true), "duration": _intent_time, "cast_id": _cast_number})
 
 
+func _ward_contains(at: Vector3) -> bool:
+	return not _dead and _ward_left > 0 and _ward_radius > 0 and _ward_pos.distance_squared_to(Pattern.ground(at)) <= _ward_radius * _ward_radius
+
+
+func _has_ward_protection() -> bool:
+	if _barrier_left > 0 or _ward_contains(_pos()):
+		return true
+	if not is_inside_tree():
+		return false
+	for friend in get_tree().get_nodes_in_group("enemy_ward_caster"):
+		if friend != self and friend.get_parent() == get_parent() and friend.has_method("_ward_contains"):
+			if friend.call("_ward_contains", _pos()):
+				return true
+	return false
+
+
 func _heal_or_rally(intent: Dictionary) -> int:
 	var touched := 0
 	var skill: String = str(_profile["skill"])
+	var sanctuary: bool = str(intent["flavor"]) == "sanctuary"
+	if sanctuary:
+		_ward_pos = intent["pos"]
+		_ward_radius = float(intent["radius"])
+		_ward_left = 4.6
 	for ally in _allies():
 		if not Pattern.contains(intent, ally.global_position, 0.16):
 			continue
@@ -478,7 +641,7 @@ func _heal_or_rally(intent: Dictionary) -> int:
 				ally.call("heal_from_ally", 17.0 + float(wave) * 0.36)
 				touched += 1
 		else:
-			ally.call("rally", 4.6, 0.19, skill != "rally")
+			ally.call("rally", 4.6, 0.19, skill != "rally" and not sanctuary)
 			touched += 1
 	return touched
 
@@ -491,7 +654,11 @@ func _land_cast() -> void:
 	_intent_time = 0
 	_role_tag = "recover"
 	var count := 0
-	if bool(strike["support"]):
+	if str(strike["flavor"]) == "gear_build":
+		_has_deployed = true
+		_emit("summon", {"units": [{"kind": "turret", "pos": strike["pos"], "wave": wave,
+			"group": "construct", "hp_scale": 1.0 + mini(wave, 35) * 0.021, "damage_scale": _damage_scale}]})
+	elif bool(strike["support"]):
 		count = _heal_or_rally(strike)
 	else:
 		var impact: Vector3 = strike["pos"]
@@ -528,12 +695,22 @@ func _decay(delta: float) -> void:
 	_phase_guard = maxf(0, _phase_guard - delta)
 	_rally_left = maxf(0, _rally_left - delta)
 	_barrier_left = maxf(0, _barrier_left - delta)
+	_ward_left = maxf(0.0, _ward_left - delta)
+	_retreat_left = maxf(0.0, _retreat_left - delta)
+	_retreat_cooldown = maxf(0.0, _retreat_cooldown - delta)
+	_flank_left = maxf(0.0, _flank_left - delta)
+	_flank_cooldown = maxf(0.0, _flank_cooldown - delta)
 	if _burn_left > 0:
 		_burn_left -= delta
 		_burn_tick -= delta
 		if _burn_tick <= 0.0:
 			_burn_tick += 0.40
-			_apply_damage(_burn_damage, _burn_source)
+			var before: float = hp
+			var source: int = _burn_source
+			_apply_damage(_burn_damage, source)
+			var amount: float = maxf(0.0, before - hp)
+			if amount > 0.0 and source in [0, 1]:
+				_emit("periodic_damage", {"source": source, "amount": amount, "element": "fire"})
 		if _burn_left <= 0.0:
 			_burn_damage = 0
 	if not _summons.is_empty():
@@ -588,8 +765,10 @@ func step_host(delta: float) -> void:
 	if _thought <= 0:
 		_thought = 0.18 + float(posmod(entity_id, 7)) * 0.012
 		_target = _choose_target(_targets())
-		_support = _consider_support()
-		_separation = _crowd_offset()
+		var friends: Array[Node3D] = _allies()
+		_support = _consider_support(friends)
+		_separation = _crowd_offset(friends)
+		_reconsider_formation(friends)
 	if _target.is_empty() or _stun > 0.0 or _phase_guard > 0:
 		_role_tag = "idle"
 		_present(dt, _travel(dt, Vector3.ZERO, 0))
@@ -598,6 +777,9 @@ func step_host(delta: float) -> void:
 	var flat_distance: float = _pos().distance_to(Pattern.ground(aim))
 	var dir: Vector3 = Pattern.direction(_pos(), aim)
 	var reach: float = float(_profile["reach"])
+	var speed: float = float(_profile["speed"]) * (0.68 if _slow > 0 else 1.0) * (1.17 if kind == "berserker" and hp < max_hp * 0.43 else 1.0)
+	if _move_formation(dt, aim, dir, reach, flat_distance, speed):
+		return
 	var can_aid: bool = is_instance_valid(_support) and str(_profile["skill"]) in ["heal", "rally", "paladin", "general"]
 	if _cooldown <= 0.0 and (can_aid or (flat_distance <= reach and _cover_clear(_pos(), aim))):
 		_face(dir, dt)
@@ -611,7 +793,6 @@ func step_host(delta: float) -> void:
 	elif is_ranged and flat_distance < reach * 0.44 and _cooldown > 0.24 and _cooldown < 0.90 and Vector2(_pos().x, _pos().z).length() < 28.2:
 		movement = -dir * 0.65
 	_face(dir, dt)
-	var speed: float = float(_profile["speed"]) * (0.68 if _slow > 0 else 1.0) * (1.17 if kind == "berserker" and hp < max_hp * 0.43 else 1.0)
 	var travelled: float = _travel(dt, movement + _separation * 0.50, speed)
 	_role_tag = "walk" if travelled > 0.003 else "idle"
 	_present(dt, travelled)
@@ -620,19 +801,27 @@ func step_host(delta: float) -> void:
 func _present(delta: float, moved: float) -> void:
 	var windup: float = 0.0 if _intent.is_empty() else clampf(1.0 - _intent_time / maxf(0.01, float(_intent.get("duration", 1.0))), 0, 1)
 	if _skin != null:
-		_skin.call("pose", delta, moved, windup, boss_phase, _hurt, twin_down, _dead)
+		_skin.call("pose", delta, moved, windup, boss_phase, _hurt, twin_down, _dead, not _intent.is_empty())
 	if _marker != null:
 		_marker.call("update_marker", _intent, windup)
+	if _ward_left > 0 and _ward_visual == null and is_inside_tree():
+		_ward_visual = Ward.new()
+		add_child(_ward_visual)
+	if _ward_visual != null:
+		_ward_visual.call("update_ward", _ward_pos, _ward_radius, _ward_left)
 
 
 func snapshot() -> Dictionary:
-	return {
+	var state := {
 		"id": entity_id, "kind": kind, "pos": _pos(), "hp": hp, "max_hp": max_hp, "yaw": rotation.y,
 		"windup": _intent_time, "telegraph": _intent.duplicate(true), "boss_phase": boss_phase,
 		"phase": boss_phase, "mode": _role_tag, "dead": _dead, "twin_down": twin_down, "twin_wait": twin_wait,
 		"elite": elite, "legend": legend, "gold": gold, "label": label, "hurt": _hurt,
 		"wave": wave, "encounter": encounter, "boss_slot": boss_slot, "rallied": _rally_left > 0.0,
 	}
+	if _ward_left > 0:
+		state["ward"] = {"pos": _ward_pos, "radius": _ward_radius, "left": _ward_left}
+	return state
 
 
 func apply_snapshot(data: Dictionary) -> void:
@@ -664,6 +853,16 @@ func apply_snapshot(data: Dictionary) -> void:
 	var incoming: Variant = data.get("telegraph", {})
 	_intent = incoming.duplicate(true) if incoming is Dictionary else {}
 	_intent_time = maxf(0, float(data.get("windup", 0)))
+	_ward_left = 0.0
+	var ward: Variant = data.get("ward", {})
+	if ward is Dictionary and not _dead:
+		var anchor: Variant = ward.get("pos")
+		var radius := float(ward.get("radius", 0))
+		var left := float(ward.get("left", 0))
+		if anchor is Vector3 and anchor.is_finite() and is_finite(radius) and is_finite(left):
+			_ward_pos = Pattern.ground(anchor)
+			_ward_radius = clampf(radius, 0.0, 7.0)
+			_ward_left = clampf(left, 0.0, 4.6)
 
 
 func _process(delta: float) -> void:
@@ -674,6 +873,7 @@ func _process(delta: float) -> void:
 	global_position = global_position.lerp(_remote_goal, blend)
 	rotation.y = lerp_angle(rotation.y, _remote_yaw, blend)
 	_hurt = maxf(0, _hurt - delta)
+	_ward_left = maxf(0.0, _ward_left - delta)
 	_intent_time = maxf(0, _intent_time - delta)
 	if _intent_time <= 0.0:
 		_intent.clear()

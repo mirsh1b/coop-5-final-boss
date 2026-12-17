@@ -1,7 +1,7 @@
 ## Real Godot GLTFDocument import and sampled animation check for the Citadel models.
 extends SceneTree
 
-const MODELS := {"swordsman": 0.64, "shieldbearer": 0.78, "archer": 0.91, "captain": 1.10, "king": 1.42}
+const MODELS := {"swordsman": 0.64, "shieldbearer": 0.78, "archer": 0.91, "captain": 1.10, "king": 1.42, "archmage": 1.22, "paladin": 1.25, "golem": 1.14}
 const CLIPS := [&"idle", &"walk", &"run", &"attack_1", &"cast", &"hurt", &"death"]
 
 func _initialize() -> void:

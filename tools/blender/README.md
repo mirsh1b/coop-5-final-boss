@@ -22,7 +22,9 @@ Preview stages, lamps and cameras are never exported with game characters.
 
 ## Godot binding
 
-- Assets are `res://assets/actors/{id}.glb` and `{id}_evo.glb`.
+- Assets are `res://assets/actors/{id}.glb` and `{id}_evo.glb`;
+  optional `{id}_apex.glb` is a permanent **second run evolution** only.
+  Low-health phase 3 retains the first evolved body and existing visual effects.
 - Each form uses the same named deform rig for its actor. An `AnimationPlayer`
   is imported with `idle`, `walk`, `run`, `attack_1`, `attack_2`, `attack_3`,
   `special`, `cast`, `jump`, `land`, `dash`, `hurt`, `death`, `transform`,
@@ -66,7 +68,7 @@ blender -b --python-exit-code 2 -t 3 -P tools/blender/build_portraits.py --
 
 ## Citadel enemies
 
-Five original fantasy enemy costumes use a separate 23-joint light rig
+Eight original fantasy enemy costumes use a separate 23-joint light rig
 and seven in-place clips, exported to `assets/models/enemies/{kind}.glb`.
 The king's costume has a ceremonial staff; his crown and the captain's crest
 extend above the approximate physical gameplay height. Throwing/spell origins,
@@ -89,8 +91,63 @@ planted-foot backward travel in Godot (world forward is +Z):
 | archer | 0.900 | 1.628 | 3.973 |
 | captain | 1.100 | 1.978 | 4.161 |
 | king | 1.433 | 2.330 | 4.118 |
+| archmage | 1.233 | 1.897 | 3.602 |
+| paladin | 1.267 | 2.098 | 4.070 |
+| golem | 1.133 | 1.813 | 2.881 |
 
 The source timeline runs at 30 fps and the GLB export samples spaced two frames
 apart. In Godot configure
 `idle`, `walk`, `run` to loop; the other actions play once. Imported planted
 foot height drift across a stance is below 3 cm for all five models.
+
+
+## Permanent second evolution
+
+Vulkan's armored, individually weighted forge vanes and helmet crest replace
+his first form's wing membranes. Mortis carries a visibly open aureole,
+multiple distinct orbiting relics and a mirrored shoulder harness instead
+of the small detached crown. Gromm takes on geode-covered fists and a
+cavern ridge, Zevron lightning sails and an enlarged independent focus,
+Drakar gilded swept wing fans and an articulated forked tail, and Glups
+a bluer body, full orbit crown, and gel moons. All retain their actual
+skeletons and animation contract. The existing earlier forms remain unchanged.
+
+```sh
+blender -b --python-exit-code 2 -t 3 -P tools/blender/build_bosses.py --   --actors vulkan,mortis,gromm,zevron,drakar,glups --forms apex
+```
+
+## Frostkeep perimeter
+
+The three optional scenic props under `assets/models/arena/frostkeep` are
+original static meshes. They carry only two opaque vertex-colored surfaces,
+no texture files, collision, camera, light, animation, or script. Their
+world facing is +Z, with a floor-aligned pivot. The arena owner places them
+outside the playable circle; they must not replace spawn/cover/navigation
+or alter the authoritative props and floor telegraphs.
+
+```sh
+blender -b --python-exit-code 2 -t 2 -P tools/blender/build_frostkeep.py --
+python3 tools/blender/check_props.py assets/models/arena/frostkeep/*.glb
+godot4 --headless --path . --script tools/blender/check_frostkeep.gd
+```
+
+Measured XYZ bounds in meters: arch 4.781 × 5.435 × 1.351, monolith
+1.643 × 3.364 × 1.357, and bell 0.621 × 2.096 × 0.567. Use optional
+`--source` and `--preview` paths outside the game for editable projects and
+internal review renders. Lighting and studio blocking are not exported.
+
+## Workshop architecture
+
+Optional original Citadel models in `assets/models/workshop/{id}.glb` share
+a carved graphite plinth, then readable separate silhouettes and purpose
+colors. Each is limited to one static mesh with at most two opaque
+vertex-colored surfaces, +Z forward, floor aligned, radius ≤1.35 m,
+and no external textures, collision, animation, lights, or effects.
+The Godot view owns stage/upgrade cues and fallback; gameplay treats all
+models identically to their former visual-only stand-ins.
+
+```sh
+blender -b --python-exit-code 2 -t 2 -P tools/blender/build_workshop.py --
+python3 tools/blender/check_props.py assets/models/workshop/*.glb
+godot4 --headless --path . --script tools/blender/check_frostkeep.gd -- workshop portal forge altar barracks
+```

@@ -5,6 +5,7 @@ extends Node
 signal lobby_updated(lobby: Dictionary)
 signal connection_status_changed(status: String, detail: String)
 signal seat_status_changed(seat: int, connected: bool)
+signal world_readiness_changed(seat: int, ready: bool)
 signal room_closed(detail: String)
 signal lobby_returned
 signal match_started(config: Dictionary)
@@ -17,13 +18,15 @@ signal action_received(seat: int, kind: String, data: Dictionary)
 signal match_ended(result: Dictionary)
 
 const PORT := 7777
-const PROTOCOL := 1
+const PROTOCOL := 2
 const SERVER := 1
 const MODES := ["quick", "classic", "endless"]
+const ARENAS := ["citadel", "frostkeep"]
+const FROSTKEEP_RESOURCE := "res://arena/frostkeep.tscn"
 const BOSS_IDS := ["vulkan", "mortis", "gromm", "zevron", "drakar", "glups"]
 const INPUT_COUNTERS := ["primary", "special", "q", "e", "ultimate", "dash", "jump", "pair"]
-const ACTIONS := ["build", "endless", "reroll"]
-const DRAFT_PACKS := ["draft.ember_ledger", "draft.bone_registry", "draft.half_throne"]
+const ACTIONS := ["build", "endless", "reroll", "world_ready"]
+const DRAFT_PACKS := ["draft.ember_ledger", "draft.bone_registry", "draft.half_throne", "draft.storm_mason"]
 const STATE_BYTES := 196608
 const CHUNK_BYTES := 900
 const WIRE_BYTES := CHUNK_BYTES * 144
@@ -45,6 +48,7 @@ var _local_drafts: Array[String] = []
 var _nightmare_unlocked := false
 var _endless_unlocked := false
 var _players: Dictionary = {}
+var _world_loaded: Array[bool] = [false, false]
 var _lobby_cache: Dictionary = {}
 var _match: Dictionary = {}
 var _result: Dictionary = {}
@@ -76,6 +80,7 @@ var _boss := "vulkan"
 var _ip := ""
 var _port := PORT
 var _mode := "quick"
+var _arena_id := "citadel"
 var _difficulty := 2
 var _round := 0
 var _admitted := false
@@ -229,6 +234,14 @@ func seat_connected(seat: int) -> bool:
 	return bool(player.get("connected", false))
 
 
+func is_world_ready(seat: int) -> bool:
+	return seat >= 0 and seat <= 1 and _world_loaded[seat] and seat_connected(seat)
+
+
+func world_pair_ready() -> bool:
+	return is_world_ready(0) and is_world_ready(1)
+
+
 func lobby() -> Dictionary:
 	return _lobby_cache.duplicate(true)
 
@@ -258,6 +271,13 @@ func reconnect_address() -> String:
 	return "%s:%d" % [_disk.get("ip", ""), _disk.get("port", PORT)] if can_reconnect() else ""
 
 
+static func available_arenas() -> Array[String]:
+	var arenas: Array[String] = ["citadel"]
+	if ResourceLoader.exists(FROSTKEEP_RESOURCE, "PackedScene"):
+		arenas.append("frostkeep")
+	return arenas
+
+
 func set_nightmare_unlocked(unlocked: bool) -> void:
 	_nightmare_unlocked = unlocked
 	if is_host() and _match.is_empty() and not unlocked and _difficulty == 4:
@@ -281,7 +301,7 @@ func set_draft_unlocks(ids: Array[String]) -> bool:
 	return true
 
 
-func start_host(nickname: String, boss: String, mode: String = "quick", difficulty: int = 2, bind_ip: String = "", port: int = PORT) -> Error:
+func start_host(nickname: String, boss: String, mode: String = "quick", difficulty: int = 2, bind_ip: String = "", port: int = PORT, arena_id: String = "citadel") -> Error:
 	if _role != Role.NONE:
 		return ERR_ALREADY_IN_USE
 	var clean := sanitize_nickname(nickname)
@@ -291,6 +311,8 @@ func start_host(nickname: String, boss: String, mode: String = "quick", difficul
 		return _problem(ERR_UNAUTHORIZED, "Кошмарная сложность откроется после первой победы.")
 	if mode == "endless" and not _endless_unlocked:
 		return _problem(ERR_UNAUTHORIZED, "Бесконечный режим откроется после первой победы.")
+	if not available_arenas().has(arena_id):
+		return _problem(ERR_UNAVAILABLE, "Выбранная арена недоступна в этой сборке.")
 	if bind_ip.is_empty():
 		bind_ip = recommended_bind()
 	if not local_addresses().any(func(entry: Dictionary) -> bool: return entry.ip == bind_ip) or port < 1 or port > 65535:
@@ -304,6 +326,7 @@ func start_host(nickname: String, boss: String, mode: String = "quick", difficul
 	_ip = bind_ip
 	_port = port
 	_mode = mode
+	_arena_id = arena_id
 	_difficulty = difficulty
 	_room_id = Crypto.new().generate_random_bytes(12).hex_encode()
 	_players[0] = _member(clean, boss, _local_drafts)
@@ -403,12 +426,29 @@ func configure(mode: String, difficulty: int) -> Error:
 	if mode != _mode or difficulty != _difficulty:
 		_mode = mode
 		_difficulty = difficulty
-		_lobby_revision += 1
-		for peer: Dictionary in _players.values():
-			if not peer.is_empty():
-				peer.ready = false
-		_broadcast_lobby()
+		_clear_ready_for_rules()
 	return OK
+
+
+func configure_arena(id: String) -> Error:
+	if not is_host() or not _match.is_empty():
+		return ERR_UNAUTHORIZED
+	if not ARENAS.has(id):
+		return ERR_INVALID_PARAMETER
+	if not available_arenas().has(id):
+		return ERR_UNAVAILABLE
+	if _arena_id != id:
+		_arena_id = id
+		_clear_ready_for_rules()
+	return OK
+
+
+func _clear_ready_for_rules() -> void:
+	_lobby_revision += 1
+	for peer: Dictionary in _players.values():
+		if not peer.is_empty():
+			peer.ready = false
+	_broadcast_lobby()
 
 
 func request_start() -> bool:
@@ -418,9 +458,10 @@ func request_start() -> bool:
 		if not entry.get("ready", false):
 			return false
 	_round += 1
+	_world_loaded = [false, false]
 	_match = {
 		"match_id": "%s:%d" % [_room_id, _round],
-		"mode": _mode, "difficulty": _difficulty, "seed": randi(),
+		"mode": _mode, "difficulty": _difficulty, "seed": randi(), "arena_id": _arena_id,
 		"players": {0: _match_player(0), 1: _match_player(1)},
 	}
 	_host_input_sequence = -1
@@ -535,6 +576,8 @@ func submit_action(kind: String, data: Dictionary = {}) -> bool:
 	if not is_running() or not _valid_action(kind, data):
 		return false
 	if is_host():
+		if kind == "world_ready":
+			return _host_world_ready(0)
 		action_received.emit(0, kind, data)
 		return true
 	if not _admitted:
@@ -543,11 +586,27 @@ func submit_action(kind: String, data: Dictionary = {}) -> bool:
 	return true
 
 
+func _host_world_ready(seat: int) -> bool:
+	if not is_host() or not is_running() or not seat_connected(seat):
+		return false
+	if not _world_loaded[seat]:
+		_world_loaded[seat] = true
+		_send_loaded()
+		world_readiness_changed.emit(seat, true)
+	return true
+
+
+func _send_loaded() -> void:
+	if is_host() and _guest_peer > 0 and not _match.is_empty():
+		_world_remote.rpc_id(_guest_peer, str(_match.match_id), _world_loaded[0], _world_loaded[1])
+
+
 func publish_match_end(result: Dictionary) -> bool:
 	if not is_host() or _match.is_empty() or not _result.is_empty() or result.is_empty():
 		return false
 	_result = result.duplicate(true)
 	_result["match_id"] = _match.match_id
+	_result["arena_id"] = str(_match.get("arena_id", "citadel"))
 	_offers.clear()
 	offer_received.emit({})
 	if _guest_peer > 0:
@@ -562,6 +621,7 @@ func return_to_lobby() -> bool:
 	if not is_host() or _result.is_empty():
 		return false
 	_match.clear()
+	_world_loaded = [false, false]
 	_result.clear()
 	_tx_wire = PackedByteArray()
 	_tx_raw_size = 0
@@ -696,7 +756,7 @@ func _ping() -> int:
 
 
 func _make_lobby() -> Dictionary:
-	return {"room_id": _room_id, "invite": invite_address(), "mode": _mode, "difficulty": _difficulty,
+	return {"room_id": _room_id, "invite": invite_address(), "mode": _mode, "difficulty": _difficulty, "arena_id": _arena_id,
 		"running": not _match.is_empty() and _result.is_empty(), "finished": not _result.is_empty(), "revision": _lobby_revision,
 		"players": {0: _public_player(0), 1: _public_player(1)}}
 
@@ -773,8 +833,10 @@ func _reset_room() -> void:
 	_waiting.clear()
 	_kick_at.clear()
 	_lobby_revision = 0
+	_arena_id = "citadel"
 	_players.clear()
 	_match.clear()
+	_world_loaded = [false, false]
 	_result.clear()
 	_offers.clear()
 	_offer.clear()
@@ -869,6 +931,10 @@ func _on_server_disconnected() -> void:
 		return
 	_admitted = false
 	_resume_only = true
+	for seat in [0, 1]:
+		if _world_loaded[seat]:
+			_world_loaded[seat] = false
+			world_readiness_changed.emit(seat, false)
 	_offer_pending = ""
 	_clear_assembly()
 	_drop_transport()
@@ -902,6 +968,9 @@ func _guest_disconnected(release: bool) -> void:
 	if _guest_peer < 1:
 		return
 	_guest_peer = 0
+	if _world_loaded[1]:
+		_world_loaded[1] = false
+		world_readiness_changed.emit(1, false)
 	_peer_input_sequence = -1
 	_next_input_at = 0
 	_next_action_at = 0
@@ -980,6 +1049,8 @@ static func _valid_input(data: Dictionary) -> bool:
 static func _valid_action(kind: String, data: Dictionary) -> bool:
 	if not ACTIONS.has(kind) or data.size() > 5:
 		return false
+	if kind == "world_ready":
+		return data.is_empty()
 	for key: Variant in data:
 		if not key is String or key.length() > 24:
 			return false
@@ -1054,6 +1125,7 @@ func _hello(version: int, nickname: String, boss: String, token: String, drafts:
 	_reserve_until = 0
 	_welcome.rpc_id(id, _make_lobby(), _host_token, _guest_config(), returning)
 	if not _match.is_empty():
+		_send_loaded()
 		if not _tx_wire.is_empty():
 			_send_frame(id, true)
 		_offer_remote.rpc_id(id, str(_match.match_id), _offers.get(1, {}))
@@ -1146,6 +1218,7 @@ func _lobby_remote(incoming: Dictionary) -> void:
 
 func _begin_guest_match(config: Dictionary) -> void:
 	if _match.get("match_id", "") != config.get("match_id", ""):
+		_world_loaded = [false, false]
 		_seen_snapshot = -1
 		_clear_assembly()
 		_offer.clear()
@@ -1245,11 +1318,26 @@ func _ack_remote(match_id: String, offer_id: String, card_id: String) -> void:
 
 @rpc("any_peer", "call_remote", "reliable", 0)
 func _action_remote(match_id: String, kind: String, data: Dictionary) -> void:
+	if not _from_guest() or not is_running() or not _for_match(match_id) or not _valid_action(kind, data):
+		return
+	if kind == "world_ready":
+		_host_world_ready(1)
+		return
 	var now := Time.get_ticks_msec()
-	if _from_guest() and is_running() and _for_match(match_id) and now >= _next_action_at:
+	if now >= _next_action_at:
 		_next_action_at = now + 150
-		if _valid_action(kind, data):
-			action_received.emit(1, kind, data)
+		action_received.emit(1, kind, data)
+
+
+@rpc("authority", "call_remote", "reliable", 0)
+func _world_remote(match_id: String, host_ready: bool, guest_ready: bool) -> void:
+	if not _admitted or not _for_match(match_id):
+		return
+	var next: Array[bool] = [host_ready, guest_ready]
+	for seat in [0, 1]:
+		if _world_loaded[seat] != next[seat]:
+			_world_loaded[seat] = next[seat]
+			world_readiness_changed.emit(seat, next[seat])
 
 
 @rpc("authority", "call_remote", "reliable", 0)
@@ -1265,6 +1353,7 @@ func _result_remote(match_id: String, result: Dictionary) -> void:
 
 func _guest_return() -> void:
 	_match.clear()
+	_world_loaded = [false, false]
 	_result.clear()
 	_offer.clear()
 	_offer_pending = ""

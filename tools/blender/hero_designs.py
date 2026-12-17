@@ -182,7 +182,7 @@ def vulkan_wings(f,h):
         f.tube([(p2,.058,.056,vis[2]),(q2,.055,.050,j2),(q3,.024,.023,j2)],6,'lava',j,tri=True)
 
 
-def build_vulkan(f,h,evolved=False):
+def build_vulkan(f,h,evolved=False,apex=False):
     armor=('ash','iron','slag','iron','rust'); skin=('oxblood','rust','brown','oxblood')
     f.torso([(2.06,0,.035,.67,.455),(2.27,0,.045,.83,.49),(2.55,0,.013,.76,.50),(2.75,0,-.015,.71,.49)],
             10,skin,'Pelvis',pi/10,tri=True)
@@ -240,7 +240,7 @@ def build_vulkan(f,h,evolved=False):
         for shift in (0,.084,.175):
             contour(f,[(sign*(.12+shift),-.626,4.15),(sign*(.158+shift),-.654,4.259)],'warm','Head',.020)
     f.wedgegem((0,-.581,4.745),(.117,.19),.055,('lava','ember','fire'),'copper','Head')
-    if evolved:vulkan_wings(f,h)
+    if evolved and not apex:vulkan_wings(f,h)
     vulkan_blade(f,h,evolved)
 
 
@@ -297,7 +297,7 @@ def mortis_extra_arms(f,h):
             f.streak([p,q,r],[.063,.046,.016],('mint_dark','soul','mint'),ha,5)
 
 
-def build_mortis(f,h,evolved=False):
+def build_mortis(f,h,evolved=False,apex=False):
     cloth=('obsidian','plum','violet','plum','dark')
     f.torso([(2.04,0,.018,.52,.365),(2.25,0,.025,.672,.414),(2.57,0,.015,.54,.387),
              (2.72,0,-.027,.50,.379)],10,cloth,'Pelvis',pi/10,tri=True)
@@ -379,16 +379,17 @@ def build_mortis(f,h,evolved=False):
     contour(f,[(-.371,-.295,4.695),(-.250,-.345,4.801),(0,-.371,4.803),(.248,-.345,4.802),(.362,-.304,4.693)],
             'gold','Head',.057)
     if evolved:
-        # A detached crown follows the head but has independent orbit/float keys.
-        for i in range(8):
-            theta=i*pi/4;theta2=(i+1)*pi/4;r=.48
-            a=(cos(theta)*r,.064+sin(theta)*.414,5.24)
-            b=(cos(theta2)*r,.064+sin(theta2)*.414,5.24)
-            c=(cos(theta+pi/8)*r*1.16,.064+sin(theta+pi/8)*.48,5.65+(i%2)*.13)
-            f.tube([(a,.06,.056),(mix(a,b,.52),.091,.074),(b,.062,.059)],6,
-                   ('gold','jade','mint'),'Crown')
-            f.poly([a,b,c],'ivory' if i%2 else 'gold','Crown')
-            f.streak([mix(a,b,.50),c],[.077,.012],('soul','mint'),'Crown',5)
+        if not apex:
+            # A detached crown follows the head but has independent orbit/float keys.
+            for i in range(8):
+                theta=i*pi/4;theta2=(i+1)*pi/4;r=.48
+                a=(cos(theta)*r,.064+sin(theta)*.414,5.24)
+                b=(cos(theta2)*r,.064+sin(theta2)*.414,5.24)
+                c=(cos(theta+pi/8)*r*1.16,.064+sin(theta+pi/8)*.48,5.65+(i%2)*.13)
+                f.tube([(a,.06,.056),(mix(a,b,.52),.091,.074),(b,.062,.059)],6,
+                       ('gold','jade','mint'),'Crown')
+                f.poly([a,b,c],'ivory' if i%2 else 'gold','Crown')
+                f.streak([mix(a,b,.50),c],[.077,.012],('soul','mint'),'Crown',5)
         mortis_extra_arms(f,h)
     else:
         f.wedgegem((0,-.473,4.803),(.103,.128),.051,('jade','mint','soul'),'gold','Head')

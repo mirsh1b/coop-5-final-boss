@@ -22,7 +22,7 @@ const EVENT_HISTORY: int = 46
 const MAX_HERO_MINIONS: int = 22
 const MAX_STRUCTURE_MINIONS: int = 6
 const MAX_MINIONS: int = MAX_HERO_MINIONS + MAX_STRUCTURE_MINIONS
-const MAJOR_EVENTS: Array[String] = ["phase", "pair_arm", "pair_combo", "down", "revive", "summon", "field", "meteor_visual"]
+const MAJOR_EVENTS: Array[String] = ["phase", "pair_arm", "pair_combo", "down", "revive", "summon", "field", "meteor_visual", "legend_down"]
 const SKILL_BUFFER: float = 0.17
 const GUEST_LEAD_CAP: float = 0.67
 const DEFAULT_SPAWNS := [Vector3(-3, 0, 2), Vector3(3, 0, 2)]
@@ -65,6 +65,10 @@ var shot_serial: int = 0
 var summon_serial: int = 0
 var known_enemies: Dictionary = {}
 var corpse_ids: Dictionary = {}
+var reaction_ready: Dictionary = {}
+var enemy_step_cache: Array[Node3D] = []
+var enemy_cache_frame: bool = false
+var enemy_cache_filled: bool = false
 var catalog: Script
 var battle_relics: RefCounted
 var in_tree: bool = false
@@ -126,9 +130,9 @@ func setup(roster: Dictionary, authority: bool, local_seat: int) -> void:
 			"cooldowns": {}, "lengths": {}, "stats": {"damage": 0.0, "kills": 0, "healing": 0.0, "revives": 0, "downs": 0},
 			"counters": counters, "input_seq": -1, "input_at": -100.0, "move": Vector2.ZERO, "held": 0,
 			"buffer": {}, "combo_index": 0, "combo_until": 0.0, "horizontal": Vector3.ZERO, "speed": 0.0,
-			"dash": Vector3.ZERO, "dash_until": 0.0, "flight_until": 0.0, "landing": {},
+			"dash": Vector3.ZERO, "dash_until": 0.0, "was_dashing": false, "flight_until": 0.0, "landing": {},
 			"armor_charge": 0.0, "slow_until": 0.0, "giant_until": 0.0, "growth": 0.0, "growth_hp": 0.0, "relic_hp": 0.0, "blows": 0,
-			"visual_pos": body.global_position, "visual_yaw": 0.0, "motion_serial": 0, "seen_motion": -1}
+			"visual_pos": body.global_position, "visual_yaw": 0.0, "motion_serial": 0, "seen_motion": -1, "steps": {}, "last_step": -128.0}
 	camera = Camera3D.new()
 	camera.name = "LocalBossCamera"
 	camera.near = 0.20
@@ -173,6 +177,10 @@ func _reset() -> void:
 	corpses.clear()
 	known_enemies.clear()
 	corpse_ids.clear()
+	reaction_ready.clear()
+	enemy_step_cache.clear()
+	enemy_cache_frame = false
+	enemy_cache_filled = false
 	event_history.clear()
 	major_events.clear()
 	event_serial = 0
@@ -232,13 +240,18 @@ func set_connected(seat: int, connected: bool) -> void:
 		p.counters[key] = 0
 	if not connected:
 		pair_armed = -1
+		for player: Dictionary in players.values():
+			player.reviving = false
+			player.revive_progress = 0.0
 
 func set_player_build(seat: int, build: Dictionary) -> void:
 	if not authoritative or not players.has(seat):
 		return
 	var p: Dictionary = players[seat]
 	var ratio: float = float(p.hp) / maxf(1.0, float(p.max_hp))
+	var earlier_cooldown: float = _mod(p, "cooldown")
 	p.build = build.duplicate(true)
+	_rescale_cooldowns(p, _mod(p, "cooldown") / earlier_cooldown)
 	p.evolution = clampi(int(build.get("evolution", 0)), 0, 2)
 	p.awakened = bool(build.get("awakened", false))
 	p.max_hp = _p_max_health(p)
@@ -264,8 +277,11 @@ func get_targets() -> Array[Dictionary]:
 		if not players.has(seat):
 			continue
 		var p: Dictionary = players[seat]
-		result.append({"id": seat, "position": p.pos, "alive": not bool(p.down) and bool(p.connected),
-			"hp": p.hp, "max_hp": p.max_hp, "phase": p.phase, "revive_progress": p.revive_progress})
+		var facing: float = float(p.yaw)
+		result.append({"id": seat, "position": p.pos, "yaw": facing,
+			"forward": Vector3(sin(facing), 0.0, cos(facing)), "alive": not bool(p.down) and bool(p.connected),
+			"hp": p.hp, "max_hp": p.max_hp, "phase": p.phase, "revive_progress": p.revive_progress,
+			"connected": p.connected, "down": p.down})
 	return result
 
 func boss_stats(seat: int) -> Dictionary:
@@ -305,7 +321,7 @@ func handle_input(seat: int, data: Dictionary) -> void:
 		# does not allow accumulated packets or a forged counter to burst cast.
 		counters[action] = int(next)
 		if enabled and not bool(p.down) and not bool(p.get("baseline", false)):
-			p.buffer[action] = clock + SKILL_BUFFER
+			p.buffer[action] = clock + (0.30 if action == "ultimate" else (0.23 if action in ["e","q","special"] else SKILL_BUFFER))
 	p.baseline = false
 
 func damage_player(seat: int, amount: float, origin: Vector3 = Vector3.ZERO, kind: String = "hit") -> bool:
@@ -381,10 +397,12 @@ func on_enemy_killed(enemy: Node3D, killer_id: int) -> void:
 		corpse_ids.erase(corpse_ids.keys()[0])
 	var location: Vector3 = enemy.global_position
 	var burning: bool = false
+	var burn_owner: int = -1
 	var reason: String = ""
 	if known_enemies.has(unique):
 		var last: Dictionary = known_enemies[unique]
 		burning = float(last.get("burn_until", -1.0)) >= clock
+		burn_owner = int(last.get("burn_owner", -1))
 		var direct: Variant = last.get("active_context", null)
 		reason = str(direct) if direct is String else str(last.get("burn_context", ""))
 		known_enemies.erase(unique)
@@ -407,10 +425,15 @@ func on_enemy_killed(enemy: Node3D, killer_id: int) -> void:
 			p.max_hp = _p_max_health(p)
 			p.hp = minf(float(p.max_hp), float(p.hp) + 4.0)
 			_update_scale(p)
-		if reason.is_empty() and ((burning and str(p.boss) == "vulkan") or bool(p.build.get("death_burst", false))):
+		if reason.is_empty() and bool(p.build.get("death_burst", false)):
 			_relic_burst(0.09, killer_id, location, 4.0, 20.0 * _mod(p, "damage"), "burn", "fire", 5.3, "innate")
 		if battle_relics != null:
 			battle_relics.on_kill(self, killer_id, location, reason)
+	if burning and reason.is_empty() and players.has(burn_owner) and String(players[burn_owner].boss) == "vulkan":
+		_relic_burst(0.09, burn_owner, location, 4.0, 20.0 * _mod(players[burn_owner], "damage"), "burn", "fire", 5.3, "innate")
+	var notable: Variant = enemy.get("legend")
+	if typeof(notable) == TYPE_BOOL and bool(notable):
+		_emit("legend_down", killer_id, location, {"radius": 8.9, "element": "pair"})
 	enemy_defeated.emit(enemy, killer_id)
 
 func _physics_process(delta: float) -> void:
@@ -421,10 +444,13 @@ func _physics_process(delta: float) -> void:
 	if authoritative and enabled:
 		_step(delta)
 	_render_bosses(delta)
+	_render_rescue()
 	_update_camera(delta)
 	_paint_minions(delta)
 
 func _step(delta: float) -> void:
+	enemy_cache_frame = true
+	enemy_cache_filled = false
 	clock += delta
 	for seat: int in range(2):
 		if players.has(seat):
@@ -437,6 +463,9 @@ func _step(delta: float) -> void:
 	_process_schedule()
 	_process_projectiles(delta)
 	_process_minions(delta)
+	enemy_cache_frame = false
+	enemy_cache_filled = false
+	enemy_step_cache.clear()
 
 func _step_player(seat: int, delta: float) -> void:
 	var p: Dictionary = players[seat]
@@ -497,6 +526,10 @@ func _step_player(seat: int, delta: float) -> void:
 		pace *= 0.58 if p.pose != "transform" else 0.36
 	var wanted := Vector3(movement.x, 0.0, movement.y) * pace
 	var horizontal: Vector3 = p.horizontal
+	if not dash and bool(p.was_dashing):
+		# A burst of acceleration is not a new permanent running speed.
+		horizontal = wanted + (horizontal - wanted).limit_length(1.65)
+	p.was_dashing = dash
 	horizontal = horizontal.move_toward(wanted, delta * (46.0 if movement.length_squared() > 0.01 else 58.0))
 	if dash:
 		horizontal = p.dash
@@ -533,6 +566,8 @@ func _step_player(seat: int, delta: float) -> void:
 			_burst(seat, pos, float(power.radius), float(power.damage), str(power.status), float(power.knockback), str(power.element))
 		if not bool(p.down):
 			_force_pose(p, "land", 0.27)
+			if landing.is_empty():
+				_emit("land", seat, pos, {"radius": 1.30 * float(p.scale), "element": p.base.get("element", "neutral")})
 	if bool(p.down):
 		p.pose = "death"
 	elif bool(p.reviving):
@@ -749,6 +784,8 @@ func _refresh_phase(seat: int, triggering: bool) -> void:
 	var new_phase: int = 3 if ratio <= 0.20 else (2 if ratio <= 0.50 else 1)
 	var previous: int = p.phase
 	p.phase = new_phase
+	if (new_phase == 3) != (previous == 3):
+		_rescale_cooldowns(p, 0.60 if new_phase == 3 else (1.0 / 0.60))
 	_update_scale(p)
 	if not triggering or new_phase <= previous or bool(p.down):
 		return
@@ -812,6 +849,15 @@ func _last_form(seat: int, p: Dictionary, radius: float, element: String) -> voi
 					_pair_burst(0.39 + pulse * 0.55 + glob * 0.06, seat, at, radius * 0.66,
 						surge * 0.65, "acid", "acid", 4.0)
 
+func _rescale_cooldowns(p: Dictionary, ratio: float) -> void:
+	if is_equal_approx(ratio, 1.0) or not is_finite(ratio) or ratio <= 0.0:
+		return
+	for slot: String in Kits.SLOTS:
+		if p.cooldowns.has(slot):
+			p.cooldowns[slot] = maxf(0.0, float(p.cooldowns[slot]) * ratio)
+		if p.lengths.has(slot):
+			p.lengths[slot] = maxf(0.1, float(p.lengths[slot]) * ratio)
+
 func _update_scale(p: Dictionary) -> void:
 	var phase_factor: float = [1.0, 1.25, 1.50][clampi(int(p.phase) - 1, 0, 2)]
 	var growth: float = 1.0 + float(p.growth) * (0.011 if str(p.boss) == "drakar" else 0.017)
@@ -869,9 +915,6 @@ func _cast(seat: int, slot: String) -> bool:
 		"motion": float(spec.get("motion", 0.0)), "count": count, "speed": float(spec.get("speed", 0.0)),
 		"knockback": maxf(0.0, float(spec.get("knockback", 4.0))) * (1.0 + 0.18 * (phase - 1)),
 		"element": element, "combo": combo, "phase": phase, "slot_primary": slot == "primary", "echo": false}
-	if p.boss == "zevron" and slot == "primary":
-		p.blows += 1
-		packet.spark = int(p.blows) % 5 == 0
 	_emit("cast", seat, p.pos, {"slot": slot, "direction": heading, "element": element, "radius": packet.radius, "style": style})
 	_queue(wind, packet)
 	return true
@@ -915,6 +958,18 @@ func _process_schedule() -> void:
 				var p: Dictionary = players[int(cast.seat)]
 				if not bool(p.down):
 					_burst(cast.seat, p.pos, cast.radius, cast.damage, cast.status, cast.knockback, cast.element)
+			"field_tick":
+				if str(cast.style) == "tornado":
+					_relic_pull(cast.position, cast.radius, 7.5)
+					cast.knockback = float(cast.knockback) * 0.16
+				_burst(cast.seat, cast.position, cast.radius, cast.damage, cast.status, cast.knockback, cast.element,
+					true, "", str(cast.style) == "storm")
+			"drain_follow":
+				var p: Dictionary = players.get(int(cast.seat), {})
+				if not p.is_empty() and not bool(p.down) and bool(p.connected):
+					var taken: float = _chain(cast.seat, p.pos, cast.direction, cast.range, cast.spacing, cast.damage,
+						cast.status, cast.knockback, cast.element, cast.count)
+					heal_player(cast.seat, taken * (0.19 if int(cast.phase) == 1 else 0.27))
 			"shot":
 				_start_projectile(cast.seat, cast.position, cast.direction, cast.range, cast.speed, cast.radius, cast.damage,
 					cast.status, 9.0, cast.element, 13, "synergy")
@@ -976,8 +1031,6 @@ func _resolve_ability(cast: Dictionary) -> void:
 				var excess: Vector3 = visible_origin - origin
 				visible_origin = origin + excess.limit_length(3.0 * minf(2.1, float(p.scale)))
 			_start_projectile(seat, origin, heading, maxf(reach, 4.0), gate, radius, power, status, knock, element, hit_limit, style, visible_origin)
-			if bool(cast.get("spark", false)):
-				_chain(seat, center, heading, reach, 7.0, power * 0.82, "shock", knock + 1.0, element, 3)
 		"leap_blast", "slime_leap", "flight":
 			var body: CharacterBody3D = p.body
 			if style == "flight":
@@ -988,18 +1041,23 @@ func _resolve_ability(cast: Dictionary) -> void:
 			_emit("warning", seat, _bounded(center + heading * minf(reach, 6.0)), {"element": element, "radius": radius, "duration": 0.72})
 		"lava_ring", "tornado", "storm", "quake":
 			var focal: Vector3 = _bounded(center + heading * minf(7.2, reach * 0.54)) if style == "tornado" else center
-			var pulses: int = maxi(count, 3 if style in ["lava_ring", "storm", "tornado"] else 1)
+			var pulses: int = maxi(count, 3 if style in ["lava_ring", "storm", "tornado"] else (2 if phase >= 2 else 1))
 			var cadence: float = maxf(0.28, life / float(pulses))
 			if style == "storm":
 				focal = Vector3.ZERO
-				radius = maxf(radius, 22.0)
+				radius = maxf(radius, ARENA_RADIUS + 1.1)
 			if style == "tornado":
 				status = "shock"
 			_emit("field", seat, focal, {"radius": radius, "element": element, "duration": cadence * float(pulses), "style": style})
 			for index: int in range(pulses):
-				_queue(float(index) * cadence, {"op": "burst", "seat": seat, "position": focal, "radius": radius,
-					"damage": power if index == 0 else power * 0.68, "status": status, "element": element, "knockback": knock if index == 0 else knock * 0.42})
+				_queue(float(index) * cadence, {"op": "field_tick", "seat": seat, "position": focal, "radius": radius,
+					"damage": power if index == 0 else power * 0.68, "status": status, "element": element,
+					"knockback": knock if index == 0 else knock * 0.42, "style": style})
 		"meteor_rain", "bombardment":
+			if style == "bombardment":
+				p.flight_until = clock + minf(3.4, maxf(1.1, life))
+				var flyer: CharacterBody3D = p.body
+				flyer.velocity.y = maxf(7.8, flyer.velocity.y)
 			var focal: Vector3 = _bounded(center + heading * minf(11.8, maxf(4.0, reach * 0.63)))
 			var impacts: int = maxi(3, count) + (1 if phase >= 2 else 0)
 			var delay: float = clampf(life / float(impacts), 0.27, 0.65)
@@ -1014,8 +1072,12 @@ func _resolve_ability(cast: Dictionary) -> void:
 					"damage": power if index == 0 else power * 0.63, "status": "burn", "element": element, "knockback": knock})
 		"drain", "chain":
 			var reached: float = _chain(seat, center, heading, reach, maxf(4.2, radius), power, _status(status if not status.is_empty() else ("mark" if style == "drain" else "shock")), knock, element, count + targets + (1 if phase >= 2 else 0))
-			if style == "drain":
+			if style == "drain" and reached > 0.0:
 				heal_player(seat, reached * (0.24 if phase == 1 else 0.33))
+				for pulse: int in range(1, 3 if phase >= 2 else 2):
+					_queue(float(pulse) * minf(maxf(0.44, life * 0.25), 0.62), {"op": "drain_follow", "seat": seat,
+						"direction": heading, "range": reach, "spacing": maxf(4.2, radius), "damage": power * 0.52,
+						"status": "mark", "knockback": 0.4, "element": element, "count": count, "phase": phase})
 		"skeletons", "split":
 			var number: int = mini(10, count + int(p.build.get("extra_minions", 0)) + (1 if phase >= 2 else 0))
 			var minion_type: String = "slime" if style == "split" else ("flame_skeleton" if _duet_partner_fire(seat) else "skeleton")
@@ -1166,21 +1228,31 @@ func _process_projectiles(delta: float) -> void:
 			var dealt: float = _hit_enemy(target, shot.seat, origin, float(shot.damage) * damp, shot.knockback, shot.status, shot.element)
 			if dealt > 0.0:
 				shot.hits -= 1
+				if str(shot.style) == "shock_bolt" and not bool(shot.get("first_hit", false)):
+					shot.first_hit = true
+					var wizard: Dictionary = players[shot.seat]
+					wizard.blows += 1
+					if int(wizard.blows) % 5 == 0:
+						_queue(0.07, {"op": "chain", "seat": shot.seat, "position": target.global_position,
+							"direction": shot.direction, "range": 8.2, "spacing": 6.6, "damage": float(shot.damage) * 0.88,
+							"status": "shock", "knockback": 2.5, "element": "storm", "count": 3})
 			if int(shot.hits) <= 0:
 				next = target.global_position
 				break
 		shot.range = float(shot.range) - stride
 		shot.position = next
 		if float(shot.range) <= 0.01 or not cover.is_empty() or int(shot.hits) <= 0 or _flat(next).length() > ARENA_RADIUS + 2.0:
+			if not cover.is_empty() and str(shot.style) in ["fire_wave","acid_spit","boulder"]:
+				_damage_terrain(shot.seat, next, maxf(1.0, float(shot.radius) * 0.76), float(shot.damage) * 0.64)
 			if str(shot.style) == "boulder":
 				_burst(shot.seat, next, float(shot.radius) * 1.13, float(shot.damage) * 0.37, "stun", shot.knockback, shot.element)
 			_emit("projectile_end", shot.seat, next, {"projectile": shot.id, "element": shot.element})
 			projectiles.remove_at(index)
 
-func _burst(seat: int, center: Vector3, radius: float, strength: float, status: String, force: float, element: String, draw: bool = true, source: String = "") -> void:
+func _burst(seat: int, center: Vector3, radius: float, strength: float, status: String, force: float, element: String, draw: bool = true, source: String = "", from_above: bool = false) -> void:
 	if draw:
 		_emit("pulse", seat, center, {"radius": radius, "element": element})
-	for enemy: Node3D in _query_enemies(center, radius):
+	for enemy: Node3D in _query_enemies(center, radius, Vector3.ZERO, -1.0, not from_above):
 		var distance: float = _flat(enemy.global_position - center).length()
 		var falloff: float = lerpf(1.0, 0.68, clampf(distance / maxf(0.5, radius), 0.0, 1.0))
 		_hit_enemy(enemy, seat, center, strength * falloff, force * falloff, status, element, source)
@@ -1225,26 +1297,45 @@ func _chain(seat: int, center: Vector3, heading: Vector3, reach: float, spacing:
 		link = where
 	return total
 
-func _query_enemies(center: Vector3, radius: float, heading: Vector3 = Vector3.ZERO, threshold: float = -1.0) -> Array[Node3D]:
+func _query_enemies(center: Vector3, radius: float, heading: Vector3 = Vector3.ZERO, threshold: float = -1.0, check_cover: bool = true) -> Array[Node3D]:
 	var candidates: Array[Node3D] = []
 	var r2: float = maxf(0.1, radius) * maxf(0.1, radius)
 	for actor: Node3D in _enemies():
+		if not _enemy_alive(actor):
+			continue
 		var to: Vector3 = _flat(actor.global_position - center)
 		if to.length_squared() > r2 or absf(actor.global_position.y - center.y) > 4.3:
 			continue
 		if heading != Vector3.ZERO and to.length_squared() > 2.25 and heading.dot(to.normalized()) < threshold:
 			continue
-		if _line_of_sight(center, actor.global_position, 1.15):
+		if not check_cover or _line_of_sight(center, actor.global_position, 1.15):
 			candidates.append(actor)
 	candidates.sort_custom(func(a: Node3D, b: Node3D) -> bool:
 		return _flat(a.global_position - center).length_squared() < _flat(b.global_position - center).length_squared())
 	return candidates
 
+func _nearest_enemy(center: Vector3, radius: float) -> Node3D:
+	var result: Node3D
+	var closest: float = radius * radius
+	for actor: Node3D in _enemies():
+		if not _enemy_alive(actor):
+			continue
+		var dist: float = _flat(actor.global_position - center).length_squared()
+		if dist < closest and absf(actor.global_position.y - center.y) <= 4.3 and _line_of_sight(center, actor.global_position, 1.15):
+			result = actor
+			closest = dist
+	return result
+
 func _enemies() -> Array[Node3D]:
+	if enemy_cache_frame and enemy_cache_filled:
+		return enemy_step_cache
 	var result: Array[Node3D] = []
 	for member: Node in get_tree().get_nodes_in_group("combat_enemy"):
 		if member is Node3D and _belongs(member) and _enemy_alive(member):
 			result.append(member as Node3D)
+	if enemy_cache_frame:
+		enemy_step_cache = result
+		enemy_cache_filled = true
 	return result
 
 func _belongs(node: Node) -> bool:
@@ -1256,6 +1347,9 @@ func _belongs(node: Node) -> bool:
 
 func _enemy_alive(enemy: Node3D) -> bool:
 	if not is_instance_valid(enemy) or enemy.is_queued_for_deletion() or not enemy.has_method("receive_hit"):
+		return false
+	var paused_twin: Variant = enemy.get("twin_down")
+	if typeof(paused_twin) == TYPE_BOOL and bool(paused_twin):
 		return false
 	if enemy.has_method("is_alive"):
 		return bool(enemy.call("is_alive"))
@@ -1295,23 +1389,22 @@ func _hit_enemy(enemy: Node3D, seat: int, origin: Vector3, power: float, force: 
 	var enemy_at: Vector3 = enemy.global_position
 	var earlier_burn: float = float(current.burn_until)
 	var earlier_reason: String = str(current.get("burn_context", ""))
+	var earlier_owner: int = int(current.get("burn_owner", -1))
 	current.active_context = source
 	if status == "burn":
 		current.burn_until = clock + 2.52
 		current.burn_context = source
+		current.burn_owner = seat
 	var success: Variant = enemy.call("receive_hit", power, origin, force, seat, status)
 	current.erase("active_context")
 	if typeof(success) == TYPE_BOOL and not bool(success):
 		current.burn_until = earlier_burn
 		current.burn_context = earlier_reason
+		current.burn_owner = earlier_owner
 		return 0.0
 	var reacted: bool = false
 	if source.is_empty() and element != str(current.element) and clock < float(current.element_until) and int(current.element_seat) != seat:
-		var duo: Array = [element, str(current.element)]
-		if (duo.has("fire") and duo.has("storm")) or (duo.has("acid") and duo.has("fire")) or (duo.has("stone") and duo.has("storm")):
-			reacted = true
-			_queue(0.07, {"op": "burst", "seat": seat, "position": enemy_at, "radius": 4.6,
-				"damage": minf(49.0, power * 0.61 + 7.0), "status": "burn" if duo.has("fire") else "shock", "element": "pair", "knockback": 7.4})
+		reacted = _reaction(element, str(current.element), seat, enemy_at, power)
 	current.element = "" if reacted else element
 	current.element_seat = seat
 	current.element_until = clock + (0.0 if reacted else 1.75)
@@ -1330,11 +1423,46 @@ func _hit_enemy(enemy: Node3D, seat: int, origin: Vector3, power: float, force: 
 				p.vamp_used = 0.0
 			var limit: float = maxf(2.0, float(p.max_hp) * 0.07) - float(p.get("vamp_used", 0.0))
 			p.vamp_used = float(p.get("vamp_used", 0.0)) + heal_player(seat, minf(dealt * vamp, limit))
-	if not enemy.has_signal("killed") and not _enemy_alive(enemy):
+	if not enemy.has_signal("killed") and _enemy_health(enemy) <= 0.0:
 		current.active_context = source
 		on_enemy_killed(enemy, seat)
 		current.erase("active_context")
 	return dealt
+
+func _reaction(first: String, second: String, seat: int, center: Vector3, strength: float) -> bool:
+	var mix: Array[String] = [first, second]
+	mix.sort()
+	var recipe: String = ":".join(mix)
+	if float(reaction_ready.get(recipe, -100.0)) > clock:
+		return false
+	var damage: float = minf(49.0, strength * 0.61 + 7.0)
+	match recipe:
+		"fire:storm":
+			reaction_ready[recipe] = clock + 0.72
+			_relic_burst(0.07, seat, center, 4.6, damage, "burn", "pair", 7.4, "reaction")
+		"acid:fire":
+			reaction_ready[recipe] = clock + 1.66
+			_emit("field", seat, center, {"radius": 4.7, "element": "acid", "duration": 1.57, "style": "boiling_pool"})
+			_relic_burst(0.08, seat, center, 4.55, damage * 0.71, "burn", "fire", 4.3, "reaction")
+			_relic_burst(0.70, seat, center, 4.7, damage * 0.49, "burn", "fire", 2.0, "reaction")
+			_relic_burst(1.28, seat, center, 4.7, damage * 0.43, "acid", "acid", 1.35, "reaction")
+		"stone:storm":
+			reaction_ready[recipe] = clock + 1.10
+			_relic_burst(0.07, seat, center, 4.6, damage * 0.78, "shock", "storm", 7.3, "reaction")
+			_relic_burst(0.33, seat, center, 6.08, damage * 0.59, "shock", "stone", 4.1, "reaction")
+		_:
+			return false
+	return true
+
+func record_periodic_damage(seat: int, amount: float, position: Vector3, element: String = "fire", target: int = -1) -> bool:
+	if not authoritative or not enabled or not players.has(seat) or not position.is_finite() or not is_finite(amount) or amount <= 0.0:
+		return false
+	var p: Dictionary = players[seat]
+	var actual: float = minf(50000.0, amount)
+	p.stats.damage += actual
+	_emit("hit", seat, position, {"amount": actual, "damage": actual, "element": _element(element), "critical": false,
+		"target": target, "periodic": true})
+	return true
 
 func _p_max_health(p: Dictionary) -> float:
 	return maxf(1.0, float(p.base.get("max_hp", 300.0)) * _mod(p, "health") + float(p.growth_hp) + float(p.relic_hp))
@@ -1423,8 +1551,7 @@ func _process_minions(delta: float) -> void:
 			continue
 		var chosen: Variant = m.target
 		if clock >= float(m.scan) or (is_instance_valid(chosen) and not _enemy_alive(chosen)):
-			var list: Array[Node3D] = _query_enemies(m.pos, 22.0)
-			chosen = list[0] if not list.is_empty() else null
+			chosen = _nearest_enemy(m.pos, 22.0)
 			m.target = chosen
 			m.scan = clock + 0.30 + (float(int(m.id) % 5) * 0.027)
 		var owner: Dictionary = players[m.seat]
@@ -1483,6 +1610,7 @@ func settle_break() -> void:
 			continue
 		var p: Dictionary = players[seat]
 		p.dash_until = clock
+		p.was_dashing = false
 		p.flight_until = clock
 		p.landing = {}
 		p.horizontal = Vector3.ZERO
@@ -1599,6 +1727,7 @@ func apply_snapshot(state: Dictionary) -> void:
 	if _finite_number(t):
 		clock = maxf(clock, float(t))
 	destruction = clampf(float(state.get("destruction", 0.0)), 0.0, 1.0)
+	wipe = bool(state.get("all_down", false))
 	pair_armed = clampi(int(state.get("pair_armed", -1)), -1, 1)
 	pair_deadline = clock + clampf(float(state.get("pair_window", 0.0)), 0.0, PAIR_SECONDS)
 	for seat: int in range(2):
@@ -1672,7 +1801,50 @@ func _render_bosses(delta: float) -> void:
 		if authoritative:
 			p.pose_age = maxf(0.0, clock - float(p.pose_clock))
 			p.invulnerable = float(p.inv_until) > clock
+		render_state.show_rescue = seat != my_seat and bool(p.down) and bool(p.connected)
 		rig.paint(delta, render_state, minf(velocity, 17.0))
+		_render_steps(p, render_state, body, rig, velocity)
+
+func _render_steps(p: Dictionary, visual: Dictionary, body: CharacterBody3D, rig: Node3D, speed: float) -> void:
+	if DisplayServer.get_name() == "headless" or not is_instance_valid(effects):
+		return
+	if not enabled or float(p.scale) < 1.18 or body.global_position.y > 0.12 or speed < 1.38 or str(visual.pose) not in ["walk", "run"]:
+		p.steps = {}
+		return
+	var measured: Array[Dictionary] = rig.foot_points()
+	var footprints: Dictionary = p.steps
+	var floor_y: float = body.global_position.y
+	var token: float = float(Time.get_ticks_msec()) * 0.001
+	for sample: Dictionary in measured:
+		var key: int = int(sample.key)
+		var position: Vector3 = sample.position
+		var grounded: bool = position.y - floor_y <= float(sample.floor)
+		var previous: Dictionary = footprints.get(key, {})
+		var old: Vector3 = previous.get("pos", position + Vector3.ONE * 20.0)
+		var new_plant: bool = not bool(previous.get("ground", false))
+		if grounded and new_plant and old.distance_squared_to(position) > 0.29 and token - float(p.last_step) >= 0.090:
+			effects.footfall(Vector3(position.x, floor_y, position.z), rig.rotation.y, float(p.scale), str(p.boss), int(p.phase))
+			p.last_step = token
+			old = position
+		footprints[key] = {"ground": grounded, "pos": old}
+	if measured.is_empty() and str(p.boss) == "glups" and token - float(p.last_step) > 0.34:
+		effects.footfall(body.global_position, rig.rotation.y, float(p.scale), str(p.boss), int(p.phase))
+		p.last_step = token
+
+func _render_rescue() -> void:
+	if DisplayServer.get_name() == "headless" or not is_instance_valid(effects):
+		return
+	for seat: int in range(2):
+		if not players.has(seat) or not players.has(1 - seat):
+			continue
+		var p: Dictionary = players[seat]
+		var mate: Dictionary = players[1 - seat]
+		if bool(p.reviving) and bool(mate.down) and not bool(p.down):
+			var start: Vector3 = p.body.global_position + Vector3.UP * (1.41 + float(p.scale) * 0.66)
+			var finish: Vector3 = mate.body.global_position + Vector3.UP * (0.52 + float(mate.scale) * 0.61)
+			effects.rescue_link(start, finish, float(mate.revive_progress))
+			return
+	effects.rescue_link(Vector3.ZERO, Vector3.ZERO, 0.0)
 
 func _preview_position(p: Dictionary, intent: Vector2) -> Vector3:
 	# Cosmetic prediction only; every hit, camera cue, revive and retarget test reads p.pos.
@@ -1853,7 +2025,8 @@ func _update_camera(delta: float) -> void:
 	if destination.distance_squared_to(focus) < 0.06:
 		destination = focus - forward * 0.32 + Vector3.UP * 0.18
 	if camera_initialized:
-		destination = camera.global_position.lerp(destination, 1.0 - exp(-18.0 * delta))
+		var camera_timing: float = effects.camera_cadence() if is_instance_valid(effects) else 1.0
+		destination = camera.global_position.lerp(destination, 1.0 - exp(-18.0 * delta * camera_timing))
 		var second: Dictionary = _ray(focus, destination)
 		if not second.is_empty():
 			destination = Vector3(second.position).move_toward(focus, 0.20)

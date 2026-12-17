@@ -8,9 +8,8 @@ const Workshop = preload("res://scripts/citadel/workshop.gd")
 const WorkshopView = preload("res://scripts/citadel/workshop_view.gd")
 const COMBAT_PATH := "res://scripts/combat/combat_world.gd"
 const ENEMY_PATH := "res://enemies/enemy_agent.gd"
-const ARENA_PATH := "res://arena/stronghold.tscn"
+const ARENAS := {"citadel":"res://arena/stronghold.tscn", "frostkeep":"res://arena/frostkeep.tscn"}
 const HUD_PATH := "res://ui/hud.tscn"
-const AUDIO_PATH := "res://addons/boss_audio/runtime.gd"
 const SNAP_PERIOD := 1.0 / 16.0
 const MAX_ENEMIES := 86
 
@@ -52,10 +51,14 @@ var _input_modal := false
 var _battle_active := false
 var _preferences: Dictionary = {}
 var _public_builds: Dictionary = {}
+var _local_world_loaded := false
+var _ready_retry := 0.0
+var _last_input_enabled: Variant = null
 
-func with_room(link: Node, params: Dictionary) -> Node3D:
+func with_room(link: Node, params: Dictionary, soundtrack: Node = null) -> Node3D:
 	lan = link
 	config = params.duplicate(true)
+	audio = soundtrack
 	_configured = true
 	return self
 
@@ -71,7 +74,9 @@ func _ready() -> void:
 	if combat_script == null or _script(ENEMY_PATH) == null:
 		_fail("В этой промежуточной сборке бой пока недоступен.")
 		return
-	_build_arena()
+	if not _build_arena(String(config.get("arena_id", "citadel"))):
+		_fail("В этой сборке нет выбранной арены. Обоим нужна одинаковая версия игры.")
+		return
 	_workshop_view = WorkshopView.new()
 	_workshop_view.name = "KeepWorkshop"
 	add_child(_workshop_view)
@@ -99,10 +104,6 @@ func _ready() -> void:
 		combat.connect("combat_event", _combat_event)
 	if combat.has_signal("all_players_down"):
 		combat.connect("all_players_down", _team_fell)
-	var optional_audio := _script(AUDIO_PATH)
-	if optional_audio != null:
-		audio = optional_audio.new()
-		add_child(audio)
 	_call_if(audio, &"set_music", ["calm"])
 	apply_preferences(_preferences)
 	_connect_lan()
@@ -117,9 +118,45 @@ func _ready() -> void:
 			_fail("Состав комнаты или режим не поддерживается этой сборкой.")
 			return
 	_initialized = true
+	_ack_after_world_frame.call_deferred()
+
+func _ack_after_world_frame() -> void:
+	await get_tree().process_frame
+	if is_inside_tree() and _initialized:
+		_local_world_loaded = true
+		_ack_world_when_possible(0.0)
+
+func _ack_world_when_possible(delta: float) -> void:
+	if not _local_world_loaded or not lan.has_method("is_world_ready"):
+		return
+	_ready_retry -= delta
+	if _ready_retry > 0.0:
+		return
+	if bool(lan.call("is_running")) and bool(lan.call("seat_connected", seat_local)) and not bool(lan.call("is_world_ready", seat_local)):
+		_ready_retry = 0.55
+		lan.call("submit_action", "world_ready", {})
+
+func _pair_available() -> bool:
+	var online := bool(seat_online.get(0, false)) and bool(seat_online.get(1, false))
+	return online and (not lan.has_method("world_pair_ready") or bool(lan.call("world_pair_ready")))
+
+func _world_readiness(seat: int, ready: bool) -> void:
+	if not _initialized:
+		return
+	if authority and run != null:
+		_set_combat_active(_pair_available() and run.director.phase in ["wave", "endless"])
+		if ready:
+			var offer := run.pending_offer(seat)
+			if not offer.is_empty():
+				_publish_offer(seat, offer)
+		_snapshot_wait = 0.0
+	elif not ready:
+		_set_combat_active(false)
 
 func _connect_lan() -> void:
 	lan.connect("seat_status_changed", _seat_change)
+	if lan.has_signal("world_readiness_changed"):
+		lan.connect("world_readiness_changed", _world_readiness)
 	lan.connect("snapshot_received", _receive_snapshot)
 	lan.connect("match_ended", _result_received)
 	if authority:
@@ -144,15 +181,22 @@ func _fail(detail: String) -> void:
 func _emit_failure(detail: String) -> void:
 	setup_failed.emit(detail)
 
-func _build_arena() -> void:
-	if ResourceLoader.exists(ARENA_PATH, "PackedScene"):
-		var arena_scene := load(ARENA_PATH) as PackedScene
+func _build_arena(arena_id: String) -> bool:
+	var path := String(ARENAS.get(arena_id, ""))
+	if path.is_empty():
+		return false
+	if ResourceLoader.exists(path, "PackedScene"):
+		var arena_scene := load(path) as PackedScene
 		if arena_scene != null:
-			_arena = arena_scene.instantiate()
+			_arena = arena_scene.instantiate() as Node3D
+			if not is_instance_valid(_arena):
+				return false
 			add_child(_arena)
 			_call_if(_arena, &"set_host_mode", [authority])
-			return
-	# Simple independent floor and lighting while the real arena is under construction.
+			return true
+	if arena_id != "citadel":
+		return false
+	# The development fixture can use an independent floor before a default arena import.
 	var arena := Node3D.new()
 	arena.name = "ArenaFloor"
 	add_child(arena)
@@ -194,6 +238,7 @@ func _build_arena() -> void:
 	var collider := CollisionShape3D.new()
 	collider.shape = shape
 	ground.add_child(collider)
+	return true
 
 func _add_hud() -> void:
 	if ResourceLoader.exists(HUD_PATH, "PackedScene"):
@@ -204,6 +249,7 @@ func _add_hud() -> void:
 			if hud.has_signal("modal_changed"):
 				hud.connect("modal_changed", _input_modal_changed)
 			_call_if(hud, &"start_match", [config])
+			_call_if(hud, &"apply_preferences", [_preferences])
 			return
 	var layer := CanvasLayer.new()
 	layer.layer = 30
@@ -219,33 +265,38 @@ func _set_combat_active(enabled: bool) -> void:
 	if enabled != _battle_active:
 		_battle_active = enabled
 		_call_if(combat, &"set_active", [enabled])
-	_call_if(combat, &"set_input_enabled", [enabled and not _input_modal])
+	_update_local_input()
+
+func _update_local_input() -> void:
+	var allowed := _battle_active and not _input_modal
+	if _last_input_enabled != allowed:
+		_last_input_enabled = allowed
+		_call_if(combat, &"set_input_enabled", [allowed])
 
 func _input_modal_changed(blocked: bool) -> void:
 	_input_modal = blocked
-	_call_if(combat, &"set_input_enabled", [_battle_active and not blocked])
+	_update_local_input()
 
 func apply_preferences(settings: Dictionary) -> void:
 	_preferences = settings.duplicate()
 	if is_instance_valid(combat):
 		var sensitivity := 0.00275 * clampf(float(settings.get("camera_sensitivity", 1.0)), 0.30, 2.30)
 		if combat.has_method("set_camera_settings"):
-			combat.call("set_camera_settings", sensitivity, not bool(settings.get("shake", true)), bool(settings.get("damage_numbers", true)))
+			combat.call("set_camera_settings", sensitivity, bool(settings.get("reduced_motion", false)) or not bool(settings.get("shake", true)), bool(settings.get("damage_numbers", true)))
 		else:
 			combat.set("camera_sensitivity", sensitivity)
-	_call_if(audio, &"set_mix", [
-		clampf(float(settings.get("master_volume", 0.8)), 0.0, 1.0),
-		clampf(float(settings.get("music_volume", 0.65)), 0.0, 1.0),
-		clampf(float(settings.get("effects_volume", 0.8)), 0.0, 1.0),
-	])
+	_call_if(hud, &"apply_preferences", [_preferences])
 
 func _exit_tree() -> void:
 	_initialized = false
 
 func _physics_process(delta: float) -> void:
-	if not _initialized or not authority:
+	if not _initialized:
 		return
-	var connected := bool(seat_online[0]) and bool(seat_online[1])
+	_ack_world_when_possible(delta)
+	if not authority:
+		return
+	var connected := _pair_available()
 	if run.director.phase == "idle" and connected:
 		_ready_delay -= delta
 		if _ready_delay <= 0.0 and not run.begin():
@@ -304,6 +355,7 @@ func _publish_snapshot() -> void:
 		},
 		"arena": arena_frame if arena_frame is Dictionary else {},
 		"builds": _public_builds.duplicate(true),
+		"world_pair_ready": _pair_available(),
 	}
 	lan.call("publish_snapshot", frame)
 
@@ -311,6 +363,7 @@ func _receive_snapshot(frame: Dictionary) -> void:
 	var serial := int(frame.get("seq", -1))
 	if serial <= _received_snapshot:
 		return
+	var initial_snapshot := _received_snapshot < 0
 	_received_snapshot = serial
 	var chart: Dictionary = frame.get("wave", {})
 	var phase := String(chart.get("phase", "idle"))
@@ -329,10 +382,19 @@ func _receive_snapshot(frame: Dictionary) -> void:
 				continue
 			_peer_cue = event_id
 			_show_cue(record.get("event", {}))
-		_set_combat_active(phase in ["wave", "endless"] and bool(connected.get(0, false)) and bool(connected.get(1, false)))
+		_set_combat_active(phase in ["wave", "endless"] and bool(connected.get(0, false)) and bool(connected.get(1, false)) and bool(frame.get("world_pair_ready", true)) and _pair_available())
 	if phase != _last_phase:
+		var was_battle := _last_phase in ["wave", "endless"]
 		_last_phase = phase
-		_call_if(audio, &"set_music", ["battle" if phase in ["wave", "endless"] else ("results" if phase in ["win", "defeat"] else "calm")])
+		if not authority and not initial_snapshot:
+			if phase in ["wave", "endless"]:
+				_call_if(audio, &"play", ["wave_start"])
+			elif phase == "break" and was_battle:
+				_call_if(audio, &"play", ["wave_clear"])
+		var stage := "battle" if phase in ["wave", "endless"] else ("results" if phase in ["win", "defeat"] else "calm")
+		if stage == "battle" and int(chart.get("milestone", 0)) > 0:
+			stage = "boss"
+		_call_if(audio, &"set_music", [stage])
 	if is_instance_valid(fallback_label):
 		if not bool(connected.get(1, false)):
 			fallback_label.text = "Ожидаем напарника"
@@ -390,6 +452,11 @@ func _enemy_event(event: Dictionary) -> void:
 			_queue_cue(event)
 		"enemy_phase":
 			_call_if(audio, &"play", ["phase_up"])
+		"periodic_damage":
+			var at: Variant = event.get("pos")
+			if at is Vector3:
+				_call_if(combat, &"record_periodic_damage", [int(event.get("source", -1)),
+					float(event.get("amount", 0.0)), at, String(event.get("element", "fire")), int(event.get("enemy_id", -1))])
 		"enemy_attack":
 			if _workshop != null:
 				var strikes: Dictionary = event.get("telegraph", {})
@@ -408,7 +475,7 @@ func _on_wave_event(event: Dictionary) -> void:
 				_workshop.begin_wave()
 			_call_if(combat, &"begin_wave", [int(event.get("wave", 1))])
 			_call_if(_arena, &"set_encounter", [int(event.get("milestone", 0))])
-			_set_combat_active(bool(seat_online[1]))
+			_set_combat_active(_pair_available())
 			_call_if(audio, &"play", ["wave_start"])
 		"wave_cleared":
 			_set_combat_active(false)
@@ -486,11 +553,13 @@ func _receive_input(seat: int, data: Dictionary) -> void:
 func _seat_change(seat: int, connected: bool) -> void:
 	seat_online[seat] = connected
 	_call_if(combat, &"set_connected", [seat, connected])
-	if not authority or not _initialized:
+	if not _initialized:
 		return
 	if not connected:
 		_set_combat_active(false)
-	elif bool(seat_online[0]) and bool(seat_online[1]):
+	if not authority:
+		return
+	if connected and _pair_available():
 		_set_combat_active(run.director.phase in ["wave", "endless"])
 		var offer := run.pending_offer(seat)
 		if not offer.is_empty():
@@ -510,12 +579,16 @@ func _combat_event(event: Dictionary) -> void:
 			if authority and run != null:
 				run.tally(int(event.get("helper", -1)), "revives", 1.0)
 		"hit":
-			_call_if(audio, &"play", ["hit"])
+			if not bool(event.get("periodic", false)):
+				_call_if(audio, &"play", ["hit"])
 			if authority and run != null:
 				run.tally(int(event.get("seat", -1)), "damage", float(event.get("damage", event.get("amount", 0.0))))
 		"heal":
 			if authority and run != null:
 				run.tally(int(event.get("seat", -1)), "healing", float(event.get("amount", 0.0)))
+		"down":
+			if authority and run != null:
+				run.tally(int(event.get("seat", -1)), "downs", 1.0)
 
 func _push_build(seat: int, stats: Dictionary) -> void:
 	var effective := _workshop.with_auras(stats) if _workshop != null else stats
@@ -523,6 +596,7 @@ func _push_build(seat: int, stats: Dictionary) -> void:
 		"picks": int(stats.get("picks", 0)),
 		"form_name": String(stats.get("form_name", "")),
 		"resonances": (stats.get("resonances", []) as Array).duplicate(true),
+		"relics": (stats.get("relics", []) as Array).duplicate(),
 		"active_boon": stats.get("active_boon", {}),
 		"variants": (stats.get("variants", {}) as Dictionary).duplicate(true),
 	}
@@ -622,5 +696,6 @@ func _run_finished(result: Dictionary) -> void:
 
 func _result_received(result: Dictionary) -> void:
 	_set_combat_active(false)
+	_call_if(audio, &"set_music", ["results"])
 	_call_if(audio, &"play", ["run_end"])
 	local_run_result.emit(result)

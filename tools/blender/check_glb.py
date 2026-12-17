@@ -68,6 +68,6 @@ def check(path):
 if __name__=='__main__':
     cli=argparse.ArgumentParser();cli.add_argument('paths',nargs='+',type=Path);args=cli.parse_args();seen={}
     for p in args.paths:
-        row=check(p);joints=row.pop('joint_list');print(json.dumps(row));actor=p.stem.removesuffix('_evo')
+        row=check(p);joints=row.pop('joint_list');print(json.dumps(row));actor=p.stem.removesuffix('_evo').removesuffix('_apex')
         if actor in seen:assert seen[actor]==joints, actor
         seen[actor]=joints

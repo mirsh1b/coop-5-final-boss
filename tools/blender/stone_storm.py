@@ -62,7 +62,7 @@ def gromm_leg(f,h,side):
                   (.25,wx+.235*i,-.77,.116,.174)],6,STONE,j,pi/6,'stone_dark',True)
 
 
-def build_gromm(f,h,evolved=False):
+def build_gromm(f,h,evolved=False,apex=False):
     f.torso([(1.99,0,.051,.68,.49),(2.29,0,.074,.88,.588),(2.62,0,.087,.788,.59),(2.83,0,.092,.70,.526)],
              8,STONE,'Pelvis',pi/8,tri=True)
     f.torso([(2.52,0,.084,.691,.521,'Pelvis'),(2.82,0,.05,.94,.59,'Spine'),(3.16,0,.16,1.07,.68,'Spine'),
@@ -85,7 +85,7 @@ def build_gromm(f,h,evolved=False):
         contour(f,[(sign*1.09,.576,3.94),(sign*.74,.768,3.84),(sign*.41,.807,3.69),(sign*.48,.712,3.49)],
                 'amber' if evolved else 'sand','Chest',.059 if evolved else .036)
         crystal(f,(sign*1.421,.54,4.22),(.222,.182,.424 if evolved else .183),('jade','teal','mint_dark','stone_lit'),b,sign)
-        if evolved:
+        if evolved and not apex:
             wb='Wing.'+side;wt='WingTip.'+side
             f.streak([(sign*.75,.681,3.49),(sign*1.38,.97,4.23),(sign*2.18,1.034,4.6)],
                      [.067,.079,.042],'amber',wb,6)
@@ -107,7 +107,7 @@ def build_gromm(f,h,evolved=False):
         for k in range(2):
             rock(f,(sign*(.43+k*.11),.165+k*.074,4.56+.083*k),.247,.289,.28,'Head',sign*.051,6)
     f.wedgegem((0,-.537,4.721),(.143,.203),.077,('amber','gold','stone_lit'),'clay','Head')
-    if evolved:
+    if evolved and not apex:
         crystal(f,(0,.09,4.69),(.23,.199,.66),('jade','mint_dark','cyan','stone_lit'),'Crown')
         for sign in (-1,1):
             crystal(f,(sign*.26,.26,4.65),(.14,.13,.419),('amber','sand','stone_lit'),'Crown',sign)
@@ -140,7 +140,7 @@ def zevron_arm(f,h,side):
     finger_armor(f,h,side,('storm','obsidian','lit_storm'),'electrum')
 
 
-def build_zevron(f,h,evolved=False):
+def build_zevron(f,h,evolved=False,apex=False):
     f.torso([(2.073,0,.02,.50,.357),(2.35,0,.038,.58,.402),(2.76,0,-.012,.505,.376)],
             10,BLUES,'Pelvis',pi/10,tri=True)
     f.torso([(2.55,0,.037,.47,.381,'Pelvis'),(2.92,0,-.035,.553,.408,'Spine'),
@@ -177,7 +177,7 @@ def build_zevron(f,h,evolved=False):
         cloth_panel(f,rows,'Cloth.'+side,'ClothTip.'+side,('storm','obsidian','lit_storm','dark'),'electrum',.048,'storm')
         outline=[(s*.401,.577,3.419),(s*.605,.716,3.586),(s*.769,.639,3.472),(s*.997,.68,3.61)]
         f.streak(outline,[.032,.044,.035,.020],('cyan','arc','lit_storm'),'Chest',6)
-        if evolved:
+        if evolved and not apex:
             A=(s*.51,.38,3.58);B=(s*1.15,.741,4.17);C=(s*1.62,.744,4.32);D=(s*1.81,.96,4.88);E=(s*2.406,1.0,5.34)
             wing='Wing.'+side;tip='WingTip.'+side
             f.tube([(A,.166,.134,wing),(B,.211,.159,wing),(C,.193,.127,weight(wing,tip,.52)),
@@ -201,7 +201,7 @@ def build_zevron(f,h,evolved=False):
         f.streak([(s*.318,.102,4.50),(s*.484,.208,4.63),(s*.475,.241,4.86),(s*.601,.351,5.071)],
                 [.155,.100,.056,.028],('electrum','gold','cyan'),'Head',6)
     f.wedgegem((0,-.475,4.634),(.09,.143),.061,('arc','cyan','storm'),'electrum','Head')
-    if evolved:
+    if evolved and not apex:
         segmented_ring(f,(0,.23,5.20),.651,.388,7,('arc','cyan','electrum'),'Crown',.62,.043)
         f.wedgegem((0,.129,5.218),(.226,.402),.061,('arc','cyan','ivory'),'cyan','Crown')
     zevron_focus(f,h,evolved)

@@ -26,6 +26,7 @@ var aim_yaw := 0.0
 var pressed: Dictionary = {}
 var kind_start: int
 var shop_attempted := false
+var requested_arena := "citadel"
 
 func _ready() -> void:
 	var argv := OS.get_cmdline_user_args()
@@ -34,6 +35,7 @@ func _ready() -> void:
 		return
 	role = argv[0]
 	port = int(argv[1])
+	requested_arena = "frostkeep" if OS.get_environment("BB_TEST_ARENA") == "frostkeep" else "citadel"
 	game = MAIN.instantiate()
 	add_child(game)
 	Lan.match_started.connect(_match)
@@ -44,7 +46,7 @@ func _ready() -> void:
 		pressed[name] = 0
 	kind_start = Time.get_ticks_msec()
 	if role == "host":
-		check(Lan.start_host("Ведущий", "vulkan", "quick", 1, "127.0.0.1", port) == OK, "host bound agreed port")
+		check(Lan.start_host("Ведущий", "vulkan", "quick", 1, "127.0.0.1", port, requested_arena) == OK, "host bound agreed port")
 		print("ENTRY OPEN")
 	elif role == "guest":
 		check(Lan.join_host("127.0.0.1:%d" % port, "Напарник", "mortis") == OK, "guest began actual ENet join")
@@ -54,11 +56,15 @@ func _ready() -> void:
 	var speed := float(OS.get_environment("BB_TEST_SPEED"))
 	Engine.time_scale = clampf(speed if speed > 0 else 1.0, 1.0, 3.0)
 
-func _match(_cfg: Dictionary) -> void:
+func _match(cfg: Dictionary) -> void:
 	local = Lan.local_seat()
 	session_live = true
 	check(local in [0,1] and game.get_node_or_null("LanMatch") != null, "normal main installed a real match")
-	print("ENTRY MATCH SEAT ", local)
+	check(String(cfg.get("arena_id", "citadel")) == requested_arena, "match configuration carries the selected arena")
+	var scene: Variant = game.get_node("LanMatch").get("_arena")
+	check(is_instance_valid(scene) and scene.has_method("arena_id") and String(scene.call("arena_id")) == requested_arena,
+		"the real requested arena, not a backdrop or fallback, entered both clients")
+	print("ENTRY MATCH SEAT ", local, " IN ", requested_arena)
 
 func _process(step: float) -> void:
 	clock += step

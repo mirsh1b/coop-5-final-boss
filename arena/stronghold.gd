@@ -3,6 +3,7 @@ extends Node3D
 signal prop_broken(id: int, point: Vector3, kind: String)
 const Breakable = preload("res://arena/breakable.gd")
 const SpawnPlan = preload("res://waves/wave_plan.gd")
+const Livery = preload("res://arena/encounter_livery.gd")
 const RADIUS := 32.0
 const STARTS := [Vector3(-3, 0, 2), Vector3(3, 0, 2)]
 const BUILD_SPOTS: Array[Vector3] = [
@@ -23,6 +24,10 @@ var _authority := true
 var _sun: DirectionalLight3D
 var _sky: WorldEnvironment
 var _ship: Node3D
+var _livery: Node3D
+var _light_blend := 0.0
+var _light_from: Array[Color] = []
+var _light_to: Array[Color] = []
 var _ship_clock := 0.0
 var _milestone: int = 0
 
@@ -34,7 +39,38 @@ func _ready() -> void:
 	_make_importance_marks()
 	_make_props()
 	_make_ship()
+	_make_regional_scenery()
+	_livery = Livery.new()
+	_livery.name = "EncounterLivery"
+	add_child(_livery)
+	var initial_stage: int = _milestone
+	_milestone = 0
 	set_process(false)
+	set_encounter(initial_stage)
+
+
+func arena_id() -> String:
+	return "citadel"
+
+
+func _battle_theme(milestone: int) -> Dictionary:
+	return Livery.for_stage(milestone)
+
+
+func _prop_layout() -> Array:
+	return SCENE_PROPS
+
+
+func _tone(_feature: StringName, fallback: Color) -> Color:
+	return fallback
+
+
+func _tiled_floor_shade(i: int) -> Color:
+	return Color.from_hsv(0.71 + float(i % 4) * 0.012, 0.17 + float(i % 7) * 0.021, 0.27 + float(i % 9) * 0.013)
+
+
+func _make_regional_scenery() -> void:
+	pass
 
 
 func _paint(color: Color, emission: bool = false, unshaded: bool = false) -> StandardMaterial3D:
@@ -97,16 +133,17 @@ func _solid(body_name: String, at: Vector3, shape: Shape3D, yaw: float = 0) -> S
 func _make_lighting() -> void:
 	_sky = WorldEnvironment.new()
 	var env := Environment.new()
+	var daylight: Dictionary = _battle_theme(0)
 	env.background_mode = Environment.BG_COLOR
-	env.background_color = Color("25213b")
+	env.background_color = daylight["sky"]
 	env.ambient_light_source = Environment.AMBIENT_SOURCE_COLOR
-	env.ambient_light_color = Color("b8a9d6")
+	env.ambient_light_color = daylight["ambient"]
 	env.ambient_light_energy = 0.70
 	_sky.environment = env
 	add_child(_sky)
 	_sun = DirectionalLight3D.new()
 	_sun.rotation_degrees = Vector3(-54, -24, 0)
-	_sun.light_color = Color("ffdcbf")
+	_sun.light_color = daylight["sun"]
 	_sun.light_energy = 1.16
 	_sun.shadow_enabled = true
 	_sun.directional_shadow_max_distance = 48.0
@@ -116,7 +153,7 @@ func _make_lighting() -> void:
 		var lamp := OmniLight3D.new()
 		lamp.position = Vector3(sin(a) * 22.5, 4.5, cos(a) * 22.5)
 		lamp.omni_range = 13.0
-		lamp.light_color = Color("ff985e") if i % 2 == 0 else Color("a9a6ff")
+		lamp.light_color = _tone(&"lamp_warm", Color("ff985e")) if i % 2 == 0 else _tone(&"lamp_cool", Color("a9a6ff"))
 		lamp.light_energy = 0.91
 		add_child(lamp)
 
@@ -126,16 +163,16 @@ func _make_floor() -> void:
 	floor_shape.radius = RADIUS + 0.6
 	floor_shape.height = 0.32
 	_solid("CourtyardFloor", Vector3(0, -0.16, 0), floor_shape)
-	_column(RADIUS + 0.4, 0.35, Color("484358"), Vector3(0, -0.175, 0), self, RADIUS + 0.4, 56)
-	_ring(30.2, 31.8, 0.014, Color("674f61"))
-	_ring(30.0, 30.18, 0.018, Color("9d655e"))
-	_ring(8.2, 8.42, 0.018, Color("785663"))
-	_ring(3.64, 3.78, 0.018, Color("8d6269"))
-	_ring(33.0, 38.6, -0.85, Color("e77a48"), true)
-	_ring(38.6, 42.0, -0.95, Color("90465a"))
+	_column(RADIUS + 0.4, 0.35, _tone(&"bedrock", Color("484358")), Vector3(0, -0.175, 0), self, RADIUS + 0.4, 56)
+	_ring(30.2, 31.8, 0.014, _tone(&"floor_rail", Color("674f61")))
+	_ring(30.0, 30.18, 0.018, _tone(&"inner_rail", Color("9d655e")))
+	_ring(8.2, 8.42, 0.018, _tone(&"middle_line", Color("785663")))
+	_ring(3.64, 3.78, 0.018, _tone(&"meeting_line", Color("8d6269")))
+	_ring(33.0, 38.6, -0.85, _tone(&"moat", Color("e77a48")), true)
+	_ring(38.6, 42.0, -0.95, _tone(&"moat_ledge", Color("90465a")))
 	for i in 24:
 		var a := float(i) * TAU / 24.0
-		var slab := _box(Vector3(0.41, 0.045, 1.66), Color("785760"), Vector3(sin(a) * 27.2, 0.009, cos(a) * 27.2))
+		var slab := _box(Vector3(0.41, 0.045, 1.66), _tone(&"border_rail", Color("785760")), Vector3(sin(a) * 27.2, 0.009, cos(a) * 27.2))
 		slab.rotation.y = a
 	var tiles := MultiMesh.new()
 	tiles.transform_format = MultiMesh.TRANSFORM_3D
@@ -152,7 +189,7 @@ func _make_floor() -> void:
 	tiles.instance_count = positions.size()
 	for i in positions.size():
 		tiles.set_instance_transform(i, Transform3D(Basis(), positions[i]))
-		tiles.set_instance_color(i, Color.from_hsv(0.71 + float(i % 4) * 0.012, 0.17 + float(i % 7) * 0.021, 0.27 + float(i % 9) * 0.013))
+		tiles.set_instance_color(i, _tiled_floor_shade(i))
 	var floor_pattern := MultiMeshInstance3D.new()
 	floor_pattern.multimesh = tiles
 	var paint := StandardMaterial3D.new()
@@ -194,10 +231,10 @@ func _make_wall() -> void:
 		wall.size = Vector3(6.54, 7.0, 0.52)
 		_solid("Boundary%d" % i, dir * 32.45 + Vector3.UP * 2.4, wall, a)
 		if i % 4 != 0 and i % 4 != 3:
-			var main := _box(Vector3(6.44, 3.20, 1.52), Color("524253"), dir * 32.93 + Vector3.UP * 1.48)
+			var main := _box(Vector3(6.44, 3.20, 1.52), _tone(&"rampart", Color("524253")), dir * 32.93 + Vector3.UP * 1.48)
 			main.rotation.y = a
 			for j in [-1, 0, 1]:
-				var top := _box(Vector3(1.04, 0.53, 1.64), Color("745164"), main.position + main.basis.x * j * 2.04 + Vector3.UP * 1.79)
+				var top := _box(Vector3(1.04, 0.53, 1.64), _tone(&"battlement", Color("745164")), main.position + main.basis.x * j * 2.04 + Vector3.UP * 1.79)
 				top.rotation.y = a
 	for lane in 8:
 		var a := float(lane) * TAU / 8.0
@@ -206,12 +243,12 @@ func _make_wall() -> void:
 		var center: Vector3 = dir * 33.2
 		for side in [-1, 1]:
 			var at: Vector3 = center + tangent * side * 2.5
-			_column(0.79, 4.83, Color("685164"), at + Vector3.UP * 2.4, self, 0.63, 6)
-			_column(0.98, 0.41, Color("af746d"), at + Vector3.UP * 4.85, self, 0.89, 6)
-			_box(Vector3(0.27, 0.87, 0.24), Color("f69d68"), at + Vector3.UP * 1.67 - dir * 0.84, self, true)
-		var top := _box(Vector3(6.07, 0.68, 1.21), Color("725267"), center + Vector3.UP * 4.90)
+			_column(0.79, 4.83, _tone(&"gate_post", Color("685164")), at + Vector3.UP * 2.4, self, 0.63, 6)
+			_column(0.98, 0.41, _tone(&"gate_cap", Color("af746d")), at + Vector3.UP * 4.85, self, 0.89, 6)
+			_box(Vector3(0.27, 0.87, 0.24), _tone(&"gate_lamp", Color("f69d68")), at + Vector3.UP * 1.67 - dir * 0.84, self, true)
+		var top := _box(Vector3(6.07, 0.68, 1.21), _tone(&"gate_lintel", Color("725267")), center + Vector3.UP * 4.90)
 		top.rotation.y = a
-		var stone := _box(Vector3(0.69, 0.69, 0.13), Color("d39874"), center - dir * 0.66 + Vector3.UP * 4.61, self, true)
+		var stone := _box(Vector3(0.69, 0.69, 0.13), _tone(&"gate_jewel", Color("d39874")), center - dir * 0.66 + Vector3.UP * 4.61, self, true)
 		stone.rotation_degrees = Vector3(0, rad_to_deg(a), 45)
 
 
@@ -241,8 +278,9 @@ func _make_props() -> void:
 	var group := Node3D.new()
 	group.name = "Breakables"
 	add_child(group)
-	for i in SCENE_PROPS.size():
-		var data: Array = SCENE_PROPS[i]
+	var layout: Array = _prop_layout()
+	for i in layout.size():
+		var data: Array = layout[i]
 		var piece = Breakable.new()
 		piece.setup(i + 1, data[0], data[1], _authority)
 		piece.name = "Prop" + str(i + 1)
@@ -268,21 +306,42 @@ func _make_ship() -> void:
 
 
 func _process(delta: float) -> void:
-	if _ship == null or not _ship.visible:
-		return
-	_ship_clock += delta
+	if _light_blend > 0.0:
+		_light_blend = maxf(0.0, _light_blend - delta)
+		var t := smoothstep(0.0, 1.0, 1.0 - _light_blend / 0.80)
+		_sky.environment.background_color = _light_from[0].lerp(_light_to[0], t)
+		_sky.environment.ambient_light_color = _light_from[1].lerp(_light_to[1], t)
+		_sun.light_color = _light_from[2].lerp(_light_to[2], t)
+	if _ship.visible:
+		_ship_clock += delta
+		_place_ship()
+	elif _light_blend <= 0.0:
+		set_process(false)
+
+
+func _place_ship() -> void:
 	var a: float = _ship_clock * 0.22
 	_ship.position = Vector3(sin(a) * 25.0, 9.1 + sin(a * 1.2) * 0.68, cos(a) * 25.0)
 	_ship.rotation.y = a + PI * 0.5
 
 
 func set_encounter(milestone: int) -> void:
-	_milestone = milestone
-	if _sun == null or _ship == null:
+	var mark: int = milestone if Livery.THEMES.has(milestone) else 0
+	if mark == _milestone:
 		return
-	_sun.light_color = Color("f2c5bf") if milestone == 30 else (Color("c6bdff") if milestone == 10 else Color("ffdcbf"))
-	_ship.visible = milestone == 25
-	set_process(_ship.visible)
+	_milestone = mark
+	if _sun == null or _ship == null or _livery == null:
+		return
+	var theme: Dictionary = _battle_theme(mark)
+	_livery.call("set_stage", mark)
+	_light_from = [_sky.environment.background_color, _sky.environment.ambient_light_color, _sun.light_color]
+	_light_to = [theme["sky"], theme["ambient"], theme["sun"]]
+	_light_blend = 0.80
+	_ship.visible = mark == 25
+	if _ship.visible:
+		_ship_clock = TAU * posmod(mark, 8) / 8.0
+		_place_ship()
+	set_process(true)
 
 
 func set_host_mode(authority: bool) -> void:
@@ -373,11 +432,11 @@ func impact_terrain(point: Vector3, radius: float, strength: float) -> Array[int
 
 
 func snapshot() -> Dictionary:
-	return {"broken_props": broken_prop_ids(), "milestone": _milestone}
+	return {"arena_id": arena_id(), "broken_props": broken_prop_ids(), "milestone": _milestone}
 
 
 func apply_snapshot(state: Dictionary) -> void:
-	if _authority:
+	if _authority or str(state.get("arena_id", arena_id())) != arena_id():
 		return
 	var ids: Variant = state.get("broken_props", [])
 	if ids is Array:

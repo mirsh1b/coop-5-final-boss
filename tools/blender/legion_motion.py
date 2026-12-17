@@ -14,8 +14,9 @@ CYCLE = {'walk': (.76, .565, .730, .134),
 def stride_scale(key,kind):
     # A royal model's torso is taller, not proportionally faster. Shorten its
     # local stride so pose playback does not race against the authored timing.
-    return ({'captain': .85,'king': .67} if kind=='walk' else
-            {'shieldbearer': .779,'archer': .968,'captain': .716,'king': .473}).get(key,1.)
+    return ({'captain': .85,'king': .67,'archmage': .85,'paladin': .81,'golem': .69} if kind=='walk' else
+            {'shieldbearer': .779,'archer': .968,'captain': .716,'king': .473,
+             'archmage': .646,'paladin': .629,'golem': .438}).get(key,1.)
 
 
 def nominal_gaits(key):
@@ -25,7 +26,7 @@ def nominal_gaits(key):
 
 
 def default(h):
-    shield=h.key=='shieldbearer'
+    shield=h.key in ('shieldbearer','paladin')
     archer=h.key=='archer'
     return p(hip=(0,0,-.047),chest=(4,0,0),head=(-2,0,0),cape=0.,
              r=(-.36,-.113,1.019) if not archer else (-.242,-.351,1.11),
@@ -39,7 +40,28 @@ def attack(h, t, c):
     is_bow=h.key=='archer'
     shield=h.key=='shieldbearer'
     king=h.key=='king'
-    if is_bow:
+    if h.key=='archmage':
+        load=p(hip=(.01,.047,-.075),chest=(-9,-8,19),head=(5,-5,-16),r=(-.245,-.146,1.427),
+               l=(.192,-.344,1.211),ra=(-38,-31,-9),la=(16,24,18),lf=(-.11,0,4),rf=(.08,0,-1),cape=22)
+        aiming=p(hip=(.008,.038,-.020),chest=(-16,-9,25),head=(-7,-10,-24),r=(-.271,-.108,1.612),
+                 l=(.223,-.368,1.474),ra=(-27,-9,2),la=(-37,18,7),lf=(-.159,0,3),rf=(.103,0,-1),cape=30)
+        release=p(hip=(.003,-.06,-.079),chest=(19,6,-17),head=(-9,3,17),r=(-.250,-.377,1.338),
+                  l=(.184,-.451,1.300),ra=(27,-24,-22),la=(-9,6,-16),lf=(-.154,0,2),rf=(.110,0,-2),cape=41)
+    elif h.key=='paladin':
+        load=p(hip=(.033,.053,-.137),chest=(8,8,18),head=(6,-4,-19),r=(-.288,-.183,1.097),
+               l=(.305,-.348,1.144),ra=(-11,-32,9),la=(-16,-11,22),lf=(-.131,0,2),rf=(.143,0,-3),cape=-11)
+        aiming=p(hip=(.004,.037,-.141),chest=(-12,9,38),head=(-4,-6,-21),r=(-.274,-.211,1.148),
+                 l=(.249,-.371,1.374),ra=(16,-37,-19),la=(-38,14,-27),lf=(-.151,0,3),rf=(.164,0,-3),cape=8)
+        release=p(hip=(.023,-.059,-.116),chest=(14,-8,-8),head=(-3,6,6),r=(-.281,-.269,1.206),
+                  l=(.208,-.465,1.303),ra=(72,-52,39),la=(-11,-26,-19),lf=(-.191,0,3),rf=(.151,0,-2),cape=28)
+    elif h.key=='golem':
+        load=p(hip=(0,.031,-.202),chest=(16,-5,13),head=(-3,-7,-12),r=(-.478,-.017,1.104),
+               l=(.471,-.036,1.103),ra=(11,-46,38),la=(-29,-41,-25),lf=(-.13,0,2),rf=(.142,0,-2),cape=11)
+        aiming=p(hip=(0,.009,-.077),chest=(-23,-4,0),head=(22,-4,1),r=(-.338,-.022,1.617),
+                 l=(.346,-.047,1.634),ra=(-42,-24,36),la=(-45,25,-37),lf=(-.134,0,3),rf=(.142,0,-3),cape=24)
+        release=p(hip=(0,-.098,-.237),chest=(31,-3,4),head=(-10,3,-6),r=(-.286,-.356,1.004),
+                  l=(.292,-.371,1.004),ra=(58,-12,35),la=(61,2,-26),lf=(-.181,0,4),rf=(.155,0,-3),cape=32)
+    elif is_bow:
         load=p(hip=(0,.022,-.074),chest=(4,-4,11),head=(-5,-6,-7),r=(-.121,-.327,1.129),
                l=(.273,-.378,1.143),ra=(4,19,-41),la=(2,24,17),cape=7,lf=(-.17,0,2),rf=(.09,0,-2))
         aiming=p(hip=(0,.018,-.063),chest=(-3,-4,24),head=(-7,-6,-15),r=(-.112,-.251,1.352),
@@ -88,7 +110,7 @@ def evaluate(r,clip,t,contact_fraction=0.0):
                'head':(-8 if run else -4,-3*w,(5 if run else 3)*w),'cape':(29 if run else 12)+8*w}
         state.update(shift)
         state['lf']=soft_step(t,span,stance,lift);state['rf']=soft_step(t+.5,span,stance,lift)
-        factor=.63 if h.key in ('shieldbearer','archer') else 1
+        factor=.63 if h.key in ('shieldbearer','archer','archmage','paladin') else 1
         rx,ry,rz=rest['r'];lx,ly,lz=rest['l']
         state['r']=(rx,ry+.145*w*factor,rz+.073*w)
         state['l']=(lx,ly-.143*w*factor,lz-.045*w)

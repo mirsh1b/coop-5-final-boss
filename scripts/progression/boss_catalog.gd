@@ -5,6 +5,7 @@ extends RefCounted
 const CHARACTER_PATH: String = "res://data/characters.json"
 const UPGRADE_PATH: String = "res://data/upgrades.json"
 const RESONANCE_PATH: String = "res://data/resonances.json"
+const RELIC_PATH: String = "res://data/relics.json"
 const SLOTS: Array[String] = ["primary", "special", "q", "e", "ultimate", "dash"]
 
 static var _cache: Dictionary = {}
@@ -96,6 +97,11 @@ static func resonances() -> Array[Dictionary]:
 		if recipe is Dictionary:
 			out.append(recipe.duplicate(true))
 	return out
+
+static func get_relic(id: String) -> Dictionary:
+	var relics: Dictionary = _read(RELIC_PATH).get("relics", {})
+	var relic: Dictionary = relics.get(id, {})
+	return relic.duplicate(true)
 
 static func rarity_catalog() -> Dictionary:
 	var rarities: Dictionary = _read(UPGRADE_PATH).get("rarities", {})

@@ -17,7 +17,7 @@
       "icon": "ЖАР",
       "color": "#F26938",
       "accent_color": "#FFC174",
-      "portrait": "",
+      "portrait": "res://assets/actors/portraits/vulkan.webp",
       "max_hp": 420,
       "move_speed": 8.0,
       "physical_radius": 1.02,
@@ -199,6 +199,27 @@
             "element": "fire",
             "knockback": 4.5
           }
+        },
+        "forge_breath": {
+          "slot": "e",
+          "enabled": true,
+          "description": "E посылает четыре всплеска пламени конусом вперёд. Покрывает далёкий строй, но лишает огненного кольца за спиной.",
+          "ability": {
+            "style": "breath",
+            "label": "Дыхание домны",
+            "damage": 36,
+            "cooldown": 11.8,
+            "radius": 3.8,
+            "range": 16.8,
+            "status": "burn",
+            "duration": 1.15,
+            "motion": 0,
+            "count": 4,
+            "speed": 0,
+            "windup": 0.22,
+            "element": "fire",
+            "knockback": 5.0
+          }
         }
       }
     },
@@ -210,7 +231,7 @@
       "icon": "КОСТЬ",
       "color": "#59C9AB",
       "accent_color": "#C5F4CD",
-      "portrait": "",
+      "portrait": "res://assets/actors/portraits/mortis.webp",
       "max_hp": 336,
       "move_speed": 7.8,
       "physical_radius": 0.85,
@@ -396,6 +417,27 @@
             "element": "bone",
             "knockback": 5.7
           }
+        },
+        "borrowed_breath": {
+          "slot": "e",
+          "enabled": true,
+          "description": "E забирает жизнь у двух целей перед Мортисом и лечит его. Трупы больше не поднимаются этой кнопкой; Q сохраняется.",
+          "ability": {
+            "style": "drain",
+            "label": "Плата живым",
+            "damage": 53,
+            "cooldown": 10.4,
+            "radius": 6.0,
+            "range": 16,
+            "status": "drain",
+            "duration": 1.0,
+            "motion": 0,
+            "count": 2,
+            "speed": 0,
+            "windup": 0.26,
+            "element": "bone",
+            "knockback": 2.8
+          }
         }
       }
     },
@@ -407,7 +449,7 @@
       "icon": "КАМЕНЬ",
       "color": "#768EC0",
       "accent_color": "#DFAC58",
-      "portrait": "",
+      "portrait": "res://assets/actors/portraits/gromm.webp",
       "max_hp": 620,
       "move_speed": 6.3,
       "physical_radius": 1.18,
@@ -570,7 +612,50 @@
           "knockback": 0.0
         }
       },
-      "alternates": {}
+      "alternates": {
+        "siege_anchor": {
+          "slot": "e",
+          "enabled": true,
+          "description": "E оглушает вокруг титана вместо рывка. Держит точку, но не перемещает Громма и не подбрасывает союзного Глупса.",
+          "ability": {
+            "style": "tail",
+            "label": "Осадный якорь",
+            "damage": 53,
+            "cooldown": 9.2,
+            "radius": 8.2,
+            "range": 8.2,
+            "status": "stun",
+            "duration": 0,
+            "motion": 0,
+            "count": 1,
+            "speed": 0,
+            "windup": 0.23,
+            "element": "stone",
+            "knockback": 12
+          }
+        },
+        "rolling_quarry": {
+          "slot": "q",
+          "enabled": true,
+          "description": "Q оставляет четыре небольших осыпи у места каста. Сильнее против неподвижных групп, слабее и уже при первом ударе.",
+          "ability": {
+            "style": "lava_ring",
+            "label": "Карьер в четыре такта",
+            "damage": 34,
+            "cooldown": 11.5,
+            "radius": 6.6,
+            "range": 0,
+            "status": "slow",
+            "duration": 2.9,
+            "motion": 0,
+            "count": 4,
+            "speed": 0,
+            "windup": 0.18,
+            "element": "stone",
+            "knockback": 5.0
+          }
+        }
+      }
     },
     "zevron": {
       "id": "zevron",
@@ -580,7 +665,7 @@
       "icon": "ГРОЗА",
       "color": "#877CF5",
       "accent_color": "#9EE4FF",
-      "portrait": "",
+      "portrait": "res://assets/actors/portraits/zevron.webp",
       "max_hp": 320,
       "move_speed": 9.8,
       "physical_radius": 0.83,
@@ -746,7 +831,50 @@
           "knockback": 0.0
         }
       },
-      "alternates": {}
+      "alternates": {
+        "grounded_step": {
+          "slot": "q",
+          "enabled": true,
+          "description": "Q выпускает близкий круговой разряд вместо телепорта. Поражает окруживших врагов, но больше не выносит из опасной зоны.",
+          "ability": {
+            "style": "quake",
+            "label": "Заземление",
+            "damage": 62,
+            "cooldown": 6.9,
+            "radius": 7.1,
+            "range": 0,
+            "status": "shock",
+            "duration": 0,
+            "motion": 0,
+            "count": 1,
+            "speed": 0,
+            "windup": 0.13,
+            "element": "storm",
+            "knockback": 7.5
+          }
+        },
+        "sky_needle": {
+          "slot": "special",
+          "enabled": true,
+          "description": "ПКМ пробивает дальнюю узкую линию вместо ветвящейся молнии. Бьёт глубже, но не перескакивает в стороны.",
+          "ability": {
+            "style": "fire_wave",
+            "label": "Игла небосвода",
+            "damage": 75,
+            "cooldown": 7.5,
+            "radius": 1.65,
+            "range": 25,
+            "status": "shock",
+            "duration": 0,
+            "motion": 0,
+            "count": 1,
+            "speed": 31,
+            "windup": 0.19,
+            "element": "storm",
+            "knockback": 6.6
+          }
+        }
+      }
     },
     "drakar": {
       "id": "drakar",
@@ -756,7 +884,7 @@
       "icon": "ПЕПЕЛ",
       "color": "#D88843",
       "accent_color": "#F4BD5E",
-      "portrait": "",
+      "portrait": "res://assets/actors/portraits/drakar.webp",
       "max_hp": 506,
       "move_speed": 7.4,
       "physical_radius": 1.25,
@@ -916,7 +1044,50 @@
           "knockback": 0.0
         }
       },
-      "alternates": {}
+      "alternates": {
+        "embers_nest": {
+          "slot": "e",
+          "enabled": true,
+          "description": "E оставляет четыре огненные волны вокруг места каста. Удерживает тесный проход, но Дракар не взлетает.",
+          "ability": {
+            "style": "lava_ring",
+            "label": "Гнездо углей",
+            "damage": 32,
+            "cooldown": 11.4,
+            "radius": 8.2,
+            "range": 0,
+            "status": "burn",
+            "duration": 3.5,
+            "motion": 0,
+            "count": 4,
+            "speed": 0,
+            "windup": 0.21,
+            "element": "fire",
+            "knockback": 6.7
+          }
+        },
+        "sun_spear": {
+          "slot": "special",
+          "enabled": true,
+          "description": "ПКМ бросает один дальний пронизывающий луч вместо серии широких выдохов. Узкий залп достаёт дальний ряд.",
+          "ability": {
+            "style": "fire_wave",
+            "label": "Солнечная спица",
+            "damage": 81,
+            "cooldown": 8.1,
+            "radius": 2.0,
+            "range": 26,
+            "status": "burn",
+            "duration": 0,
+            "motion": 0,
+            "count": 1,
+            "speed": 28,
+            "windup": 0.24,
+            "element": "fire",
+            "knockback": 7.8
+          }
+        }
+      }
     },
     "glups": {
       "id": "glups",
@@ -926,7 +1097,7 @@
       "icon": "СЛИЗЬ",
       "color": "#73C656",
       "accent_color": "#C2F28A",
-      "portrait": "",
+      "portrait": "res://assets/actors/portraits/glups.webp",
       "max_hp": 376,
       "move_speed": 8.2,
       "physical_radius": 0.98,
@@ -1090,7 +1261,50 @@
           "knockback": 0.0
         }
       },
-      "alternates": {}
+      "alternates": {
+        "silt_field": {
+          "slot": "q",
+          "enabled": true,
+          "description": "Q оставляет пять едких пульсов вместо четырёх прислужников. Удерживает одну точку, но слизни больше не преследуют врагов.",
+          "ability": {
+            "style": "lava_ring",
+            "label": "Брод из ила",
+            "damage": 25,
+            "cooldown": 11.2,
+            "radius": 6.4,
+            "range": 0,
+            "status": "acid",
+            "duration": 3.3,
+            "motion": 0,
+            "count": 5,
+            "speed": 0,
+            "windup": 0.18,
+            "element": "acid",
+            "knockback": 4.4
+          }
+        },
+        "borrowed_bubbles": {
+          "slot": "e",
+          "enabled": true,
+          "description": "E вытягивает здоровье из нескольких врагов перед Глупсом. Лечит с дистанции, но больше не прыгает и не приземляется с ударом.",
+          "ability": {
+            "style": "drain",
+            "label": "Заёмные пузырьки",
+            "damage": 48,
+            "cooldown": 9.8,
+            "radius": 5.8,
+            "range": 14,
+            "status": "acid",
+            "duration": 0,
+            "motion": 0,
+            "count": 3,
+            "speed": 0,
+            "windup": 0.18,
+            "element": "acid",
+            "knockback": 3.4
+          }
+        }
+      }
     }
   }
 }

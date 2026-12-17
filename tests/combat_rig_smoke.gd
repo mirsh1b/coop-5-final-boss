@@ -40,6 +40,7 @@ func _go() -> void:
 		if value is Dictionary:
 			timing = value
 	var imported: Array[String] = []
+	var apex: Array[String] = []
 	for id: String in HERO:
 		if not ResourceLoader.exists("res://assets/actors/%s.glb" % id, "PackedScene"):
 			continue
@@ -58,6 +59,8 @@ func _go() -> void:
 			_check(rig.anim.get_animation(anim).loop_mode == Animation.LOOP_LINEAR, id + ": loop authored runtime " + anim)
 		for attachment: String in ["Hand_R", "Hand_L", "Cast", "Head", "FX_Chest"]:
 			_check(rig.socket_position(attachment, Vector3.INF).is_finite(), id + ": actual socket " + attachment)
+		_check(rig.prepared_models.size() >= 2 and rig.staged_paths.get(0,"") in rig.prepared_models,
+			id + ": selected shape resources decoded during room setup")
 		var base: Node3D = rig.skin
 		var camera_distance: float = host.camera.global_position.distance_to(Vector3(p.pos))
 		host.damage_player(0, float(p.max_hp) * 0.55)
@@ -67,16 +70,27 @@ func _go() -> void:
 		host.heal_player(0, float(p.max_hp))
 		await _frames(14)
 		_check(rig.skin == base and rig.skin.visible, id + ": clean cached base rig recovery")
+		var required_apex: bool = ResourceLoader.exists("res://assets/actors/%s_apex.glb" % id, "PackedScene")
+		if required_apex:
+			apex.append(id)
+			_check(rig.staged_paths.get(2,"") in rig.prepared_models, id + ": permanent apex ready before any mid-wave trigger")
+		host.apply_build(0, {"evolution": 2, "scale": 1.42})
+		await _frames(9)
+		_check(int(host.boss_stats(0).phase) == 1 and rig.anim != null and int(rig.skin_tier) == (2 if required_apex else 1)
+			and str(rig.skin.name) == ("ApexRig" if required_apex else "AscendedRig"),
+			id + ": milestone evolution is independent of HP and falls back safely")
 		if id in ["vulkan", "mortis"]:
 			_test_a_mount(rig, id)
 	if required:
 		_check("vulkan" in imported and "mortis" in imported, "release must import both starters")
 		if "--all-heroes" in OS.get_cmdline_user_args():
 			_check(imported.size() == 6, "all six imported in the full roster")
+	if "--require-apex" in OS.get_cmdline_user_args():
+		_check("vulkan" in apex and "mortis" in apex, "both starter permanent apex assets are present")
 	if "vulkan" in imported:
 		await _measure_starter_movement()
 	await _check_preview()
-	print("Rig smoke: %d/%d passed, real imported models %s." % [checked - failures, checked, imported])
+	print("Rig smoke: %d/%d passed, real imported models %s, permanent apex %s." % [checked - failures, checked, imported, apex])
 	quit(1 if failures > 0 else 0)
 
 func _test_a_mount(rig: Node3D, id: String) -> void:
