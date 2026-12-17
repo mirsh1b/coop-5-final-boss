@@ -1,6 +1,7 @@
 extends RefCounted
 ## Only the host advances this clock. Caller spawns returned units synchronously.
 const Plan = preload("res://waves/wave_plan.gd")
+const MIN_BREAK_SECONDS := 4.2
 
 var wave: int = 0
 var max_waves: int = 15
@@ -102,6 +103,7 @@ func _begin_wave(number: int) -> void:
 		"type": "wave_started", "wave": wave, "max_waves": max_waves, "endless": endless,
 		"milestone": _recipe["milestone"], "encounter_name": _recipe["encounter_name"],
 		"planned": _not_spawned, "nominal_active_seconds": _recipe["nominal_active_seconds"],
+		"event": (_recipe.get("event", {}) as Dictionary).duplicate(true),
 	})
 
 
@@ -116,7 +118,7 @@ func _finish_wave(events: Array[Dictionary]) -> void:
 		_break_elapsed = 0
 		_break_requested = false
 		_timeout_fired = false
-		events.append({"type": "break_started", "wave": wave, "max_waves": max_waves, "seconds": _recipe["draft_seconds"], "endless": endless})
+		events.append({"type": "break_started", "wave": wave, "max_waves": max_waves, "seconds": _recipe["draft_seconds"], "min_seconds": MIN_BREAK_SECONDS, "endless": endless})
 
 
 func _advance_break(delta: float, events: Array[Dictionary]) -> void:
@@ -127,7 +129,7 @@ func _advance_break(delta: float, events: Array[Dictionary]) -> void:
 		events.append({"type": "break_timeout", "wave": wave, "max_waves": max_waves, "endless": endless})
 		# The owner has a full tick to finalize any unchosen cards before the next combat.
 		return
-	if (_break_requested and _break_elapsed >= 1.30) or _break_elapsed >= seconds + 0.45:
+	if (_break_requested and _break_elapsed >= MIN_BREAK_SECONDS) or _break_elapsed >= seconds + 0.45:
 		events.append({"type": "break_finished", "wave": wave, "max_waves": max_waves})
 		_begin_wave(wave + 1)
 		events.append_array(_queued)
@@ -211,12 +213,14 @@ func snapshot() -> Dictionary:
 		var batch: Dictionary = _batches[_batch_index]
 		seconds_left = maxf(0.0, (_warning_due if _warning_due >= 0.0 else float(batch["at"])) - wave_elapsed)
 	var remaining: int = _not_spawned + _living
+	var event: Dictionary = _recipe.get("event", {})
 	return {
 		"wave": wave, "max_waves": max_waves, "phase": phase, "endless": endless,
 		"endless_available": phase == "win" and max_waves >= 15,
 		"remaining": remaining, "enemies_remaining": remaining, "planned_remaining": _not_spawned,
-		"live_remaining": _living, "seconds_left": seconds_left, "completed_waves": completed_waves,
+		"live_remaining": _living, "seconds_left": seconds_left, "minimum_break_left": maxf(0.0, MIN_BREAK_SECONDS - _break_elapsed) if phase == "break" else 0.0, "completed_waves": completed_waves,
 		"milestone": _recipe.get("milestone", 0), "encounter_name": _recipe.get("encounter_name", ""),
 		"active_elapsed": active_elapsed, "wave_elapsed": wave_elapsed,
 		"difficulty": difficulty_key, "max_alive": _recipe.get("max_alive", 0),
+		"event_id": event.get("id", ""), "event_label": event.get("label", ""), "event_hint": event.get("hint", ""),
 	}

@@ -11,14 +11,20 @@ const FX = preload("res://scripts/combat/combat_fx.gd")
 const Kits = preload("res://scripts/combat/combat_kits.gd")
 const Synergy = preload("res://scripts/combat/combat_synergy.gd")
 const CATALOG_PATH: String = "res://scripts/progression/boss_catalog.gd"
+const RELIC_PATH: String = "res://scripts/progression/battle_relics.gd"
 const ACTIONS: Array[String] = ["primary", "special", "q", "e", "ultimate", "dash", "jump", "pair"]
 const ARENA_RADIUS: float = 31.3
 const INPUT_TIMEOUT: float = 0.38
 const INVULNERABILITY: float = 2.0
 const REVIVE_SECONDS: float = 4.0
 const PAIR_SECONDS: float = 3.0
-const EVENT_HISTORY: int = 44
+const EVENT_HISTORY: int = 46
+const MAX_HERO_MINIONS: int = 22
+const MAX_STRUCTURE_MINIONS: int = 6
+const MAX_MINIONS: int = MAX_HERO_MINIONS + MAX_STRUCTURE_MINIONS
+const MAJOR_EVENTS: Array[String] = ["phase", "pair_arm", "pair_combo", "down", "revive", "summon", "field", "meteor_visual"]
 const SKILL_BUFFER: float = 0.17
+const GUEST_LEAD_CAP: float = 0.67
 const DEFAULT_SPAWNS := [Vector3(-3, 0, 2), Vector3(3, 0, 2)]
 var players: Dictionary = {}
 var authoritative: bool = true
@@ -50,6 +56,7 @@ var minions: Array[Dictionary] = []
 var minion_views: Dictionary = {}
 var corpses: Array[Vector3] = []
 var event_history: Array[Dictionary] = []
+var major_events: Array[Dictionary] = []
 var event_serial: int = 0
 var guest_event_serial: int = -1
 var snapshot_serial: int = 0
@@ -59,6 +66,7 @@ var summon_serial: int = 0
 var known_enemies: Dictionary = {}
 var corpse_ids: Dictionary = {}
 var catalog: Script
+var battle_relics: RefCounted
 var in_tree: bool = false
 
 func _ready() -> void:
@@ -66,6 +74,10 @@ func _ready() -> void:
 	_register_controls()
 	if ResourceLoader.exists(CATALOG_PATH):
 		catalog = load(CATALOG_PATH) as Script
+	if ResourceLoader.exists(RELIC_PATH):
+		var recipe_script := load(RELIC_PATH) as Script
+		if recipe_script != null:
+			battle_relics = recipe_script.new() as RefCounted
 
 func setup(roster: Dictionary, authority: bool, local_seat: int) -> void:
 	_reset()
@@ -115,7 +127,7 @@ func setup(roster: Dictionary, authority: bool, local_seat: int) -> void:
 			"counters": counters, "input_seq": -1, "input_at": -100.0, "move": Vector2.ZERO, "held": 0,
 			"buffer": {}, "combo_index": 0, "combo_until": 0.0, "horizontal": Vector3.ZERO, "speed": 0.0,
 			"dash": Vector3.ZERO, "dash_until": 0.0, "flight_until": 0.0, "landing": {},
-			"armor_charge": 0.0, "slow_until": 0.0, "giant_until": 0.0, "growth": 0.0, "blows": 0,
+			"armor_charge": 0.0, "slow_until": 0.0, "giant_until": 0.0, "growth": 0.0, "growth_hp": 0.0, "relic_hp": 0.0, "blows": 0,
 			"visual_pos": body.global_position, "visual_yaw": 0.0, "motion_serial": 0, "seen_motion": -1}
 	camera = Camera3D.new()
 	camera.name = "LocalBossCamera"
@@ -129,6 +141,8 @@ func setup(roster: Dictionary, authority: bool, local_seat: int) -> void:
 
 func _reset() -> void:
 	enabled = false
+	if battle_relics != null:
+		battle_relics.reset()
 	for p: Dictionary in players.values():
 		var body: CharacterBody3D = p.body
 		if is_instance_valid(body):
@@ -160,6 +174,7 @@ func _reset() -> void:
 	known_enemies.clear()
 	corpse_ids.clear()
 	event_history.clear()
+	major_events.clear()
 	event_serial = 0
 	guest_event_serial = -1
 	snapshot_serial = 0
@@ -226,9 +241,11 @@ func set_player_build(seat: int, build: Dictionary) -> void:
 	p.build = build.duplicate(true)
 	p.evolution = clampi(int(build.get("evolution", 0)), 0, 2)
 	p.awakened = bool(build.get("awakened", false))
-	p.max_hp = maxf(1.0, float(p.base.get("max_hp", 300.0)) * _mod(p, "health") + float(p.growth) * 4.0)
+	p.max_hp = _p_max_health(p)
 	p.hp = float(p.max_hp) * ratio
 	_update_scale(p)
+	if battle_relics != null:
+		battle_relics.set_build(seat, build)
 
 func set_wave(index: int) -> void:
 	if not authoritative:
@@ -278,7 +295,7 @@ func handle_input(seat: int, data: Dictionary) -> void:
 	p.move = Vector2(move).limit_length(1.0) if enabled else Vector2.ZERO
 	p.aim_yaw = wrapf(float(yaw), -PI, PI)
 	p.pitch = clampf(float(pitch), -1.13, 1.13)
-	p.held = int(held) & 3 if enabled else 0
+	p.held = int(held) & 7 if enabled else 0
 	var counters: Dictionary = p.counters
 	for action: String in ACTIONS:
 		var next: Variant = data.get(action, counters[action])
@@ -364,8 +381,12 @@ func on_enemy_killed(enemy: Node3D, killer_id: int) -> void:
 		corpse_ids.erase(corpse_ids.keys()[0])
 	var location: Vector3 = enemy.global_position
 	var burning: bool = false
+	var reason: String = ""
 	if known_enemies.has(unique):
-		burning = float(known_enemies[unique].get("burn_until", -1.0)) >= clock
+		var last: Dictionary = known_enemies[unique]
+		burning = float(last.get("burn_until", -1.0)) >= clock
+		var direct: Variant = last.get("active_context", null)
+		reason = str(direct) if direct is String else str(last.get("burn_context", ""))
 		known_enemies.erase(unique)
 	corpses.append(location)
 	if corpses.size() > 28:
@@ -382,12 +403,14 @@ func on_enemy_killed(enemy: Node3D, killer_id: int) -> void:
 			_spawn_minion(killer_id, location, "skeleton", 24.0, 17.0, 1.0)
 		if str(p.boss) == "drakar" and float(p.growth) < 26.0:
 			p.growth += 1.0
-			p.max_hp += 4.0
-			p.hp += 4.0
+			p.growth_hp += 4.0
+			p.max_hp = _p_max_health(p)
+			p.hp = minf(float(p.max_hp), float(p.hp) + 4.0)
 			_update_scale(p)
-		if (burning and str(p.boss) == "vulkan") or bool(p.build.get("death_burst", false)):
-			_queue(0.09, {"op": "burst", "seat": killer_id, "position": location, "radius": 4.0,
-				"damage": 20.0 * _mod(p, "damage"), "knockback": 5.3, "status": "burn", "element": "fire"})
+		if reason.is_empty() and ((burning and str(p.boss) == "vulkan") or bool(p.build.get("death_burst", false))):
+			_relic_burst(0.09, killer_id, location, 4.0, 20.0 * _mod(p, "damage"), "burn", "fire", 5.3, "innate")
+		if battle_relics != null:
+			battle_relics.on_kill(self, killer_id, location, reason)
 	enemy_defeated.emit(enemy, killer_id)
 
 func _physics_process(delta: float) -> void:
@@ -409,6 +432,8 @@ func _step(delta: float) -> void:
 	_update_revives(delta)
 	if pair_armed >= 0 and clock >= pair_deadline:
 		pair_armed = -1
+	if battle_relics != null:
+		battle_relics.step(self, delta)
 	_process_schedule()
 	_process_projectiles(delta)
 	_process_minions(delta)
@@ -426,8 +451,18 @@ func _step_player(seat: int, delta: float) -> void:
 	var on_ground: bool = body.is_on_floor() or body.global_position.y <= 0.07
 	var movement: Vector2 = p.move
 	if not bool(p.down) and bool(p.connected):
-		if p.has("aim_yaw") and clock >= float(p.dash_until):
-			p.yaw = lerp_angle(float(p.yaw), float(p.aim_yaw), 1.0 - exp(-25.0 * delta))
+		if clock >= float(p.dash_until):
+			var target_yaw: float = float(p.get("aim_yaw", p.yaw))
+			var busy: bool = clock < float(p.pose_until) and str(p.pose) in ["attack_1", "attack_2", "attack_3", "special", "cast", "ultimate", "transform"]
+			if bool(p.reviving) and players.has(1 - seat):
+				var mate: Vector3 = players[1 - seat].pos
+				var to_partner: Vector3 = mate - Vector3(p.pos)
+				target_yaw = atan2(to_partner.x, to_partner.z)
+			elif busy:
+				target_yaw = float(p.yaw)
+			elif movement.length_squared() > 0.032:
+				target_yaw = atan2(movement.x, movement.y)
+			p.yaw = lerp_angle(float(p.yaw), target_yaw, 1.0 - exp(-19.0 * delta))
 		var actions: Dictionary = p.buffer
 		if float(actions.get("pair", -1.0)) >= clock:
 			_request_pair(seat)
@@ -450,6 +485,10 @@ func _step_player(seat: int, delta: float) -> void:
 	var fly: bool = float(p.flight_until) > clock
 	var dash: bool = float(p.dash_until) > clock
 	var pace: float = float(p.base.get("move_speed", 8.0)) * _mod(p, "move")
+	var run_floor: float = pace * 0.68
+	p.pace = pace
+	if (int(p.held) & 4) != 0:
+		pace *= 0.48
 	if float(p.slow_until) > clock:
 		pace *= 0.61
 	if bool(p.reviving):
@@ -503,7 +542,7 @@ func _step_player(seat: int, delta: float) -> void:
 			p.pose = "hurt"
 		elif not (body.is_on_floor() or pos.y <= 0.08):
 			p.pose = "jump"
-		elif float(p.speed) > pace * 0.69:
+		elif float(p.speed) > run_floor:
 			p.pose = "run"
 		elif float(p.speed) > 0.35:
 			p.pose = "walk"
@@ -642,6 +681,7 @@ func _pair_burst(delay: float, seat: int, at: Vector3, radius: float, damage: fl
 
 func _pair_meteor(delay: float, seat: int, at: Vector3, radius: float, power: float, element: String) -> void:
 	_emit("warning", seat, at, {"radius": radius, "element": element, "duration": delay})
+	_queue(maxf(0.02, delay - 0.26), {"op": "meteor_visual", "seat": seat, "position": at, "radius": radius, "element": element, "duration": minf(delay, 0.26)})
 	_queue(delay, {"op": "meteor", "seat": seat, "position": _ground(at), "radius": radius, "damage": power,
 		"knockback": 10.4, "status": _phase_status(element), "element": element})
 
@@ -870,7 +910,7 @@ func _process_schedule() -> void:
 				if players.has(int(cast.seat)) and not bool(players[int(cast.seat)].down) and bool(players[int(cast.seat)].connected):
 					_resolve_ability(cast)
 			"burst":
-				_burst(cast.seat, cast.position, cast.radius, cast.damage, cast.status, cast.knockback, cast.element)
+				_burst(cast.seat, cast.position, cast.radius, cast.damage, cast.status, cast.knockback, cast.element, true, str(cast.get("source", "")))
 			"lunge":
 				var p: Dictionary = players[int(cast.seat)]
 				if not bool(p.down):
@@ -880,8 +920,9 @@ func _process_schedule() -> void:
 					cast.status, 9.0, cast.element, 13, "synergy")
 			"chain":
 				_chain(cast.seat, cast.position, cast.direction, cast.range, cast.spacing, cast.damage, cast.status, cast.knockback, cast.element, cast.count)
+			"meteor_visual":
+				_emit("meteor_visual", cast.seat, cast.position, {"radius": cast.radius, "element": cast.element, "duration": cast.duration})
 			"meteor":
-				_emit("beam", cast.seat, Vector3(cast.position) + Vector3(-2.4, 12.0, 1.8), {"end": cast.position, "element": cast.element, "width": 1.38})
 				_burst(cast.seat, cast.position, cast.radius, cast.damage, cast.status, cast.knockback, cast.element)
 			"breath":
 				var p: Dictionary = players[int(cast.seat)]
@@ -929,7 +970,12 @@ func _resolve_ability(cast: Dictionary) -> void:
 				hit_limit += 1
 			var gate: float = maxf(11.0, float(cast.speed))
 			var origin: Vector3 = center + heading * 1.02 + Vector3.UP * (1.0 if style == "fire_wave" else 1.95)
-			_start_projectile(seat, origin, heading, maxf(reach, 4.0), gate, radius, power, status, knock, element, hit_limit, style)
+			var visible_origin: Vector3 = origin
+			if style != "fire_wave":
+				visible_origin = p.rig.socket_position("Cast" if style != "boulder" else "Hand_R", origin)
+				var excess: Vector3 = visible_origin - origin
+				visible_origin = origin + excess.limit_length(3.0 * minf(2.1, float(p.scale)))
+			_start_projectile(seat, origin, heading, maxf(reach, 4.0), gate, radius, power, status, knock, element, hit_limit, style, visible_origin)
 			if bool(cast.get("spark", false)):
 				_chain(seat, center, heading, reach, 7.0, power * 0.82, "shock", knock + 1.0, element, 3)
 		"leap_blast", "slime_leap", "flight":
@@ -949,7 +995,7 @@ func _resolve_ability(cast: Dictionary) -> void:
 				radius = maxf(radius, 22.0)
 			if style == "tornado":
 				status = "shock"
-			_emit("warning", seat, focal, {"radius": radius, "element": element, "duration": cadence * float(pulses)})
+			_emit("field", seat, focal, {"radius": radius, "element": element, "duration": cadence * float(pulses), "style": style})
 			for index: int in range(pulses):
 				_queue(float(index) * cadence, {"op": "burst", "seat": seat, "position": focal, "radius": radius,
 					"damage": power if index == 0 else power * 0.68, "status": status, "element": element, "knockback": knock if index == 0 else knock * 0.42})
@@ -961,8 +1007,10 @@ func _resolve_ability(cast: Dictionary) -> void:
 				var angle: float = index * 2.39996
 				var sector := Vector3(sin(angle), 0, cos(angle)) * (0.0 if index == 0 else (2.6 + 1.1 * float(index % 3)))
 				var point: Vector3 = _bounded(focal + sector)
-				_emit("warning", seat, point, {"radius": radius, "element": element, "duration": delay * index + 0.38})
-				_queue(delay * float(index) + 0.34, {"op": "meteor", "seat": seat, "position": point, "radius": radius,
+				var landing_time: float = delay * float(index) + 0.34
+				_emit("warning", seat, point, {"radius": radius, "element": element, "duration": landing_time})
+				_queue(maxf(0.02, landing_time - 0.26), {"op": "meteor_visual", "seat": seat, "position": point, "radius": radius, "element": element, "duration": minf(landing_time, 0.26)})
+				_queue(landing_time, {"op": "meteor", "seat": seat, "position": point, "radius": radius,
 					"damage": power if index == 0 else power * 0.63, "status": "burn", "element": element, "knockback": knock})
 		"drain", "chain":
 			var reached: float = _chain(seat, center, heading, reach, maxf(4.2, radius), power, _status(status if not status.is_empty() else ("mark" if style == "drain" else "shock")), knock, element, count + targets + (1 if phase >= 2 else 0))
@@ -1047,10 +1095,12 @@ func _resolve_ability(cast: Dictionary) -> void:
 				var eaten: float = _hit_enemy(enemy, seat, center, maxf(hp + 3, power) if finisher else power * 0.57, knock, "acid", element)
 				heal_player(seat, eaten * (0.46 if finisher else 0.18))
 				if alive_before and not _enemy_alive(enemy) and finisher:
-					p.growth = minf(20.0, float(p.growth) + 1.0)
-					p.max_hp += 3.0
-					p.hp = minf(float(p.max_hp), float(p.hp) + 3.0)
-					_update_scale(p)
+					if float(p.growth) < 20.0:
+						p.growth += 1.0
+						p.growth_hp += 3.0
+						p.max_hp = _p_max_health(p)
+						p.hp = minf(float(p.max_hp), float(p.hp) + 3.0)
+						_update_scale(p)
 		_:
 			_burst(seat, center, radius, power, status, knock, element)
 	var repeat_chance: float = clampf(float(p.build.get("double_cast", 0.0)), 0.0, 0.48)
@@ -1066,7 +1116,7 @@ func _duet_partner_fire(seat: int) -> bool:
 
 func _start_projectile(seat: int, center: Vector3, direction: Vector3, reach: float, speed: float,
 		radius: float, damage: float, status: String, knockback: float, element: String,
-		hits: int, style: String) -> void:
+		hits: int, style: String, visual: Vector3 = Vector3.INF) -> void:
 	shot_serial += 1
 	var projectile: Dictionary = {"id": shot_serial, "seat": seat, "position": center, "direction": direction,
 		"range": reach, "speed": speed, "radius": radius, "damage": damage, "status": status,
@@ -1076,7 +1126,7 @@ func _start_projectile(seat: int, center: Vector3, direction: Vector3, reach: fl
 		_emit("projectile_end", int(old.seat), Vector3(old.position), {"projectile": old.id})
 	projectiles.append(projectile)
 	_emit("projectile", seat, center, {"direction": direction, "element": element, "range": reach,
-		"speed": speed, "radius": radius, "projectile": shot_serial, "style": style})
+		"speed": speed, "radius": radius, "projectile": shot_serial, "style": style, "visual": visual if visual.is_finite() else center})
 
 func _process_projectiles(delta: float) -> void:
 	if projectiles.is_empty():
@@ -1127,13 +1177,13 @@ func _process_projectiles(delta: float) -> void:
 			_emit("projectile_end", shot.seat, next, {"projectile": shot.id, "element": shot.element})
 			projectiles.remove_at(index)
 
-func _burst(seat: int, center: Vector3, radius: float, strength: float, status: String, force: float, element: String, draw: bool = true) -> void:
+func _burst(seat: int, center: Vector3, radius: float, strength: float, status: String, force: float, element: String, draw: bool = true, source: String = "") -> void:
 	if draw:
 		_emit("pulse", seat, center, {"radius": radius, "element": element})
 	for enemy: Node3D in _query_enemies(center, radius):
 		var distance: float = _flat(enemy.global_position - center).length()
 		var falloff: float = lerpf(1.0, 0.68, clampf(distance / maxf(0.5, radius), 0.0, 1.0))
-		_hit_enemy(enemy, seat, center, strength * falloff, force * falloff, status, element)
+		_hit_enemy(enemy, seat, center, strength * falloff, force * falloff, status, element, source)
 	if strength >= 11.5:
 		_damage_terrain(seat, center, radius, strength)
 
@@ -1225,7 +1275,7 @@ func _bind_enemy(enemy: Node3D) -> Dictionary:
 			enemy.connect("killed", on_enemy_killed)
 	return known_enemies[id]
 
-func _hit_enemy(enemy: Node3D, seat: int, origin: Vector3, power: float, force: float, status: String, element: String) -> float:
+func _hit_enemy(enemy: Node3D, seat: int, origin: Vector3, power: float, force: float, status: String, element: String, source: String = "") -> float:
 	if not _enemy_alive(enemy) or not players.has(seat) or power <= 0.0:
 		return 0.0
 	var p: Dictionary = players[seat]
@@ -1239,17 +1289,24 @@ func _hit_enemy(enemy: Node3D, seat: int, origin: Vector3, power: float, force: 
 		power *= 1.0 + (1.0 - float(p.hp) / maxf(1.0, float(p.max_hp))) * berserk
 	if status.is_empty() and bool(p.build.get("frost_heart", false)):
 		status = "slow"
+	if battle_relics != null and source.is_empty():
+		status = battle_relics.hit_status(self, seat, status)
 	var before: float = _enemy_health(enemy)
 	var enemy_at: Vector3 = enemy.global_position
 	var earlier_burn: float = float(current.burn_until)
+	var earlier_reason: String = str(current.get("burn_context", ""))
+	current.active_context = source
 	if status == "burn":
 		current.burn_until = clock + 2.52
+		current.burn_context = source
 	var success: Variant = enemy.call("receive_hit", power, origin, force, seat, status)
+	current.erase("active_context")
 	if typeof(success) == TYPE_BOOL and not bool(success):
 		current.burn_until = earlier_burn
+		current.burn_context = earlier_reason
 		return 0.0
 	var reacted: bool = false
-	if element != str(current.element) and clock < float(current.element_until) and int(current.element_seat) != seat:
+	if source.is_empty() and element != str(current.element) and clock < float(current.element_until) and int(current.element_seat) != seat:
 		var duo: Array = [element, str(current.element)]
 		if (duo.has("fire") and duo.has("storm")) or (duo.has("acid") and duo.has("fire")) or (duo.has("stone") and duo.has("storm")):
 			reacted = true
@@ -1263,7 +1320,9 @@ func _hit_enemy(enemy: Node3D, seat: int, origin: Vector3, power: float, force: 
 		dealt = minf(before, power)
 	if dealt > 0.0:
 		p.stats.damage += dealt
-		_emit("hit", seat, enemy_at, {"amount": dealt, "damage": dealt, "critical": critical, "element": element})
+		var entity: Variant = enemy.get("entity_id")
+		var target_id: int = int(entity) if typeof(entity) == TYPE_INT else enemy.get_instance_id()
+		_emit("hit", seat, enemy_at, {"amount": dealt, "damage": dealt, "critical": critical, "element": element, "target": target_id})
 		var vamp: float = clampf(float(p.build.get("lifesteal", 0.0)), 0.0, 0.32)
 		if vamp > 0.0:
 			if float(p.get("vamp_window", -1.0)) <= clock:
@@ -1272,23 +1331,89 @@ func _hit_enemy(enemy: Node3D, seat: int, origin: Vector3, power: float, force: 
 			var limit: float = maxf(2.0, float(p.max_hp) * 0.07) - float(p.get("vamp_used", 0.0))
 			p.vamp_used = float(p.get("vamp_used", 0.0)) + heal_player(seat, minf(dealt * vamp, limit))
 	if not enemy.has_signal("killed") and not _enemy_alive(enemy):
+		current.active_context = source
 		on_enemy_killed(enemy, seat)
+		current.erase("active_context")
 	return dealt
 
-func _spawn_minion(seat: int, at: Vector3, kind: String, life: float, power: float, radius: float) -> void:
-	var owned: int = 0
-	for member: Dictionary in minions:
-		if int(member.seat) == seat:
-			owned += 1
-	if owned >= 11 or minions.size() >= 22:
-		for index: int in range(minions.size()):
-			if int(minions[index].seat) == seat:
-				minions.remove_at(index)
-				break
+func _p_max_health(p: Dictionary) -> float:
+	return maxf(1.0, float(p.base.get("max_hp", 300.0)) * _mod(p, "health") + float(p.growth_hp) + float(p.relic_hp))
+
+func _relic_growth(seat: int, hp: float) -> void:
+	if not authoritative or not players.has(seat) or not is_finite(hp) or hp <= 0.0:
+		return
+	var p: Dictionary = players[seat]
+	var ratio: float = float(p.hp) / maxf(1.0, float(p.max_hp))
+	p.relic_hp = minf(float(p.base.get("max_hp", 300.0)) * 1.52, float(p.relic_hp) + hp)
+	p.max_hp = _p_max_health(p)
+	p.hp = float(p.max_hp) * ratio
+
+func _relic_pull(center: Vector3, radius: float, force: float) -> void:
+	if not authoritative or not center.is_finite() or not is_finite(radius) or not is_finite(force) or radius <= 0.0 or force <= 0.0:
+		return
+	for target: Node3D in _query_enemies(center, minf(28.0, radius)):
+		var gap: Vector3 = _flat(target.global_position - center)
+		if target.has_method("receive_impulse") and gap.length_squared() > 0.45:
+			target.call("receive_impulse", target.global_position + gap.normalized() * 1.4, minf(11.0, force))
+
+func _relic_burst(delay: float, seat: int, center: Vector3, radius: float, damage: float, status: String, element: String,
+		force: float, source: String = "relic") -> void:
+	if not authoritative or not players.has(seat) or not center.is_finite() or not is_finite(radius) or not is_finite(damage) or not is_finite(force):
+		return
+	_queue(clampf(delay, 0.0, 3.0), {"op": "burst", "seat": seat, "position": _ground(center), "radius": clampf(radius, 0.1, 36.0),
+		"damage": maxf(0.0, damage), "knockback": clampf(force, 0.0, 20.0), "status": status, "element": element,
+		"source": source if not source.is_empty() else "relic"})
+
+func structure_heal(seat: int, amount: float, center: Vector3) -> float:
+	if not authoritative or not enabled or wipe or not center.is_finite() or not players.has(seat) or not bool(players[seat].connected):
+		return 0.0
+	var recovered: float = heal_player(seat, amount)
+	if recovered >= 1.0:
+		var p: Dictionary = players[seat]
+		_emit("beam", seat, center + Vector3.UP * 1.1, {"end": Vector3(p.pos) + Vector3.UP * 1.3, "element": "bone", "width": 0.34})
+	return recovered
+
+func structure_summon(seat: int, center: Vector3, elite: bool, level: int) -> bool:
+	if not authoritative or not enabled or wipe or not center.is_finite() or not players.has(seat) or not bool(players[seat].connected):
+		return false
+	var site := Vector2i(roundi(center.x * 4.0), roundi(center.z * 4.0))
+	var world_limit: int = 0
+	var local_limit: int = 0
+	for minion: Dictionary in minions:
+		if minion.has("structure"):
+			world_limit += 1
+			if minion.structure == site:
+				local_limit += 1
+	if world_limit >= MAX_STRUCTURE_MINIONS or local_limit >= 2 or minions.size() >= MAX_MINIONS:
+		return false
+	var rank: int = clampi(level, 1, 5)
+	var location: Vector3 = _bounded(center + Vector3(1.09 if local_limit == 0 else -1.09, 0.0, 0.56))
+	_spawn_minion(seat, location, "portal_guard" if elite else "barrack_goblin",
+		(28.0 if elite else 23.0) + rank * 2.8, (21.0 if elite else 11.0) + rank * (4.2 if elite else 2.7),
+		2.17 if elite else 1.61, site)
+	_emit("summon", seat, location, {"radius": 2.9 if elite else 2.3, "element": "bone" if elite else "acid", "structure": true})
+	return true
+
+func _spawn_minion(seat: int, at: Vector3, kind: String, life: float, power: float, radius: float, structure: Variant = null) -> void:
+	if structure == null:
+		var owned: int = 0
+		for member: Dictionary in minions:
+			if int(member.seat) == seat and not member.has("structure"):
+				owned += 1
+		if owned >= MAX_HERO_MINIONS / 2 or minions.size() >= MAX_MINIONS:
+			for index: int in range(minions.size()):
+				if int(minions[index].seat) == seat and not minions[index].has("structure"):
+					minions.remove_at(index)
+					break
+	if minions.size() >= MAX_MINIONS:
+		return
 	summon_serial += 1
-	minions.append({"id": summon_serial, "seat": seat, "pos": Vector3(at.x, 0.0, at.z),
+	var item: Dictionary = {"id": summon_serial, "seat": seat, "pos": Vector3(at.x, 0.0, at.z),
 		"kind": kind, "yaw": 0.0, "until": clock + clampf(life, 3.0, 90.0), "next_hit": clock + 0.45,
-		"target": null, "scan": 0.0, "power": power, "radius": radius, "moving": false, "strike": 0})
+		"target": null, "scan": 0.0, "power": power, "radius": radius, "moving": false, "strike": 0}
+	if structure != null:
+		item.structure = structure
+	minions.append(item)
 
 func _process_minions(delta: float) -> void:
 	for index: int in range(minions.size() - 1, -1, -1):
@@ -1396,16 +1521,21 @@ func _emit(kind: String, seat: int, position: Vector3, extra: Dictionary = {}) -
 	event_serial += 1
 	var event: Dictionary = {"id": event_serial, "kind": kind, "seat": seat, "position": position, "at": clock}
 	event.merge(extra, true)
-	event_history.append(event)
-	if event_history.size() > EVENT_HISTORY:
-		event_history.pop_front()
+	if kind in MAJOR_EVENTS:
+		major_events.append(event)
+		if major_events.size() > 22:
+			major_events.pop_front()
+	else:
+		event_history.append(event)
+		if event_history.size() > EVENT_HISTORY:
+			event_history.pop_front()
 	_present_event(event)
 
 func _present_event(event: Dictionary) -> void:
 	var p: Dictionary = players.get(my_seat, {})
 	var current: Vector3 = p.get("pos", Vector3.ZERO)
 	if is_instance_valid(effects):
-		effects.play_event(event, my_seat, current)
+		effects.play_event(event, my_seat, current, maxf(0.0, clock - float(event.get("at", clock))))
 	if str(event.kind) == "player_hit" and players.has(int(event.seat)):
 		var who: Dictionary = players[event.seat]
 		who.rig.flash()
@@ -1427,7 +1557,8 @@ func _export_player(p: Dictionary) -> Dictionary:
 		"connected": p.connected, "cooldowns": cooldowns, "cooldown_seconds": seconds, "revive_progress": p.revive_progress,
 		"reviving": p.reviving, "invulnerable": (float(p.inv_until) > clock) if authoritative else bool(p.get("invulnerable", false)), "stats": p.stats.duplicate(),
 		"speed": p.speed, "pose": p.pose, "pose_token": p.pose_token, "pose_age": maxf(0.0, clock - float(p.pose_clock)),
-		"pose_duration": p.pose_duration, "pose_impact": p.pose_impact, "motion": p.motion_serial, "input_seq": p.input_seq}
+		"pose_duration": p.pose_duration, "pose_impact": p.pose_impact, "motion": p.motion_serial, "input_seq": p.input_seq,
+		"pace": float(p.get("pace", p.base.get("move_speed", 8.0)))}
 
 func snapshot() -> Dictionary:
 	var all: Dictionary = {}
@@ -1440,10 +1571,18 @@ func snapshot() -> Dictionary:
 		owned[minion.seat] = int(owned.get(minion.seat, 0)) + 1
 		summons.append({"id": minion.id, "seat": minion.seat, "kind": minion.kind, "pos": minion.pos,
 			"yaw": minion.yaw, "moving": minion.moving, "strike": minion.strike})
+	var send: Array[Dictionary] = []
+	for old: Dictionary in event_history:
+		if clock - float(old.at) <= 0.90:
+			send.append(old)
+	for cue: Dictionary in major_events:
+		if clock - float(cue.at) <= 1.18:
+			send.append(cue)
+	send.sort_custom(func(a: Dictionary, b: Dictionary) -> bool: return int(a.id) < int(b.id))
 	snapshot_serial += 1
 	return {"t": clock, "sequence": snapshot_serial, "players": all, "destruction": destruction,
 		"pair_ready": _can_pair(), "pair_armed": pair_armed, "pair_window": maxf(0.0, pair_deadline - clock) if pair_armed >= 0 else 0.0,
-		"events": event_history.duplicate(true), "event_serial": event_serial,
+		"events": send.duplicate(true), "event_serial": event_serial,
 		"minions": summons, "minion_counts": owned, "all_down": wipe, "running": enabled}
 
 func apply_snapshot(state: Dictionary) -> void:
@@ -1473,7 +1612,7 @@ func apply_snapshot(state: Dictionary) -> void:
 			continue
 		var p: Dictionary = players[seat]
 		for key: String in ["pos", "yaw", "hp", "max_hp", "phase", "scale", "evolution", "awakened", "down", "connected",
-				"revive_progress", "reviving", "speed", "pose", "stats", "input_seq", "pose_token", "pose_duration", "pose_impact", "pose_age", "invulnerable"]:
+				"revive_progress", "reviving", "speed", "pose", "stats", "input_seq", "pose_token", "pose_duration", "pose_impact", "pose_age", "invulnerable", "pace"]:
 			if incoming.has(key):
 				p[key] = incoming[key]
 		p.motion_serial = int(incoming.get("motion", 0))
@@ -1483,7 +1622,7 @@ func apply_snapshot(state: Dictionary) -> void:
 	if summons is Array:
 		minions.clear()
 		for m: Variant in summons:
-			if m is Dictionary and m.get("pos") is Vector3 and minions.size() < 23:
+			if m is Dictionary and m.get("pos") is Vector3 and minions.size() < MAX_MINIONS:
 				minions.append(m.duplicate())
 	if guest_event_serial < 0:
 		guest_event_serial = int(state.get("event_serial", 0))
@@ -1506,26 +1645,49 @@ func _render_bosses(delta: float) -> void:
 		var rig: Node3D = p.rig
 		var velocity: float = p.speed
 		var yaw: float = p.yaw
+		var render_state: Dictionary = p
 		if not authoritative:
 			var target: Vector3 = p.pos
-			var gap: float = body.global_position.distance_to(target)
+			var snapped: bool = body.global_position.distance_to(target) > 4.6 or int(p.seen_motion) != int(p.motion_serial)
 			var previous: Vector3 = body.global_position
-			if gap > 4.6 or int(p.seen_motion) != int(p.motion_serial):
+			var motion: Vector2 = _local_movement() if seat == my_seat and enabled and input_enabled and not bool(p.down) and not bool(p.reviving) else Vector2.ZERO
+			var running_pose: bool = str(p.pose) in ["idle", "walk", "run"]
+			if not snapped and seat == my_seat and running_pose and motion.length_squared() > 0.02:
+				target = _preview_position(p, motion)
+			if snapped:
 				body.global_position = target
 				p.seen_motion = p.motion_serial
 			else:
-				body.global_position = body.global_position.lerp(target, 1.0 - exp(-(19.0 if seat == my_seat else 15.0) * delta))
+				body.global_position = body.global_position.lerp(target, 1.0 - exp(-(22.0 if seat == my_seat else 15.0) * delta))
 			p.visual_yaw = lerp_angle(float(p.visual_yaw), yaw, 1.0 - exp(-19.0 * delta))
 			yaw = p.visual_yaw
-			if seat == my_seat and str(p.pose) in ["idle", "walk", "run"]:
-				yaw = lerp_angle(yaw, camera_yaw, 0.70)
-			velocity = maxf(float(p.speed) * 0.59, _flat(body.global_position - previous).length() / maxf(0.002, delta))
+			if seat == my_seat and running_pose and enabled and input_enabled:
+				yaw = lerp_angle(yaw, atan2(motion.x, motion.y) if motion.length_squared() > 0.035 else camera_yaw, 0.53)
+			velocity = maxf(float(p.speed) * 0.49, _flat(body.global_position - previous).length() / maxf(0.002, delta) if not snapped else 0.0)
+			if seat == my_seat and running_pose and String(p.pose) == "idle" and not snapped and motion.length_squared() > 0.035 and velocity > 0.6:
+				render_state = p.duplicate()
+				render_state.pose = "walk" if velocity < 5.7 or Input.is_action_pressed("bb_walk") else "run"
 		rig.rotation.y = yaw
 		p.visual_time = clock
 		if authoritative:
 			p.pose_age = maxf(0.0, clock - float(p.pose_clock))
 			p.invulnerable = float(p.inv_until) > clock
-		rig.paint(delta, p, minf(velocity, 17.0))
+		rig.paint(delta, render_state, minf(velocity, 17.0))
+
+func _preview_position(p: Dictionary, intent: Vector2) -> Vector3:
+	# Cosmetic prediction only; every hit, camera cue, revive and retarget test reads p.pos.
+	# Avoid foot-stutter waiting for one ENet acknowledgement, but never lead past a wall.
+	var confirmed: Vector3 = p.pos
+	var world_dir := Vector3(intent.x, 0, intent.y)
+	var step_age: float = clampf(float(sample_seq - int(p.input_seq)) * 0.041 + sample_time * 0.7, 0.023, 0.125)
+	var walk_scale: float = 0.48 if Input.is_action_pressed("bb_walk") else 1.0
+	var advance: float = minf(GUEST_LEAD_CAP, float(p.get("pace", 8.0)) * step_age * walk_scale)
+	var bound: Vector3 = _bounded(confirmed + world_dir * advance)
+	var side: Vector3 = world_dir.normalized().cross(Vector3.UP) * clampf(float(p.base.get("physical_radius", 0.9)) * 0.82, 0.40, 1.0)
+	for offset: Vector3 in [Vector3.UP * 1.0, side + Vector3.UP * 0.61, -side + Vector3.UP * 0.61]:
+		if not _ray(confirmed + offset, bound + offset).is_empty():
+			return confirmed
+	return bound
 
 func _paint_minions(delta: float) -> void:
 	if DisplayServer.get_name() == "headless":
@@ -1581,6 +1743,12 @@ func _make_summon(kind: String) -> Node3D:
 	elif kind == "storm_wisp":
 		body_tint = Color("#639ccc")
 		magic = Color("#bbeeff")
+	elif kind == "barrack_goblin":
+		body_tint = Color("#627245")
+		magic = Color("#b1d768")
+	elif kind == "portal_guard":
+		body_tint = Color("#a6b3de")
+		magic = Color("#ae83ff")
 	var matte := StandardMaterial3D.new()
 	matte.albedo_color = body_tint
 	matte.roughness = 0.76
@@ -1610,8 +1778,13 @@ func _make_summon(kind: String) -> Node3D:
 		root.set_meta("limbs", limbs)
 		if kind == "titan":
 			figure.scale = Vector3.ONE * 2.68
-		elif kind == "elite_skeleton":
+		elif kind in ["elite_skeleton", "portal_guard"]:
 			figure.scale = Vector3.ONE * 1.31
+		elif kind == "barrack_goblin":
+			figure.scale = Vector3(1.12, 0.83, 1.07)
+			for side: float in [-1.0, 1.0]:
+				var ear_pos := Vector3(side * 0.35, 2.00, 0.02)
+				_figure_mesh(figure, ear_pos, Vector3(0.38, 0.16, 0.19), matte, true)
 	return root
 
 func _figure_mesh(parent: Node3D, at: Vector3, size: Vector3, material: StandardMaterial3D, round_shape: bool = false) -> void:
@@ -1694,7 +1867,7 @@ func _update_camera(delta: float) -> void:
 
 func _register_controls() -> void:
 	var keyboard: Dictionary = {"left": KEY_A, "right": KEY_D, "forward": KEY_W, "back": KEY_S,
-		"q": KEY_Q, "e": KEY_E, "ultimate": KEY_R, "dash": KEY_SHIFT, "jump": KEY_SPACE, "pair": KEY_T, "revive": KEY_F}
+		"q": KEY_Q, "e": KEY_E, "ultimate": KEY_R, "dash": KEY_SHIFT, "jump": KEY_SPACE, "pair": KEY_T, "revive": KEY_F, "walk": KEY_CTRL}
 	for key: Variant in keyboard:
 		var action := StringName("bb_" + str(key))
 		if not InputMap.has_action(action):
@@ -1748,18 +1921,25 @@ func _sample_intent(delta: float) -> void:
 	sample_time = fposmod(sample_time, 0.041)
 	_send_intent()
 
-func _send_intent() -> void:
-	sample_seq += 1
-	var move: Vector2 = Input.get_vector("bb_left", "bb_right", "bb_back", "bb_forward") if input_enabled else Vector2.ZERO
+func _local_movement() -> Vector2:
+	if not input_enabled or not InputMap.has_action("bb_left"):
+		return Vector2.ZERO
+	var move: Vector2 = Input.get_vector("bb_left", "bb_right", "bb_back", "bb_forward")
 	var forward := Vector2(sin(camera_yaw), cos(camera_yaw))
 	var right := Vector2(-forward.y, forward.x)
+	return forward * move.y + right * move.x
+
+func _send_intent() -> void:
+	sample_seq += 1
 	var held: int = 0
 	if input_enabled and Input.mouse_mode == Input.MOUSE_MODE_CAPTURED:
 		if Input.is_action_pressed("bb_revive"):
 			held |= 1
 		if Input.is_action_pressed("bb_primary"):
 			held |= 2
-	var data: Dictionary = {"seq": sample_seq, "move": forward * move.y + right * move.x,
+		if Input.is_action_pressed("bb_walk"):
+			held |= 4
+	var data: Dictionary = {"seq": sample_seq, "move": _local_movement(),
 		"yaw": camera_yaw, "pitch": camera_pitch, "held": held}
 	data.merge(sample_counters)
 	input_sample.emit(data)

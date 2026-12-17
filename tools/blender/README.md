@@ -9,7 +9,7 @@ the exported assets are glTF/Godot Y-up/+Z forward with the sole near Y=0.
 
 ```sh
 blender -b --python-exit-code 2 -t 2 -P tools/blender/build_bosses.py -- \
-  --actors vulkan,mortis,gromm,zevron --forms both
+  --actors vulkan,mortis,gromm,zevron,drakar,glups --forms both
 python3 tools/blender/check_glb.py assets/actors/*.glb
 godot4 --headless --path . --script tools/blender/check_godot.gd
 ```
@@ -48,3 +48,49 @@ walk/run have loop mode 0; set Godot `Animation.LOOP_LINEAR` for locomotion.
 Gromm and Zevron share the rig naming contract but have their own geometry,
 materials, gesture vocabulary, contact beats, and expanded silhouettes. Their
 selection is independently gated by the game until their kits are verified.
+
+Drakar and Glups use separate skeletons while retaining the same runtime names.
+Drakar has independently animated front/rear legs, jaw, tail, and wings; casting
+origin follows the jaw. The planted foot gait measures 3.79/6.60 m/s. Glups has
+a squash-and-stretch footless gait (3.63/6.99 m/s nominals), independent eyes,
+side lobes, and an evolved crown on its own joint. Keyed jumps and locomotion
+bounce move the skinned body only; the world-facing origin remains fixed.
+
+The 320×320 portrait cutouts are original Cycles renders of the same actual
+base models. Rebuild `assets/actors/portraits/*.webp` with Blender and
+ImageMagick (WebP support):
+
+```sh
+blender -b --python-exit-code 2 -t 3 -P tools/blender/build_portraits.py --
+```
+
+## Citadel enemies
+
+Five original fantasy enemy costumes use a separate 23-joint light rig
+and seven in-place clips, exported to `assets/models/enemies/{kind}.glb`.
+The king's costume has a ceremonial staff; his crown and the captain's crest
+extend above the approximate physical gameplay height. Throwing/spell origins,
+hit decisions, and capsule dimensions remain entirely in the game.
+
+```sh
+blender -b --python-exit-code 2 -t 3 -P tools/blender/build_legion.py --
+python3 tools/blender/check_legion.py assets/models/enemies/*.glb
+godot4 --headless --path . --script tools/blender/check_legion.gd
+```
+
+`--source` saves editable Blender files and `--preview` writes studio renders.
+Authored contact offset in either `cast` or `attack_1` and actual measured
+planted-foot backward travel in Godot (world forward is +Z):
+
+| Visual | Contact (s) | Walk (m/s) | Run (m/s) |
+| --- | ---: | ---: | ---: |
+| swordsman | 0.633 | 1.685 | 4.254 |
+| shieldbearer | 0.767 | 1.799 | 3.498 |
+| archer | 0.900 | 1.628 | 3.973 |
+| captain | 1.100 | 1.978 | 4.161 |
+| king | 1.433 | 2.330 | 4.118 |
+
+The source timeline runs at 30 fps and the GLB export samples spaced two frames
+apart. In Godot configure
+`idle`, `walk`, `run` to loop; the other actions play once. Imported planted
+foot height drift across a stance is below 3 cm for all five models.

@@ -7,6 +7,10 @@ class Target extends Node3D:
 	var max_hp: float = 240.0
 	var blows: int = 0
 	var status: String
+	var impulse_origin: Vector3 = Vector3.ZERO
+	func receive_impulse(origin: Vector3, force: float) -> bool:
+		impulse_origin = origin if force > 0 else Vector3.ZERO
+		return force > 0.0
 	func is_alive() -> bool:
 		return hp > 0.0
 	func receive_hit(damage: float, _from: Vector3, _knock: float, seat: int, effect: String) -> bool:
@@ -18,6 +22,23 @@ class Target extends Node3D:
 		if hp <= 0.0:
 			killed.emit(self, seat)
 		return true
+
+class RelicHooks extends RefCounted:
+	var ticks: int = 0
+	var seats: Array[int] = []
+	var sources: Array[String] = []
+	func reset() -> void:
+		ticks = 0
+		seats.clear()
+		sources.clear()
+	func set_build(seat: int, _stats: Dictionary) -> void:
+		seats.append(seat)
+	func step(_world: Node3D, _dt: float) -> void:
+		ticks += 1
+	func on_kill(_world: Node3D, _seat: int, _at: Vector3, source: String) -> void:
+		sources.append(source)
+	func hit_status(_world: Node3D, _seat: int, prior: String) -> String:
+		return "slow" if prior.is_empty() else prior
 
 var host: Node3D
 var guest: Node3D
@@ -169,6 +190,35 @@ func _run() -> void:
 	_send(1, "primary")
 	await _frames(6)
 	_check(seen.count("cast") == start + 1, "new seat input works immediately after reconnect")
+	_check(not guest.structure_summon(0, Vector3.ZERO, false, 1) and guest.structure_heal(0, 35, Vector3.ZERO) == 0, "guest cannot run building helpers")
+	_check(host.structure_summon(0, Vector3.ZERO, false, 1) and host.structure_summon(1, Vector3.ZERO, true, 2), "shared workshop site can support two friendly units")
+	_check(not host.structure_summon(0, Vector3.ZERO, false, 5), "same workshop site is capped independent of owner")
+	_check(host.structure_summon(0, Vector3(6,0,0), false, 1) and host.structure_summon(0, Vector3(6,0,0), false, 1), "second workshop site has independent cap")
+	_check(host.structure_summon(0, Vector3(-6,0,0), true, 4) and host.structure_summon(0, Vector3(-6,0,0), true, 4) and not host.structure_summon(0, Vector3(-9,0,0), true, 5), "team workshop cap and pad restrictions")
+	var healed: float = host.structure_heal(0, 18.0, Vector3.ZERO)
+	_check(healed > 0.0 and healed <= 18.0001, "workshop healer credits only actual host recovery")
+	var relics := RelicHooks.new()
+	host.battle_relics = relics
+	host.set_player_build(0, {"damage": 1.2, "health": 1.3})
+	_check(relics.seats == [0], "build observer installs relics only through authority")
+	var h: Dictionary = host.boss_stats(0)
+	var past: float = float(h.hp) / float(h.max_hp)
+	host._relic_growth(0, 21.0)
+	var now: Dictionary = host.boss_stats(0)
+	_check(float(now.max_hp) > float(h.max_hp) and is_equal_approx(float(now.hp) / float(now.max_hp), past), "health relic grows max HP without inventing a heal")
+	var from := Vector3(14,0,-10)
+	var sacrificed := _target(from + Vector3(1.7,0,0), 20.0)
+	host._relic_pull(from, 5.0, 4.0)
+	_check(sacrificed.impulse_origin.x > sacrificed.global_position.x, "pull pushes toward the well but never through a wall")
+	_check(float(host._hit_enemy(sacrificed, 0, from, 5.0, 0.0, "", "fire")) > 0.0 and sacrificed.status == "slow", "actual eligible hits consult on-hit relic modifiers")
+	host._relic_burst(0.03, 0, sacrificed.global_position, 2.5, 38.0, "burn", "fire", 2.0, "relic")
+	await _frames(5)
+	_check(not sacrificed.is_alive() and relics.sources == ["relic"], "lethal relic splash has explicit nonrecursive source")
+	_check(relics.ticks > 0, "integrated combat ticks relic effects")
+	var live_ticks: int = relics.ticks
+	host.set_active(false)
+	await _frames(9)
+	_check(relics.ticks == live_ticks, "leaving battle pauses the relic cooldown")
 	print("Combat smoke: %d passed; %d failed (host simulation, two bosses, staged hits, snapshot playback, phase gates, revival, joint attack)." % [checks - failed, failed])
 	quit(1 if failed > 0 else 0)
 

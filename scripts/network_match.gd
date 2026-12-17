@@ -4,6 +4,8 @@ extends Node3D
 
 const HostRun = preload("res://scripts/run_host.gd")
 const Cues = preload("res://scripts/wave_cues.gd")
+const Workshop = preload("res://scripts/citadel/workshop.gd")
+const WorkshopView = preload("res://scripts/citadel/workshop_view.gd")
 const COMBAT_PATH := "res://scripts/combat/combat_world.gd"
 const ENEMY_PATH := "res://enemies/enemy_agent.gd"
 const ARENA_PATH := "res://arena/stronghold.tscn"
@@ -30,6 +32,9 @@ var opponents: Dictionary = {}
 var _fallen: Dictionary = {}
 var _support_id := 1_000_000_000
 var _arena: Node3D
+var _workshop: Workshop
+var _workshop_view: Node3D
+var _last_order: Dictionary = {}
 var ghosts: Dictionary = {}
 var seat_online := {0: true, 1: true}
 var _received_snapshot := -1
@@ -46,6 +51,7 @@ var _configured := false
 var _input_modal := false
 var _battle_active := false
 var _preferences: Dictionary = {}
+var _public_builds: Dictionary = {}
 
 func with_room(link: Node, params: Dictionary) -> Node3D:
 	lan = link
@@ -66,6 +72,14 @@ func _ready() -> void:
 		_fail("В этой промежуточной сборке бой пока недоступен.")
 		return
 	_build_arena()
+	_workshop_view = WorkshopView.new()
+	_workshop_view.name = "KeepWorkshop"
+	add_child(_workshop_view)
+	if authority:
+		_workshop = Workshop.new()
+		var marked: Variant = _call_if(_arena, &"build_spots")
+		if marked is Array:
+			_workshop.set_sites(marked)
 	enemy_space = Node3D.new()
 	enemy_space.name = "Enemies"
 	add_child(enemy_space)
@@ -214,8 +228,11 @@ func _input_modal_changed(blocked: bool) -> void:
 func apply_preferences(settings: Dictionary) -> void:
 	_preferences = settings.duplicate()
 	if is_instance_valid(combat):
-		combat.set("camera_sensitivity", 0.00275 * clampf(float(settings.get("camera_sensitivity", 1.0)), 0.30, 2.30))
-		_call_if(combat, &"set_camera_shake_enabled", [bool(settings.get("shake", true))])
+		var sensitivity := 0.00275 * clampf(float(settings.get("camera_sensitivity", 1.0)), 0.30, 2.30)
+		if combat.has_method("set_camera_settings"):
+			combat.call("set_camera_settings", sensitivity, not bool(settings.get("shake", true)), bool(settings.get("damage_numbers", true)))
+		else:
+			combat.set("camera_sensitivity", sensitivity)
 	_call_if(audio, &"set_mix", [
 		clampf(float(settings.get("master_volume", 0.8)), 0.0, 1.0),
 		clampf(float(settings.get("music_volume", 0.65)), 0.0, 1.0),
@@ -249,6 +266,7 @@ func _physics_process(delta: float) -> void:
 			var enemy: Node3D = opponents[key]
 			if is_instance_valid(enemy):
 				enemy.call("step_host", delta)
+	_step_workshop(delta, connected and run.director.phase in ["wave", "endless"])
 	run.advance(delta, opponents.size(), connected)
 	if connected:
 		for packet: Dictionary in _cue_retention:
@@ -279,8 +297,13 @@ func _publish_snapshot() -> void:
 		"seq": _snapshot_id, "wave": chart, "waves": chart, "combat": player_data, "players": player_data.get("players", {}),
 		"enemies": visible, "connected": seat_online.duplicate(), "cues": battle_cues,
 		"phase": chart.get("phase", "idle"), "team_gold": chart.get("team_gold", 0),
-		"economy": {"gold": chart.get("team_gold", 0), "buildings": [], "catalog": []},
+		"economy": {
+			"gold": chart.get("team_gold", 0), "team_gold": chart.get("team_gold", 0),
+			"buildings": _workshop.offers() if _workshop != null else [],
+			"last_order": _last_order.duplicate(true),
+		},
 		"arena": arena_frame if arena_frame is Dictionary else {},
+		"builds": _public_builds.duplicate(true),
 	}
 	lan.call("publish_snapshot", frame)
 
@@ -293,6 +316,9 @@ func _receive_snapshot(frame: Dictionary) -> void:
 	var phase := String(chart.get("phase", "idle"))
 	var battle: Dictionary = frame.get("combat", {})
 	var connected: Dictionary = frame.get("connected", {})
+	var economy: Dictionary = frame.get("economy", {})
+	if is_instance_valid(_workshop_view):
+		_workshop_view.call("apply_offers", economy.get("buildings", []))
 	if not authority:
 		combat.call("apply_snapshot", battle)
 		_call_if(_arena, &"apply_snapshot", [frame.get("arena", {})])
@@ -364,12 +390,22 @@ func _enemy_event(event: Dictionary) -> void:
 			_queue_cue(event)
 		"enemy_phase":
 			_call_if(audio, &"play", ["phase_up"])
+		"enemy_attack":
+			if _workshop != null:
+				var strikes: Dictionary = event.get("telegraph", {})
+				var broken: Array[String] = _workshop.damage_from(strikes)
+				if not broken.is_empty() and run != null:
+					for index: int in [0,1]:
+						_push_build(index, run.build_for(index))
+					_last_order = {"broken": broken, "id": "", "level": 0}
 		_:
 			pass # The actor's replicated footprint draws actual enemy telegraphs, not generic circles.
 
 func _on_wave_event(event: Dictionary) -> void:
 	match String(event.get("type", "")):
 		"wave_started":
+			if _workshop != null:
+				_workshop.begin_wave()
 			_call_if(combat, &"begin_wave", [int(event.get("wave", 1))])
 			_call_if(_arena, &"set_encounter", [int(event.get("milestone", 0))])
 			_set_combat_active(bool(seat_online[1]))
@@ -482,10 +518,18 @@ func _combat_event(event: Dictionary) -> void:
 				run.tally(int(event.get("seat", -1)), "healing", float(event.get("amount", 0.0)))
 
 func _push_build(seat: int, stats: Dictionary) -> void:
+	var effective := _workshop.with_auras(stats) if _workshop != null else stats
+	_public_builds[seat] = {
+		"picks": int(stats.get("picks", 0)),
+		"form_name": String(stats.get("form_name", "")),
+		"resonances": (stats.get("resonances", []) as Array).duplicate(true),
+		"active_boon": stats.get("active_boon", {}),
+		"variants": (stats.get("variants", {}) as Dictionary).duplicate(true),
+	}
 	if combat.has_method("apply_build"):
-		combat.call("apply_build", seat, stats)
+		combat.call("apply_build", seat, effective)
 	else:
-		_call_if(combat, &"set_player_build", [seat, stats])
+		_call_if(combat, &"set_player_build", [seat, effective])
 
 func _publish_offer(seat: int, offer: Dictionary) -> void:
 	if offer.is_empty() or not String(offer.get("chosen_id", "")).is_empty():
@@ -497,8 +541,80 @@ func _choose(seat: int, offer_id: String, card_id: String) -> void:
 	if authority and run != null:
 		run.choose(seat, offer_id, card_id)
 
-func _action(_seat: int, _kind: String, _data: Dictionary) -> void:
-	pass
+func _action(seat: int, kind: String, data: Dictionary) -> void:
+	if not authority or run == null or _workshop == null or kind != "build":
+		return
+	if not data.get("id") is String or not data.get("level") is int or not data.get("cost") is int:
+		return
+	var order := _workshop.buy(String(data["id"]), int(data["level"]), int(data["cost"]),
+		run.team_gold, run.director.phase == "break", seat)
+	if not bool(order.get("ok", false)):
+		return
+	run.team_gold -= int(order["paid"])
+	_last_order = order
+	_last_order["seat"] = seat
+	for index: int in [0,1]:
+		_push_build(index, run.build_for(index))
+	_snapshot_wait = 0.0
+
+func _step_workshop(delta: float, active: bool) -> void:
+	if _workshop == null:
+		return
+	for effect: Dictionary in _workshop.advance(delta, active):
+		var center: Vector3 = effect["pos"]
+		match String(effect["type"]):
+			"gold":
+				run.team_gold = mini(HostRun.MAX_GOLD, run.team_gold + int(effect["amount"]))
+			"minion", "elite":
+				if bool(_call_if(combat, &"structure_summon", [int(effect["seat"]), center, effect["type"] == "elite", int(effect["level"])])):
+					_queue_cue({"type":"structure_help","pos":center,"radius":1.8,"duration":0.55})
+			"heal":
+				_altar(effect, center)
+			"bolt", "burn":
+				_workshop_attack(effect, center)
+
+func _altar(effect: Dictionary, where: Vector3) -> void:
+	var targets: Variant = _call_if(combat, &"get_targets")
+	if not targets is Array:
+		return
+	var target := -1
+	var missing := 0.0
+	for info: Dictionary in targets:
+		var point: Variant = info.get("position", info.get("pos"))
+		if not point is Vector3 or not bool(info.get("alive", true)) or where.distance_to(point) > float(effect["radius"]):
+			continue
+		var lost := float(info.get("max_hp", 0.0)) - float(info.get("hp", 0.0))
+		if lost > missing:
+			missing = lost
+			target = int(info.get("id", -1))
+	if target >= 0:
+		var restored: Variant = _call_if(combat, &"structure_heal", [target, float(effect["amount"]), where])
+		if restored != null and float(restored) > 0.0:
+			_queue_cue({"type":"structure_help","pos":where,"radius":2.0,"duration":0.61})
+
+func _workshop_attack(effect: Dictionary, center: Vector3) -> void:
+	var limit := float(effect["radius"])
+	var nearest: Node3D
+	var best: float = limit * limit
+	var burst := String(effect["type"]) == "burn"
+	var count := 0
+	for enemy: Node3D in opponents.values():
+		if not is_instance_valid(enemy) or not bool(enemy.call("is_alive")) or bool(enemy.get("twin_down")):
+			continue
+		var sq := center.distance_squared_to(enemy.global_position)
+		if sq > limit * limit:
+			continue
+		if burst and count < 12:
+			if bool(enemy.call("receive_hit", float(effect["amount"]), center, 0.7, -1, "burn")):
+				count += 1
+		elif not burst and sq < best:
+			best = sq
+			nearest = enemy
+	if not burst and is_instance_valid(nearest):
+		if bool(nearest.call("receive_hit", float(effect["amount"]), center, 0.9, -1, "shock")):
+			_queue_cue({"type":"structure_zap","pos":nearest.global_position,"radius":1.45,"duration":0.42})
+	if burst and count > 0:
+		_queue_cue({"type":"structure_burn","pos":center,"radius":limit,"duration":0.62})
 
 func _run_finished(result: Dictionary) -> void:
 	_set_combat_active(false)

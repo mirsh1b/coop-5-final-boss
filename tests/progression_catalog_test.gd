@@ -24,14 +24,21 @@ func _initialize() -> void:
 			var ability: Dictionary = Catalog.get_ability(id, slot)
 			check(not ability.is_empty() and float(ability.cooldown) > 0.0 and float(ability.range) > 0.0, id + " slot " + slot)
 	check(names == ["vulkan", "mortis", "gromm", "zevron", "drakar", "glups"], "stable roster order")
-	check(Catalog.is_enabled("vulkan") and Catalog.is_enabled("mortis"), "two initial playable bosses")
+	var enabled: Array[String] = []
+	var starters: Array[String] = []
+	for card: Dictionary in Catalog.roster(false):
+		enabled.append(str(card.id))
+		if bool(card.get("starter", false)):
+			starters.append(str(card.id))
+	check(enabled == ["vulkan", "mortis", "gromm", "zevron", "drakar", "glups"], "all six real playable kits")
+	check(starters == ["vulkan", "mortis"], "exactly two immediately selectable starters")
 	var one: Dictionary = Catalog.get_ability("vulkan", "primary")
 	one.damage = 0
 	check(float(Catalog.get_ability("vulkan", "primary").damage) > 0.0, "caller cannot poison source data")
 	check(Catalog.get_character("missing").is_empty(), "invalid ids do not silently grant a hero")
 	check(Catalog.get_ability("vulkan", "missing").is_empty(), "invalid slots are rejected")
 	if failures.is_empty():
-		print("Boss catalog: six stable data definitions, six skills each, two current starters, requested model paths, isolated copies (PASS)")
+		print("Boss catalog: six stable data definitions, six skills each, six implemented and two free starters, requested model paths, isolated copies (PASS)")
 	else:
 		for failure: String in failures:
 			push_error(failure)

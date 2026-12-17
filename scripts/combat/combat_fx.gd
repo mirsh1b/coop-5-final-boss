@@ -3,7 +3,8 @@ extends Node3D
 
 const COLORS := {"fire": Color("#ff873c"), "bone": Color("#75ffd2"), "stone": Color("#ffc272"),
 	"storm": Color("#6dbffd"), "acid": Color("#a4fd58"), "neutral": Color("#f0d6a8"), "pair": Color("#ffdc83")}
-const FX_BUDGET: int = 74
+const FX_BUDGET: int = 108
+const OVERLAY_BUDGET: int = 17
 var items: Array[Dictionary] = []
 var shots: Dictionary = {}
 var enabled: bool = true
@@ -24,7 +25,7 @@ func clear() -> void:
 func color(element: String) -> Color:
 	return COLORS.get(element, COLORS["neutral"])
 
-func play_event(event: Dictionary, slot: int, local_position: Vector3) -> void:
+func play_event(event: Dictionary, slot: int, local_position: Vector3, age: float = 0.0) -> void:
 	if not enabled or DisplayServer.get_name() == "headless":
 		return
 	var at: Vector3 = event.get("position", Vector3.ZERO)
@@ -36,13 +37,24 @@ func play_event(event: Dictionary, slot: int, local_position: Vector3) -> void:
 	match kind:
 		"projectile":
 			var id: int = int(event.get("projectile", -1))
-			var orb := _crystal(at, tone, 0.18 + radius * 0.32)
-			orb.look_at(at + heading, Vector3.UP)
-			var streamer := _crystal(Vector3(0.0, 0.0, 0.62), tone.lightened(0.32), maxf(0.09, radius * 0.15), orb)
-			streamer.scale.z = 4.8
 			var speed: float = float(event.get("speed", 28.0))
 			var lifetime: float = clampf(float(event.get("range", 12.0)) / maxf(speed, 1.0), 0.14, 2.0)
-			_track(orb, lifetime, "projectile", {"velocity": heading * speed, "projectile": id})
+			if age >= lifetime:
+				return
+			var style: String = str(event.get("style", ""))
+			var visible: Vector3 = event.get("visual", at)
+			var trajectory_age: float = minf(1.0, age * 7.0)
+			var current: Vector3 = visible.lerp(at, trajectory_age) + heading * speed * age
+			var orb: Node3D
+			if style == "fire_wave":
+				orb = _wave_shard(current, heading, tone, radius)
+			else:
+				orb = _crystal(current, tone, 0.18 + radius * (0.45 if style == "boulder" else 0.32))
+				orb.look_at(current + heading, Vector3.UP)
+				var streamer := _crystal(Vector3(0.0, 0.0, 0.62), tone.lightened(0.32), maxf(0.09, radius * 0.15), orb)
+				streamer.scale.z = 4.8
+			_track(orb, lifetime - age, "projectile", {"velocity": heading * speed, "steering": (at - visible) * (1.0 - trajectory_age),
+				"projectile": id, "style": style})
 			shots[id] = orb
 		"projectile_end":
 			var orb: Variant = shots.get(int(event.get("projectile", -1)))
@@ -54,7 +66,17 @@ func play_event(event: Dictionary, slot: int, local_position: Vector3) -> void:
 			_slash(at, heading, tone, radius, float(event.get("width", 1.85)), bool(event.get("reverse", false)))
 			_sparks(at + heading * radius * 0.60 + Vector3.UP * 1.8, tone, 9, 3.4)
 		"warning":
-			_ring(at, tone, radius, float(event.get("duration", 0.36)), true)
+			var remaining: float = float(event.get("duration", 0.36)) - age
+			if remaining > 0.05:
+				_ring(at, tone, radius, remaining, true)
+		"field":
+			var remaining: float = float(event.get("duration", 0.5)) - age
+			if remaining > 0.04:
+				_zone(at, tone, radius, remaining, str(event.get("style", "")))
+		"meteor_visual":
+			var falling_for: float = float(event.get("duration", 0.25))
+			if age < falling_for:
+				_meteor(at, tone, radius, falling_for, age)
 		"pulse", "phase", "pair_combo", "revive", "dash":
 			var big: bool = kind == "phase" or kind == "pair_combo"
 			_ring(at, tone, radius, 0.62 if big else 0.36, false)
@@ -70,12 +92,16 @@ func play_event(event: Dictionary, slot: int, local_position: Vector3) -> void:
 				tone = Color("#ffe492")
 			_sparks(at + Vector3.UP * 1.0, tone, 8 if critical else 4, 2.8)
 			if damage_numbers and (kind == "hit" or source == slot) and local_position.distance_to(at) < 32.0:
-				_number(at, float(event.get("amount", 0.0)), tone if critical else Color("#fff7dc"), critical)
+				_number(at, float(event.get("amount", 0.0)), tone if critical else Color("#fff7dc"), critical,
+					int(event.get("target", -1 if kind == "hit" else -9 - source)))
 		"down":
 			_ring(at, Color("#f2869f"), 3.6, 0.66, false)
 			_glyph_beacon(at, Color("#ea7892"), 1.4, 0.76)
 		"kill":
 			_sparks(at + Vector3.UP * 0.35, tone, 5, 2.4)
+		"heal":
+			if source == slot and float(event.get("amount", 0.0)) >= 2.0:
+				_number(at + Vector3.UP * 0.2, float(event.amount), Color("#9beccd"), false, -11 - source, true)
 		"cast":
 			if str(event.get("slot", "")) != "primary":
 				_ring(at, tone, minf(radius, 3.8), 0.30, true)
@@ -88,7 +114,7 @@ func play_event(event: Dictionary, slot: int, local_position: Vector3) -> void:
 	match kind:
 		"phase", "pair_combo":
 			if local_position.distance_to(at) < radius + 14.0:
-				shake = maxf(shake, 0.48 if kind == "phase" else 0.69)
+				shake = maxf(shake, 0.41 if kind == "phase" else 0.57)
 		"hit", "slash", "player_hit":
 			if source == slot:
 				shake = maxf(shake, 0.14 if kind != "player_hit" else 0.27)
@@ -131,7 +157,20 @@ func _process(delta: float) -> void:
 				item.velocity += Vector3.DOWN * 11.0 * delta
 				node.scale = Vector3.ONE * (1.0 - progress * 0.8) * float(item.size)
 			"projectile":
+				var bend: Vector3 = Vector3(item.get("steering", Vector3.ZERO))
+				var correction: Vector3 = bend * minf(1.0, delta * 9.5)
+				node.position += Vector3(item.velocity) * delta + correction
+				item.steering = bend - correction
+			"meteor":
 				node.position += Vector3(item.velocity) * delta
+			"field":
+				var fade: float = clampf((1.0 - progress) * 3.0, 0.0, 1.0) * (0.18 + 0.09 * sin(progress * TAU * 6.0))
+				_fade(item.material, fade)
+				node.rotation.y += delta * 0.20
+			"field_ornament":
+				var fade: float = clampf((1.0 - progress) * 3.0, 0.0, 1.0) * (0.37 + 0.25 * sin(progress * TAU * 4.0))
+				_fade(item.material, fade)
+				node.rotation.y -= delta * 0.34
 			"number":
 				node.position += Vector3(0.0, 1.46 * delta, 0.0)
 				var label := node as Label3D
@@ -167,7 +206,13 @@ func _fade(m: StandardMaterial3D, alpha: float) -> void:
 
 func _track(node: Node3D, lifetime: float, kind: String, data: Dictionary = {}) -> void:
 	if items.size() >= FX_BUDGET:
-		var retired: Dictionary = items.pop_front()
+		var remove: int = 0
+		for index: int in range(items.size()):
+			if str(items[index].kind) in ["spark", "number"]:
+				remove = index
+				break
+		var retired: Dictionary = items[remove]
+		items.remove_at(remove)
 		var old: Node3D = retired.node
 		if is_instance_valid(old):
 			old.queue_free()
@@ -266,11 +311,24 @@ func _glyph_beacon(center: Vector3, tint: Color, radius: float, lifetime: float)
 	var node := _mesh(center + Vector3.UP * 1.8, shape, m)
 	_track(node, lifetime, "beacon", {"material": m})
 
-func _number(at: Vector3, value: float, tint: Color, critical: bool) -> void:
+func _number(at: Vector3, value: float, tint: Color, critical: bool, key: int, healing: bool = false) -> void:
 	if value <= 0.0:
 		return
+	var count: int = 0
+	for index: int in range(items.size() - 1, -1, -1):
+		var entry: Dictionary = items[index]
+		if str(entry.kind) != "number" or not is_instance_valid(entry.node):
+			continue
+		count += 1
+		if key != -1 and int(entry.get("target", -1)) == key and float(entry.age) < 0.23 and bool(entry.get("critical", false)) == critical:
+			entry.value = float(entry.value) + value
+			var previous: Label3D = entry.node
+			previous.text = ("+" if healing else "") + str(roundi(float(entry.value)))
+			return
+	if count >= OVERLAY_BUDGET and not critical:
+		return
 	var label := Label3D.new()
-	label.text = str(roundi(value))
+	label.text = ("+" if healing else "") + str(roundi(value))
 	label.billboard = BaseMaterial3D.BILLBOARD_ENABLED
 	label.font_size = 82 if critical else 64
 	label.outline_size = 12
@@ -280,4 +338,66 @@ func _number(at: Vector3, value: float, tint: Color, critical: bool) -> void:
 	label.no_depth_test = false
 	add_child(label)
 	label.position = at + Vector3(0.32 * sin(at.z), 2.22, 0.28 * cos(at.x))
-	_track(label, 0.72, "number")
+	_track(label, 0.72, "number", {"target": key, "value": value, "critical": critical})
+
+func _wave_shard(at: Vector3, direction: Vector3, tint: Color, radius: float) -> Node3D:
+	var form := Node3D.new()
+	add_child(form)
+	form.position = at
+	form.rotation.y = atan2(direction.x, direction.z)
+	var width: float = clampf(radius, 1.2, 5.9)
+	var m := _material(tint, 0.82, 2.1)
+	for strand: int in range(2):
+		var surf := ImmediateMesh.new()
+		surf.surface_begin(Mesh.PRIMITIVE_TRIANGLE_STRIP)
+		for i: int in range(19):
+			var n: float = float(i) / 18.0
+			var x: float = sin((n - 0.5) * PI) * width
+			var shape: float = sin(n * PI)
+			var z: float = shape * (0.93 if strand == 0 else 0.47) - 0.28 * strand
+			surf.surface_add_vertex(Vector3(x, -0.66 + shape * 0.20, z))
+			surf.surface_add_vertex(Vector3(x, -0.46 + (0.61 if strand == 0 else 0.91) * shape, z - 0.54))
+		surf.surface_end()
+		_mesh(Vector3.ZERO, surf, m if strand == 0 else _material(tint.lightened(0.52), 0.71, 2.2), form)
+	return form
+
+func _zone(at: Vector3, tint: Color, radius: float, lifetime: float, style: String) -> void:
+	var r: float = clampf(radius, 0.24, 39.0)
+	var outer := ImmediateMesh.new()
+	outer.surface_begin(Mesh.PRIMITIVE_TRIANGLE_STRIP)
+	for index: int in range(57):
+		var angle: float = TAU * index / 56.0
+		var spoke := Vector3(sin(angle), 0.0, cos(angle))
+		outer.surface_add_vertex(spoke * r)
+		outer.surface_add_vertex(spoke * r * (0.73 + 0.037 * sin(angle * 12.0)))
+	outer.surface_end()
+	var deep := _material(tint, 0.37, 0.83)
+	var center := Vector3(at.x, 0.074, at.z)
+	_track(_mesh(center, outer, deep), lifetime, "field", {"material": deep})
+	var shapes := ImmediateMesh.new()
+	shapes.surface_begin(Mesh.PRIMITIVE_TRIANGLES)
+	var marks: int = 17
+	for sign: int in range(marks):
+		var angle: float = TAU * sign / float(marks)
+		var spoke := Vector3(sin(angle), 0.0, cos(angle))
+		var side := spoke.rotated(Vector3.UP, PI * 0.5)
+		shapes.surface_add_vertex(spoke * r * 0.97 + side * r * 0.022)
+		shapes.surface_add_vertex(spoke * r * (0.84 if sign % 2 == 0 else 0.89) - side * r * 0.010)
+		shapes.surface_add_vertex(spoke * r * 0.98 - side * r * 0.017)
+	shapes.surface_end()
+	var hot := _material(tint.lightened(0.41), 0.55, 1.58)
+	_track(_mesh(center + Vector3.UP * 0.018, shapes, hot), lifetime, "field_ornament", {"material": hot})
+	if style == "tornado":
+		_glyph_beacon(center, tint, r * 0.74, minf(1.3, lifetime))
+
+func _meteor(at: Vector3, tint: Color, radius: float, duration: float, age: float) -> void:
+	var incoming := Vector3(-2.3, 12.1 + minf(1.9, radius * 0.4), 1.6)
+	var velocity: Vector3 = -incoming / maxf(0.08, duration)
+	var progress: float = clampf(age / maxf(duration, 0.08), 0.0, 1.0)
+	var where: Vector3 = at + incoming * (1.0 - progress)
+	var size: float = clampf(radius * 0.17, 0.57, 1.37)
+	var orb := _crystal(where, tint, size)
+	orb.look_at(where + velocity, Vector3.UP)
+	var trail := _crystal(Vector3(0.0, 0.0, size * 1.55), tint.lightened(0.36), size * 0.49, orb)
+	trail.scale = Vector3(1.0, 1.0, 5.1)
+	_track(orb, maxf(0.04, duration - age), "meteor", {"velocity": velocity})

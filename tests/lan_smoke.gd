@@ -18,12 +18,17 @@ var joined_at := 0
 var sent_input_at := 0
 var sent_drop_marker := false
 var endpoint := ""
+var bind_ip := "127.0.0.1"
+var match_id := ""
+var auto_returned := false
+var partial_visible := false
 
 func _ready() -> void:
 	var args := OS.get_cmdline_user_args()
 	role = args[0]
 	port = int(args[1])
-	endpoint = "127.0.0.1:%d" % port
+	bind_ip = args[2] if args.size() >= 3 else "127.0.0.1"
+	endpoint = "%s:%d" % [bind_ip, port]
 	Lan.connection_status_changed.connect(_status)
 	Lan.lobby_updated.connect(_lobby)
 	Lan.match_started.connect(_match)
@@ -47,7 +52,7 @@ func _begin() -> void:
 		"host":
 			check(Lan.set_draft_unlocks(["draft.ember_ledger"]), "host can equip a known draft pack")
 			check(not Lan.set_draft_unlocks(["draft.ember_ledger", "draft.ember_ledger"]), "duplicate pack rejected")
-			check(Lan.start_host("Ведущий", "vulkan", "quick", 2, "127.0.0.1", port) == OK, "host UDP bind")
+			check(Lan.start_host("Ведущий", "vulkan", "quick", 2, bind_ip, port) == OK, "host UDP bind")
 			check(Lan.configure("quick", 4) == ERR_UNAUTHORIZED and Lan.configure("endless", 2) == ERR_UNAUTHORIZED, "a new profile cannot open locked challenge or mode")
 			check(Lan.set_ready(true), "host can get ready")
 			check(not Lan.request_start(), "host alone cannot start")
@@ -60,6 +65,12 @@ func _begin() -> void:
 		"return":
 			check(Lan.can_reconnect() and Lan.reconnect_address() == endpoint, "persisted seat ticket points to old host")
 			check(Lan.reconnect_last() == OK, "new process reconnects")
+		"new_host":
+			check(Lan.start_host("Другая комната", "vulkan", "quick", 2, bind_ip, port) == OK, "host can reopen the same endpoint")
+			print("FRESH_ROOM_OPEN")
+		"stale":
+			check(Lan.can_reconnect(), "previous ticket is present")
+			check(Lan.reconnect_last() == OK, "try previous seat on the same endpoint")
 		_:
 			check(false, "unknown role")
 
@@ -68,6 +79,14 @@ func _status(status: String, detail: String) -> void:
 		check("прежним игроком" in detail, "stranger not granted reserved seat")
 		print("STRANGER_REJECTED")
 		get_tree().quit(0)
+	elif role == "stale" and status == "rejected":
+		check("Старая комната закрыта" in detail and not Lan.can_reconnect(), "same endpoint with a new host never counts as the same run")
+		print("STALE_TICKET_REJECTED")
+		get_tree().quit(0)
+	elif role == "guest" and status == "match" and "восстановлена" in detail:
+		check(seen_match == 1, "automatic rejoin does not recreate an active scene")
+		auto_returned = true
+		print("AUTO_GUEST_RETURNED")
 	elif status in ["rejected", "unreachable", "error"]:
 		check(false, status + ": " + detail)
 
@@ -105,13 +124,27 @@ func _guest_ready() -> void:
 
 func _start_pair() -> void:
 	check(Lan.request_start(), "both ready start on host")
-	await get_tree().create_timer(0.15).timeout
+	await get_tree().create_timer(.17).timeout
+	_lost_frame_probe()
+	await get_tree().create_timer(.16).timeout
 	var enemies: Array[Dictionary] = []
+	var rng := RandomNumberGenerator.new()
+	rng.seed = 945
 	for i in range(120):
-		enemies.append({"id": i, "position": Vector3(i, 2, -3), "type": "archer", "hp": 14.0})
+		enemies.append({"id": i, "position": Vector3(i, 2, -3), "type": "archer", "hp": 14.0,
+			"action_noise": Vector3(rng.randf(), rng.randf(), rng.randf())})
 	Lan.publish_snapshot({"wave": 12, "clock": 42, "enemies": enemies})
 	check(Lan.publish_offer(0, {"offer_id": "host-only", "wave": 12, "cards": cards("host")}), "host private offer")
 	check(Lan.publish_offer(1, {"offer_id": "guest-only", "wave": 12, "cards": cards("guest")}), "guest private offer")
+
+func _lost_frame_probe() -> void:
+	# Isolated QA deliberately omits the middle chunk, then resumes the real publisher.
+	# The guest must never be shown incomplete state and must recover on the next full frame.
+	var incomplete := var_to_bytes({"wave": -1, "verification": "MISSING_MIDDLE".repeat(180)})
+	var peer := multiplayer.get_peers()[0]
+	Lan.rpc_id(peer, "_snapshot_remote", match_id, 1, 0, incomplete.size(), 0, incomplete.slice(0, 900))
+	Lan.rpc_id(peer, "_snapshot_remote", match_id, 1, 2, incomplete.size(), 0, incomplete.slice(1800, 2700))
+
 
 func cards(prefix: String) -> Array[Dictionary]:
 	return [{"id": prefix + "-1", "name": "I"}, {"id": prefix + "-2", "name": "II"}, {"id": prefix + "-3", "name": "III"}]
@@ -120,7 +153,8 @@ func _match(config: Dictionary) -> void:
 	seen_match += 1
 	check(seen_match == 1, "match is not recreated by retransmit")
 	check(config.mode == "classic" and config.difficulty == 3 and config.players[1].boss == "mortis", "canonical match settings: " + str(config))
-	check(config.match_id.length() > 18, "host provides replay-safe match identifier")
+	match_id = str(config.match_id)
+	check(match_id.length() > 18, "host provides replay-safe match identifier")
 	check(config.players[1].draft_unlocks == ["draft.bone_registry"], "guest draft settings survive fresh process without changing the match")
 	check(config.players[0].draft_unlocks == (["draft.ember_ledger"] if role == "host" else []), "another seat's packs are not exposed to the guest")
 	if role == "guest":
@@ -128,6 +162,9 @@ func _match(config: Dictionary) -> void:
 		joined_at = Time.get_ticks_msec()
 
 func _snap(snapshot: Dictionary) -> void:
+	if snapshot.get("wave") == -1:
+		partial_visible = true
+	check(not partial_visible, "a missing network fragment never changes the game")
 	check(snapshot.clock == 42 and snapshot.wave == 12 and snapshot.enemies.size() == 120, "exact state survives compressed snapshot")
 	if role in ["guest", "return"]:
 		check(snapshot.enemies[119].position == Vector3(119, 2, -3), "large state decodes all Vector3 data")
@@ -168,21 +205,29 @@ func _input_sample(seat: int, input: Dictionary) -> void:
 
 func _action(seat: int, kind: String, data: Dictionary) -> void:
 	check(role == "host" and seat == 1 and kind == "build" and data.id == "tower", "authority receives only the player's action request")
-	seen_action = true
-	print("ACTION_CONFIRMED")
+	if not seen_action:
+		seen_action = true
+		print("ACTION_CONFIRMED")
+		_cut_for_auto_reconnect.call_deferred()
+
+func _cut_for_auto_reconnect() -> void:
+	var ids := multiplayer.get_peers()
+	check(ids.size() == 1, "only the authorized peer is active")
+	(multiplayer.multiplayer_peer as ENetMultiplayerPeer).disconnect_peer(ids[0])
+
 
 func _seat(seat: int, connected: bool) -> void:
 	if role != "host" or seat != 1:
 		return
 	if connected:
 		guest_count += 1
-		if guest_count == 2:
+		if guest_count > 1:
 			check(seen_input and seen_action, "original participant had active transport")
-			print("SAME_SEAT_RETURNED")
+			print("SAME_SEAT_RETURNED ", guest_count)
 	else:
 		check(Lan.is_running() and not Lan.seat_connected(1), "world can pause without closing the run")
 		check(not Lan.release_disconnected_guest(), "can't replace an active run's seat")
-		print("SEAT_RESERVED")
+		print("SEAT_RESERVED ", guest_count)
 
 func _choose() -> void:
 	if chosen:
@@ -190,6 +235,7 @@ func _choose() -> void:
 	chosen = true
 	check(Lan.local_seat() == 1 and seen_match == 1 and seen_snapshot and seen_offer, "new process resumes logical seat, active match and draft")
 	check(Lan.submit_upgrade("guest-only", "guest-2"), "selected the restored personal offer")
+	check(not Lan.submit_upgrade("guest-only", "guest-2"), "pending choice cannot be sent twice before ack")
 
 func _chosen(seat: int, offer_id: String, card_id: String) -> void:
 	check(role == "host" and seat == 1 and offer_id == "guest-only" and card_id == "guest-2" and not chosen, "one validated choice dispatched once")

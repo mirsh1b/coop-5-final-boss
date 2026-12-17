@@ -37,7 +37,13 @@ func _run() -> void:
 		for slot in 8:
 			var p: Vector3 = _stage.spawn_at(lane, slot, 8)
 			_expect(_clear_at(p, 0.64), "large spawn shape clear in every ring lane")
+	var builds: Array[Vector3] = _stage.build_spots()
+	_expect(builds.size() == 6, "six build markers")
+	for position3d in builds:
+		_expect(position3d.y == 0 and _stage.is_clear_ground(position3d, 0.83), "marker clear of destructible geometry")
 	var origin := Vector3(-9, 0, 7)
+	var recover: Vector3 = _stage.recover_spawn_at(origin)
+	_expect(recover != origin and _stage.is_clear_ground(recover), "unexpected reinforcement inside cover gets nearest legal point")
 	_expect(not _clear_at(origin), "physical column cover before destruction")
 	_expect(_stage.damage_at(origin, 0.7, 35).is_empty(), "weak hit not enough to destroy")
 	_expect(_stage.impact_terrain(origin, 0.8, 1.0) == [1], "king strength destroys covered column")

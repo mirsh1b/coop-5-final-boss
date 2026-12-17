@@ -81,6 +81,8 @@
     "bone_registry.quiet",
     "half_throne.rent",
     "half_throne.gate",
+    "ember_ledger.crater_seal",
+    "bone_registry.grave_warden",
     "boon_ember",
     "boon_ironside",
     "boon_haste",
@@ -1178,6 +1180,44 @@
       "add": {
         "armor": 0.11
       }
+    },
+    "ember_ledger.crater_seal": {
+      "id": "ember_ledger.crater_seal",
+      "name": "Печать жерла",
+      "description": "До конца забега ПКМ призывает три ближних огненных пульса вместо дальней волны. Лучше в гуще боя, хуже на дистанции.",
+      "rarity": "rare",
+      "family": "reach",
+      "icon": "МУТАЦИЯ",
+      "max_stacks": 1,
+      "characters": [
+        "vulkan"
+      ],
+      "unlock": "draft.ember_ledger",
+      "variant": "crater_seal",
+      "tags": [
+        "fire",
+        "area",
+        "mutation"
+      ]
+    },
+    "bone_registry.grave_warden": {
+      "id": "bone_registry.grave_warden",
+      "name": "Сторож склепа",
+      "description": "До конца забега Q призывает одного крепкого сторожа с ударом при появлении вместо пятерых скелетов. Для узкой точки, не заслон по всей линии.",
+      "rarity": "rare",
+      "family": "swarm",
+      "icon": "МУТАЦИЯ",
+      "max_stacks": 1,
+      "characters": [
+        "mortis"
+      ],
+      "unlock": "draft.bone_registry",
+      "variant": "grave_warden",
+      "tags": [
+        "summon",
+        "area",
+        "mutation"
+      ]
     }
   }
 }

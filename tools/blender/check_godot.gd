@@ -76,7 +76,8 @@ func _check() -> void:
 			if not player.has_animation(clip):
 				printerr(actor, " missing clip ", clip)
 				failed = true
-		var foot := skeleton.find_bone("Foot.L")
+		var slime: bool = actor.begins_with("glups")
+		var foot := skeleton.find_bone("Body" if slime else "Foot.L")
 		if foot < 0 or not player.has_animation("walk"):
 			failed = true
 		else:
@@ -87,7 +88,19 @@ func _check() -> void:
 			player.advance(0.32)
 			skeleton.force_update_all_bone_transforms()
 			var two := skeleton.get_bone_global_pose(foot).origin
-			if not _stance(actor,player,skeleton,foot,"walk") or not _stance(actor,player,skeleton,foot,"run"):
+			if slime:
+				player.play("run")
+				player.seek(0.05, true)
+				skeleton.force_update_all_bone_transforms()
+				var grounded := skeleton.get_bone_global_pose(foot).origin.y
+				player.seek(0.43, true)
+				skeleton.force_update_all_bone_transforms()
+				var flying := skeleton.get_bone_global_pose(foot).origin.y
+				print("FORGE-HOP ", actor, " root-relative rise=", snappedf(flying-grounded, 0.001))
+				if flying-grounded < 0.27:
+					printerr(actor, " run lacks a squash/hop")
+					failed = true
+			elif not _stance(actor,player,skeleton,foot,"walk") or not _stance(actor,player,skeleton,foot,"run"):
 				printerr(actor, " gait fails planted-contact check")
 				failed = true
 			if one.distance_to(two) < 0.3:

@@ -6,6 +6,7 @@ from math import pi, sin, cos, sqrt
 import bpy
 from mathutils import Vector
 from forge_rig import PoseRig
+from creature_motion import drake_pose,slime_pose
 
 # Seconds, loop. Engineers use these timings for in-place speed matching.
 CLIPS={
@@ -24,6 +25,8 @@ IMPACTS={
  'mortis':{'attack_1':.15,'attack_2':.15,'attack_3':.15,'special':.20,'cast':.24,'ultimate':.50},
  'gromm':{'attack_1':.15,'attack_2':.15,'attack_3':.19,'special':.18,'cast':.18,'ultimate':.19},
  'zevron':{'attack_1':.15,'attack_2':.15,'attack_3':.15,'special':.15,'cast':.15,'ultimate':.40},
+ 'drakar':{'attack_1':.15,'attack_2':.15,'attack_3':.15,'special':.15,'cast':.15,'ultimate':.55},
+ 'glups':{'attack_1':.15,'attack_2':.15,'attack_3':.15,'special':.15,'cast':.15,'ultimate':.25},
 }
 POSE_CONTACT={'attack_1':.52,'attack_2':.52,'attack_3':.58,'special':.62,'cast':.70,'ultimate':.64}
 
@@ -276,7 +279,8 @@ def bake(hum,names=None,step=2):
         frame_indices=set(range(0,end+1,step))|{end}
         if marker is not None:frame_indices|={round(marker*30),round(marker*30)-1}
         for frame in sorted(frame_indices):
-            animation_sample(p,name,timing(hum.key,name,frame/end,end/30))
+            motion={'drakar':drake_pose,'glups':slime_pose}.get(hum.key,animation_sample)
+            motion(p,name,timing(hum.key,name,frame/end,end/30))
             p.key(frame+1)
         # Linear between sampled actions prevents spline overshoot in planted feet.
         for f in a.fcurves:

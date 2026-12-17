@@ -7,6 +7,7 @@ const Catalog = preload("res://enemies/enemy_catalog.gd")
 const Pattern = preload("res://enemies/attack_pattern.gd")
 const Visual = preload("res://enemies/enemy_visual.gd")
 const Warning = preload("res://enemies/enemy_warning.gd")
+const Deploy = preload("res://enemies/deploy_position.gd")
 
 var entity_id: int = 0
 var kind: String = "swordsman"
@@ -222,7 +223,7 @@ func _apply_damage(damage: float, source: int) -> void:
 
 func _enter_phase() -> void:
 	boss_phase += 1
-	_phase_guard = 1.60 if kind == "king" else 0.90
+	_phase_guard = 1.60 if kind in ["king", "captain"] else 0.90
 	_cooldown = 1.33
 	_intent.clear()
 	_intent_time = 0
@@ -242,13 +243,28 @@ func _queue_support(kinds: Array) -> void:
 	_summons.clear()
 	var at := _pos()
 	var dots: Array[Vector3] = []
+	var people := _hero_points()
 	for i in kinds.size():
 		var angle: float = float(i) / float(kinds.size()) * TAU + float(boss_phase) * 0.41
-		var p: Vector3 = Pattern.ground(at + Vector3(sin(angle), 0, cos(angle)) * (3.2 if kind == "king" else 2.8))
-		dots.append(p)
-		_summons.append({"kind": kinds[i], "pos": p, "wave": wave, "group": "escort", "hp_scale": 1.0 + mini(wave, 35) * 0.032, "damage_scale": _damage_scale})
-	_summon_time = 1.55
-	_emit("summon_warning", {"positions": dots, "duration": _summon_time, "label": "Подкрепление"})
+		var desired := at + Vector3(sin(angle), 0, cos(angle)) * (3.2 if kind == "king" else 2.8)
+		var spec: Dictionary = Catalog.get_profile(kinds[i])
+		var resolved: Variant = Deploy.find_open(get_world_3d() if is_inside_tree() else null,
+			desired, float(spec["radius"]) + 0.16, dots, people, true)
+		if not resolved is Vector3:
+			continue
+		dots.append(resolved)
+		_summons.append({"kind": kinds[i], "pos": resolved, "wave": wave, "group": "escort",
+			"hp_scale": 1.0 + mini(wave, 35) * 0.032, "damage_scale": _damage_scale})
+	if not _summons.is_empty():
+		_summon_time = 1.55
+		_emit("summon_warning", {"positions": dots, "duration": _summon_time, "label": "Подкрепление"})
+
+
+func _hero_points() -> Array[Vector3]:
+	var result: Array[Vector3] = []
+	for target in _targets():
+		result.append(target["position"])
+	return result
 
 
 func _other_twin() -> Node3D:

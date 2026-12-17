@@ -86,3 +86,21 @@ drafts keep 9–10.5 seconds so the run is not mostly menus.
 ```sh
 godot4 --headless --fixed-fps 60 --path . -s tests/arena_smoke.gd
 ```
+
+Every third wave may have one announced gameplay modifier. Seeded six-step rotation changes
+golden rewards, gate orientation, spacing, actual shields/healers or the elite itself.
+`wave_started.event` is the complete metadata; `snapshot.event_id/event_label/event_hint` can
+be displayed unobtrusively. It never swaps or hides that wave's milestone opponent. The
+first two waves have no modifier, and the five-wave rehearsal still uses only the starting roster.
+
+`build_spots()` gives six clear XZ points at y=0 for non-blocking workshop visuals.
+`recover_spawn_at(pos,radius)` resolves a decorative obstacle only for exceptional
+reinforcements, not normal gate spawns. If callers adjust a reinforcement, use the same
+resolved points for its warning and spawn. Snapshot `minimum_break_left` reflects
+the shared 4.2-second minimum window even if both upgrade picks arrive immediately.
+
+
+Pacing is combat-paced, not a mandatory timer. Waves use a widening recipe of 10 to 20
+smaller squads, with the same maximum live headcount. A new warning can start early after
+a fast clear, and a wave never ends until its last scheduled squad and living actors are gone.
+Major opponents arrive in the second half, so a great boss kill leaves little generic cleanup.

@@ -26,6 +26,7 @@ const EFFECT_LABELS: Dictionary = {
 	"extra_minions": "Прислужники", "revive_charges": "Возвращения", "double_cast": "Шанс повтора",
 }
 const FRACTIONS: Array[String] = ["armor", "lifesteal", "crit_chance", "double_cast"]
+const SLOT_LABELS: Dictionary = {"primary": "ЛКМ", "special": "ПКМ", "q": "Q", "e": "E", "ultimate": "R", "dash": "Shift"}
 
 var character_id: String
 var _character: Dictionary
@@ -40,6 +41,7 @@ var _boon_after_wave: int = -1
 var _stats_cache: Dictionary = {}
 var _base_stats_cache: Dictionary = {}
 var _recipes: Array[Dictionary] = []
+var _variants: Dictionary = {}
 
 func _init(chosen_character: String = "vulkan") -> void:
 	_character = Catalog.get_character(chosen_character)
@@ -170,6 +172,22 @@ func _temporary_values(values: Dictionary, boost: Dictionary) -> Dictionary:
 			copy[key] = _limit(str(key), float(copy[key]) * float(temporary_mul.get(key, 1.0)) + float(temporary_add.get(key, 0.0)), true)
 	return copy
 
+func _variant_change(upgrade: Dictionary) -> Dictionary:
+	var id: String = str(upgrade.get("variant", ""))
+	if id.is_empty():
+		return {}
+	var alternates: Dictionary = _character.get("alternates", {})
+	var spec: Dictionary = alternates.get(id, {})
+	var slot: String = str(spec.get("slot", ""))
+	if not bool(spec.get("enabled", false)) or not Catalog.SLOTS.has(slot) or _variants.has(slot):
+		return {}
+	var current: Dictionary = Catalog.get_ability(character_id, slot)
+	var after: Dictionary = Catalog.get_ability(character_id, slot, id)
+	if current.is_empty() or after.is_empty() or str(current.get("style", "")) == str(after.get("style", "")):
+		return {}
+	return {"id": id, "slot": slot, "key": str(SLOT_LABELS.get(slot, slot)), "from": str(current.label),
+		"to": str(after.label), "description": str(spec.get("description", ""))}
+
 func can_apply_upgrade(id: String, completed_wave: int = -1) -> bool:
 	return can_apply_definition(Catalog.get_upgrade(id), completed_wave)
 
@@ -190,6 +208,8 @@ func can_apply_definition(upgrade: Dictionary, completed_wave: int = -1) -> bool
 		return _boon.is_empty() or wave > _boon_after_wave
 	if owned_count(id) >= int(upgrade.get("max_stacks", 1)):
 		return false
+	if upgrade.has("variant"):
+		return not _variant_change(upgrade).is_empty()
 	# Do not show a permanent card once all its effective stats have reached their caps.
 	# Compare the true stack solution (not a rounded UI preview) even for mixed trade-offs.
 	var before: Dictionary = _base_values()
@@ -244,7 +264,11 @@ func preview_upgrade(id: String) -> Dictionary:
 	var links: Array[Dictionary] = []
 	if not temporary:
 		links = _links_for_upgrade(id)
-	return {"effect_text": " · ".join(fragments), "effects": effects, "new_resonances": links, "one_wave": temporary}
+	var mutation: Dictionary = _variant_change(upgrade)
+	if not mutation.is_empty():
+		fragments.append("%s: %s → %s" % [mutation.key, mutation.from, mutation.to])
+	return {"effect_text": " · ".join(fragments), "effects": effects, "new_resonances": links,
+		"ability_change": mutation, "one_wave": temporary}
 
 func apply_upgrade(id: String, completed_wave: int = -1) -> bool:
 	var upgrade: Dictionary = Catalog.get_upgrade(id)
@@ -254,6 +278,9 @@ func apply_upgrade(id: String, completed_wave: int = -1) -> bool:
 		_boon = id
 		_boon_after_wave = maxi(_completed_wave, completed_wave)
 	else:
+		var mutation: Dictionary = _variant_change(upgrade)
+		if not mutation.is_empty():
+			_variants[str(mutation.slot)] = str(mutation.id)
 		_owned[id] = owned_count(id) + 1
 	_count += 1
 	_revision += 1
@@ -270,6 +297,7 @@ func snapshot() -> Dictionary:
 	result["evolution"] = _evolution
 	result["stats_revision"] = _revision
 	result["upgrades"] = _owned.duplicate()
+	result["variants"] = _variants.duplicate()
 	var links: Array[Dictionary] = []
 	for recipe: Dictionary in _active_resonances(_owned):
 		links.append(_resonance_label(recipe))

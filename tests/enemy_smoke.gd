@@ -1,6 +1,7 @@
 extends SceneTree
 const Enemy = preload("res://enemies/enemy_agent.gd")
 const Pattern = preload("res://enemies/attack_pattern.gd")
+const Deploy = preload("res://enemies/deploy_position.gd")
 const Plan = preload("res://waves/wave_plan.gd")
 const Director = preload("res://waves/wave_director.gd")
 var _world: Node3D
@@ -67,6 +68,7 @@ func _run() -> void:
 	_test_telegraph()
 	_test_twins()
 	_test_king()
+	await _test_summon_clearance()
 	_test_proxy()
 	_test_endless()
 	print("Enemies: %d checks, %d failures" % [_checks, _errors])
@@ -148,6 +150,40 @@ func _test_king() -> void:
 	_expect(not king.is_alive() and _deaths.size() == 1, "king has finite three-phase clear")
 	_expect(_events.filter(func(e: Dictionary) -> bool: return e["type"] == "terrain_impact").size() >= 2, "visible terrain events on transitions")
 	_expect(_events.filter(func(e: Dictionary) -> bool: return e["type"] == "summon").size() == 2, "both phase summons survive heavy burst")
+	_reset()
+
+
+func _test_summon_clearance() -> void:
+	_player = Vector3(15, 0, 0)
+	var first_point := Vector3(sin(0.82), 0, cos(0.82)) * 3.2
+	var obstacle := StaticBody3D.new()
+	obstacle.collision_layer = 1
+	var collision := CollisionShape3D.new()
+	var box := BoxShape3D.new()
+	box.size = Vector3(2.6, 1.8, 2.6)
+	collision.shape = box
+	obstacle.add_child(collision)
+	_world.add_child(obstacle)
+	obstacle.position = first_point + Vector3.UP * 0.90
+	await physics_frame
+	await physics_frame
+	var king = _create("king", 202)
+	king.receive_hit(9999, Vector3.ZERO, 0, 0)
+	var warnings: Array = _events.filter(func(e: Dictionary) -> bool: return e["type"] == "summon_warning")
+	_expect(warnings.size() == 1 and warnings[0]["positions"].size() == 3, "phase announces 3 usable points even by an obstacle")
+	if warnings.is_empty() or warnings[0]["positions"].size() < 3:
+		_reset()
+		return
+	var points: Array = warnings[0]["positions"]
+	_expect(points[0].distance_to(first_point) > 1.30, "first support has moved to clear floor before warning")
+	_step(king, 19)
+	var summons: Array = _events.filter(func(e: Dictionary) -> bool: return e["type"] == "summon")
+	_expect(summons.size() == 1 and summons[0]["units"].size() == points.size(), "warning and spawn have the same count")
+	if not summons.is_empty():
+		for i in points.size():
+			var live: Vector3 = summons[0]["units"][i]["pos"]
+			_expect(live == points[i], "host does not move an announced spawn")
+			_expect(Deploy.find_open(_world.get_world_3d(), live, 0.59) == live, "summon has direct static clearance")
 	_reset()
 
 

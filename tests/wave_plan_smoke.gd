@@ -18,6 +18,8 @@ func _init() -> void:
 		_run(limit)
 	_failure()
 	_warning_pressure()
+	_events()
+	_workshop_breath()
 	print("Wave clock: %d checks, %d failures" % [passed, failed])
 	quit(1 if failed else 0)
 
@@ -108,3 +110,44 @@ func _warning_pressure() -> void:
 			expect(e["type"] != "spawn", "stale warning is not an unannounced spawn")
 	var again: Array[Dictionary] = d.advance(0.10, cap - 2)
 	expect(again.size() == 1 and again[0]["token"] > first[0]["token"], "fresh rebuilt warning")
+
+func _events() -> void:
+	var known := {}
+	for w in range(1, 31):
+		var result: Dictionary = Plan.make_plan(w, 15, 2, 32)
+		var event: Dictionary = result["event"]
+		expect(event.is_empty() == (w % 3 != 0), "optional modifier every third wave only")
+		if event.is_empty():
+			continue
+		known[event["id"]] = true
+		var regular: Array = (result["batches"] as Array).filter(func(batch: Dictionary) -> bool: return batch["group"] != "legend")
+		var sample: Dictionary = regular[floori(float(regular.size()) * 0.5)]["units"][0]
+		if event["id"] == "gold":
+			expect(regular[0]["units"][0]["gold"], "reward event really spawns a gold foe")
+		elif event["id"] == "opposite_gates":
+			for i in range(1, regular.size()):
+				expect(posmod(int(regular[i]["lane"]) - int(regular[i - 1]["lane"]), 8) == 4, "real alternating entry lanes")
+		elif event["id"] == "cover":
+			expect(sample["kind"] == "shieldbearer" and regular[1]["units"][0]["kind"] == "shieldbearer", "two actual shields supplied")
+		elif event["id"] == "care":
+			expect(sample["kind"] == ("healer" if w >= 6 else "shieldbearer"), "support unit not just a caption")
+		elif event["id"] == "spotlight":
+			expect(sample["elite"], "leader really has elite attributes")
+		elif event["id"] == "quickstep":
+			expect(float(regular[-1]["at"]) < float(result["tempo_target"]), "gameplay interval is shortened")
+	expect(known.size() == Plan.EVENTS.size(), "rotation sees six actual modifiers")
+
+func _workshop_breath() -> void:
+	var d = Director.new()
+	d.configure(5, 2)
+	d.start_run()
+	for i in 400:
+		d.advance(0.20, 0)
+		if d.phase == "break":
+			break
+	expect(d.phase == "break" and d.accept_break() and not d.accept_break(), "both choices create one early-ready signal")
+	for i in 20:
+		d.advance(0.20, 0)
+	expect(d.phase == "break", "workshop is open for four seconds even after early choice")
+	d.advance(0.23, 0)
+	expect(d.phase == "wave" and d.wave == 2, "ready players resume after the minimum shared breath")

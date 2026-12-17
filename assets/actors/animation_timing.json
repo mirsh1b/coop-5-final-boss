@@ -30,5 +30,25 @@
     "special": 0.15,
     "cast": 0.15,
     "ultimate": 0.4
+  },
+  "drakar": {
+    "attack_1": 0.15,
+    "attack_2": 0.15,
+    "attack_3": 0.15,
+    "special": 0.15,
+    "cast": 0.15,
+    "ultimate": 0.55,
+    "walk_speed": 3.79,
+    "run_speed": 6.6
+  },
+  "glups": {
+    "attack_1": 0.15,
+    "attack_2": 0.15,
+    "attack_3": 0.15,
+    "special": 0.15,
+    "cast": 0.15,
+    "ultimate": 0.25,
+    "walk_speed": 3.63,
+    "run_speed": 6.99
   }
 }

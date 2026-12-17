@@ -178,7 +178,29 @@
           "knockback": 0.0
         }
       },
-      "alternates": {}
+      "alternates": {
+        "crater_seal": {
+          "slot": "special",
+          "enabled": true,
+          "description": "Заменяет дальнюю огненную волну на три близких пульса вокруг босса.",
+          "ability": {
+            "style": "lava_ring",
+            "label": "Печать жерла",
+            "damage": 37.0,
+            "cooldown": 7.4,
+            "radius": 6.3,
+            "range": 0.0,
+            "status": "burn",
+            "duration": 2.8,
+            "motion": 0.0,
+            "count": 3,
+            "speed": 0.0,
+            "windup": 0.16,
+            "element": "fire",
+            "knockback": 4.5
+          }
+        }
+      }
     },
     "mortis": {
       "id": "mortis",
@@ -353,7 +375,29 @@
           "knockback": 0.0
         }
       },
-      "alternates": {}
+      "alternates": {
+        "grave_warden": {
+          "slot": "q",
+          "enabled": true,
+          "description": "Заменяет пятерых скелетов одним сторожем, который бьёт по площади при появлении.",
+          "ability": {
+            "style": "titan",
+            "label": "Сторож склепа",
+            "damage": 49.0,
+            "cooldown": 12.0,
+            "radius": 5.2,
+            "range": 9.0,
+            "status": "stun",
+            "duration": 14.0,
+            "motion": 0.0,
+            "count": 1,
+            "speed": 0.0,
+            "windup": 0.33,
+            "element": "bone",
+            "knockback": 5.7
+          }
+        }
+      }
     },
     "gromm": {
       "id": "gromm",
@@ -370,7 +414,7 @@
       "height": 4.8,
       "element": "earth",
       "unlock_cost": 32,
-      "enabled": false,
+      "enabled": true,
       "starter": false,
       "tags": [
         "earth",
@@ -543,7 +587,7 @@
       "height": 4.8,
       "element": "storm",
       "unlock_cost": 48,
-      "enabled": false,
+      "enabled": true,
       "starter": false,
       "tags": [
         "storm",
@@ -719,7 +763,7 @@
       "height": 4.8,
       "element": "fire",
       "unlock_cost": 64,
-      "enabled": false,
+      "enabled": true,
       "starter": false,
       "tags": [
         "fire",
@@ -889,7 +933,7 @@
       "height": 4.8,
       "element": "acid",
       "unlock_cost": 72,
-      "enabled": false,
+      "enabled": true,
       "starter": false,
       "tags": [
         "acid",

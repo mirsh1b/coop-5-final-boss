@@ -17,7 +17,9 @@ from forge_rig import Humanoid
 from forge_actions import bake,CLIPS
 from hero_designs import MAIN,sculpt_palette
 from stone_storm import EXTRA
+from creature_designs import CREATURES
 MAIN.update(EXTRA)
+MAIN.update({key:model for key,(_rig,model) in CREATURES.items()})
 
 
 def allowed(op,kwargs):
@@ -29,7 +31,7 @@ def export_actor(key,evolved,args):
     bpy.ops.wm.read_factory_settings(use_empty=True)
     scene=bpy.context.scene;scene.render.fps=30
     scene.unit_settings.system='METRIC';scene.unit_settings.scale_length=1.0
-    hum=Humanoid(key);rig=hum.build(key.title())
+    hum=CREATURES[key][0]() if key in CREATURES else Humanoid(key);rig=hum.build(key.title())
     f=Forge(sculpt_palette());MAIN[key](f,hum,evolved)
     ob=f.mesh(key.title()+' / forged skin',rig)
     rig['actor_id']=key;rig['evolution']=int(evolved)
@@ -110,6 +112,10 @@ def studio_view(angle,key,evolved):
     else:c.location=(12.0,-2.8,5.6)
     target=(0,.02,2.67 if not evolved else 2.79)
     c.data.ortho_scale=8.45 if not evolved else 9.75
+    if key=='drakar':
+        c.data.ortho_scale=11.6 if not evolved else 12.0;target=(0,.42,2.25)
+    if key=='glups':
+        c.data.ortho_scale=7.8 if not evolved else 8.3;target=(0,.04,2.27)
     look(c,target)
 
 

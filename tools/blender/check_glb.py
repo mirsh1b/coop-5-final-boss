@@ -56,7 +56,10 @@ def check(path):
                 animated.add(key)
         assert len(animated)>=4,(path,name,animated)
         if name in ('walk','run'):
-            assert {'Thigh.L','Thigh.R','Shin.L','Shin.R'}.issubset(animated),(path,name,animated)
+            knees=({'Body','Lobe.L','Lobe.R','Crown'} if path.stem.startswith('glups') else
+                    {'Thigh.L','Thigh.R','Shin.L','Shin.R','RearThigh.L','RearThigh.R'} if path.stem.startswith('drakar') else
+                    {'Thigh.L','Thigh.R','Shin.L','Shin.R'})
+            assert knees.issubset(animated),(path,name,animated)
     return {'actor':path.name,'bytes':path.stat().st_size,'joints':len(joints),'triangles':tri,'vertices':count,
             'animations':len(clips),'materials':len(d['materials']),'rest_floor':round(min(p[1] for p in poses),4),
             'markers':len(markers),'joint_list':joints}

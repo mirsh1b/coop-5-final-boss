@@ -25,6 +25,7 @@ var once: Dictionary = {}
 var aim_yaw := 0.0
 var pressed: Dictionary = {}
 var kind_start: int
+var shop_attempted := false
 
 func _ready() -> void:
 	var argv := OS.get_cmdline_user_args()
@@ -134,6 +135,16 @@ func _frame(state: Dictionary) -> void:
 	var actors: Array = state.get("enemies", [])
 	var boss_map: Dictionary = state.get("players", {})
 	var wave: Dictionary = state.get("wave", {})
+	if role == "host" and not shop_attempted and String(wave.get("phase", "")) == "break":
+		var economy: Dictionary = state.get("economy", {})
+		for building: Dictionary in economy.get("buildings", []):
+			if String(building.get("id", "")) != "tower" or int(economy.get("gold", 0)) < int(building.get("cost", 99)):
+				continue
+			shop_attempted = true
+			var quote := {"id":"tower", "level":int(building["level"]), "cost":int(building["cost"])}
+			check(Lan.submit_action("build", quote), "native lobby action submitted exact tower quote")
+			Lan.submit_action("build", quote)
+			break
 	if not battlefield_seen and not actors.is_empty() and boss_map.size() == 2:
 		battlefield_seen = true
 		check(game.get_node("LanMatch").get_node_or_null("CombatWorld/LocalBossCamera") != null, "actual local 3D camera attached")
@@ -145,6 +156,15 @@ func _frame(state: Dictionary) -> void:
 		if role == "host":
 			var match_node: Variant = game.get_node("LanMatch")
 			check(int(match_node.run.statistics[0]["kills"]) + int(match_node.run.statistics[1]["kills"]) > 0, "actual host combat killed enemies")
+			if OS.get_environment("BB_EXPECT_SHOP") == "1":
+				check(shop_attempted, "earned gold before shopping")
+				var rows: Array = (state.get("economy", {}) as Dictionary).get("buildings", [])
+				var built := false
+				for item: Dictionary in rows:
+					if item.get("id") == "tower":
+						built = int(item.get("level", 0)) == 1
+				check(built, "exact quote spent once, not on a second higher tier")
+				print("ENTRY SHOP QUOTE ONCE")
 			for seat_i: int in [0,1]:
 				var values: Dictionary = match_node.run.build_for(seat_i)
 				check(int(values.get("stats_revision", 0)) >= 1, "each seat received a real build upgrade")

@@ -31,6 +31,15 @@ const CREWS := {
 	"blink": ["Отряд фокусников", "assassin", "banner", "archer", "berserker"],
 	"rabble": ["Упрямый отряд", "berserker", "swordsman", "rider", "shieldbearer"],
 }
+const EVENTS := [
+	{"id": "gold", "label": "Золото на сапогах", "hint": "Первый отряд привёл золотого героя с дополнительной наградой."},
+	{"id": "opposite_gates", "label": "Два звонка", "hint": "Отряды будут выходить из двух противоположных ворот по очереди."},
+	{"id": "quickstep", "label": "Перепутали расписание", "hint": "Промежутки между отрядами короче. Знаки на полу не исчезают."},
+	{"id": "cover", "label": "Щиты в прокате", "hint": "Два отряда привезли щитоносцев вместо первых бойцов."},
+	{"id": "care", "label": "Все с запасной пуговицей", "hint": "В среднем отряде появится поддержка; первым волнам помогает щитоносец."},
+	{"id": "spotlight", "label": "Звезда утренника", "hint": "Один заметный элитный герой ведёт отряд в середине волны."},
+]
+const FIRST_WAVE := ["levy", "levy", "shooters", "shooters", "shield_line", "levy", "shield_line", "shooters", "levy", "shield_line"]
 const CHAPTERS := [
 	["levy", "shooters", "levy", "shield_line"],
 	["embers", "shooters", "chapel", "frost", "shield_line"],
@@ -83,40 +92,76 @@ static func _unit(kind: String, lane: int, slot: int, count: int, wave: int, tie
 	return result
 
 
+static func event_for(wave: int, seed: int) -> Dictionary:
+	if wave < 3 or posmod(wave, 3) != 0:
+		return {}
+	var slot: int = posmod(floori(float(wave) / 3.0) + posmod(seed, EVENTS.size()), EVENTS.size())
+	return (EVENTS[slot] as Dictionary).duplicate(true)
+
+
+static func pace_for(wave: int) -> Dictionary:
+	# Real input smoke found that trained players erase a pack before the next
+	# planned large squad. More small, readable beats fill the time with play.
+	if wave <= 5:
+		return {"groups": [10, 12, 13, 14, 15][maxi(1, wave) - 1],
+			"seconds": [34.0, 40.0, 46.0, 51.0, 56.0][maxi(1, wave) - 1]}
+	if wave <= 10:
+		return {"groups": 18, "seconds": 61.0 + float(wave - 6) * 0.61}
+	if wave <= 20:
+		return {"groups": 19, "seconds": 64.0 + (1.6 if wave % 5 == 0 else 0.0)}
+	return {"groups": 20, "seconds": 64.0 + (2.6 if wave % 5 == 0 else 0.0)}
+
+
 static func make_plan(wave: int, limit: int = 15, difficulty: Variant = "normal", seed: int = 1) -> Dictionary:
 	var n: int = maxi(1, wave)
 	var max_waves := normalize_limit(limit)
 	var tier: Dictionary = DIFFICULTIES[normalize_difficulty(difficulty)]
 	var rng := RandomNumberGenerator.new()
 	rng.seed = posmod(seed, 2147483647) + n * 91493
+	var event: Dictionary = event_for(n, seed)
+	var event_id: String = str(event.get("id", ""))
 	var stage: int = mini(CHAPTERS.size() - 1, floori(float(n - 1) / 5.0))
 	var crews: Array = CHAPTERS[stage]
-	var active: float = 39.0 if n == 1 else (44.0 if n == 2 else 46.0 + minf(11.0, float(n - 3) * 0.48))
+	var pacing: Dictionary = pace_for(n)
+	var active: float = float(pacing["seconds"])
 	var milestone: int = n if ENCOUNTERS.has(n) else 0
 	if n > 30 and posmod(n, 5) == 0:
 		milestone = 5 + 5 * posmod(floori(float(n - 35) / 5.0), 6)
-	if milestone > 0:
-		active = maxf(active, 50.5 + minf(9.5, float(n) * 0.26))
 	var batches: Array[Dictionary] = []
 	var lane: int = rng.randi_range(0, LANES - 1)
-	# The short run has one extra small squad in waves 3–15, not an idle minimum timer.
-	var quick_pressure: int = 1 if max_waves == 15 and n >= 3 and n <= 15 else 0
-	var waves: int = mini(8, 5 + floori(float(n - 1) / 5.0) + quick_pressure)
-	for i in waves:
+	var groups: int = int(pacing["groups"])
+	for i in groups:
 		var key: String = str(crews[posmod(i + n - 1, crews.size())])
 		if n == 1:
-			key = "levy" if i < 2 else ("shooters" if i < 4 else "shield_line")
+			key = FIRST_WAVE[i % FIRST_WAVE.size()]
 		var squad: Array = CREWS[key]
-		var count: int = mini(8, 2 + floori(float(n) / 4.5) + int(i % 3 == 2) + (int(tier["extra"]) if i % 2 == 1 else 0))
+		var count: int = mini(6, 2 + floori(float(n) / 8.5) + int(i % 4 == 2) + (int(tier["extra"]) if i % 2 == 1 else 0))
 		var units: Array[Dictionary] = []
 		for j in count:
-			var special := {"elite": n >= 7 and j == 0 and (n + i) % 4 == 0}
-			units.append(_unit(str(squad[1 + j % 4]), lane, j, count, n, tier, rng, special))
+			var middle: int = floori(float(groups) * 0.5)
+			var first: bool = j == 0
+			var unit: String = str(squad[1 + j % 4])
+			if event_id == "cover" and first and (i == 1 or i == middle):
+				unit = "shieldbearer"
+			if event_id == "care" and first and i == middle:
+				unit = "healer" if n >= 6 else "shieldbearer"
+			var special := {"elite": first and ((n >= 7 and (n + i) % 4 == 0) or (event_id == "spotlight" and i == middle))}
+			if event_id == "gold" and i == 0 and j == 0:
+				special["gold"] = true
+			units.append(_unit(unit, lane, j, count, n, tier, rng, special))
+		var scheduled: float = lerpf(1.38, active, float(i) / float(groups - 1))
+		if event_id == "quickstep":
+			scheduled = 1.38 + (scheduled - 1.38) * 0.91
+		var batch_label: String = str(squad[0])
+		if event_id == "cover" and (i == 1 or i == floori(float(groups) * 0.5)):
+			batch_label = "Усиленные щиты"
+		if event_id == "care" and i == floori(float(groups) * 0.5):
+			batch_label = "Группа с поддержкой"
 		batches.append({
-			"at": lerpf(1.38, active, float(i) / float(waves - 1)), "lane": lane,
-			"group": key, "label": squad[0], "units": units, "lead": 0.90,
+			"at": scheduled, "lane": lane, "group": key,
+			"label": batch_label, "units": units, "lead": 0.90,
 		})
-		lane = posmod(lane + rng.randi_range(2, 5), LANES)
+		lane = posmod(lane + (4 if event_id == "opposite_gates" else rng.randi_range(2, 5)), LANES)
 	var encounter: Array = ENCOUNTERS.get(milestone, [])
 	if not encounter.is_empty():
 		var boss_kinds: Array = encounter[1]
@@ -130,7 +175,10 @@ static func make_plan(wave: int, limit: int = 15, difficulty: Variant = "normal"
 				tag = ["", "Генерал · Щит", "Генерал · Жар", "Генерал · Иней", "Генерал · Знамя"][i]
 			bosses.append(_unit(str(boss_kinds[i]), gate, i, boss_kinds.size(), n, tier, rng,
 				{"legend": true, "encounter": milestone, "boss_slot": i, "label": tag}))
-		batches.append({"at": 11.75, "lane": gate, "group": "legend", "label": encounter[2], "units": bosses, "lead": 1.36})
+		# The named legend leads the latter part of its wave instead of leaving
+		# a long, anticlimactic cleanup after a strong party beats it.
+		var arrival: float = active * (0.78 if milestone in [15, 30] else 0.65)
+		batches.append({"at": arrival + 0.014, "lane": gate, "group": "legend", "label": encounter[2], "units": bosses, "lead": 1.36})
 	batches.sort_custom(func(a: Dictionary, b: Dictionary) -> bool: return float(a["at"]) < float(b["at"]))
 	var total := 0
 	for i in batches.size():
@@ -138,7 +186,7 @@ static func make_plan(wave: int, limit: int = 15, difficulty: Variant = "normal"
 		total += (batches[i]["units"] as Array).size()
 	return {
 		"wave": n, "max_waves": max_waves, "milestone": milestone, "encounter_name": encounter[0] if not encounter.is_empty() else "",
-		"batches": batches, "planned": total, "nominal_active_seconds": active,
+		"batches": batches, "planned": total, "event": event, "tempo_target": active, "nominal_active_seconds": float(batches.back()["at"]),
 		"draft_seconds": 17.0 if n == 1 else (9.0 if max_waves == 5 else (10.0 if max_waves == 15 else 10.5)),
-		"max_alive": mini(36, 12 + floori(float(n) * 0.5) + int(tier["cap"])), "empty_gap": 2.1, "min_between_batches": 0.92,
+		"max_alive": mini(36, 12 + floori(float(n) * 0.5) + int(tier["cap"])), "empty_gap": 2.78, "min_between_batches": 1.07,
 	}

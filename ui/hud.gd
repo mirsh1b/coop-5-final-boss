@@ -58,6 +58,7 @@ var _result: Dictionary = {}
 var _lookup_cache: Dictionary = {}
 var _pending_pick := ""
 var _last_pick := ""
+var _used_default := false
 var _local_seat := 0
 var _chosen_panel := ""
 var _showing_modal := ""
@@ -71,6 +72,8 @@ var _boot_targets := true
 var _event_seen: Dictionary = {}
 var _combo_until := 0
 var _local_reward: Dictionary = {}
+var _shop_pending: Dictionary = {}
+var _stats_widgets: Array[Dictionary] = []
 
 
 func _ready() -> void:
@@ -118,12 +121,15 @@ func start_match(config: Dictionary) -> void:
 	_draft = {}
 	_result = {}
 	_local_reward = {}
+	_shop_pending = {}
+	_stats_widgets.clear()
 	_model = {}
 	_waves = {}
 	_economy = {}
 	_combat = {}
 	_pending_pick = ""
 	_last_pick = ""
+	_used_default = false
 	_chosen_panel = ""
 	_offline = not Lan.seat_connected(1)
 	_boot_targets = true
@@ -153,6 +159,11 @@ func apply_snapshot(snapshot: Dictionary) -> void:
 	_waves = timeline if timeline is Dictionary else snapshot
 	var treasury: Variant = snapshot.get("economy", snapshot)
 	_economy = treasury if treasury is Dictionary else snapshot
+	if not _shop_pending.is_empty():
+		for rule: Variant in buildings():
+			if rule is Dictionary and rule.get("id") == _shop_pending.get("id") and int(rule.get("level", 0)) != int(_shop_pending.get("level", 0)):
+				_shop_pending = {}
+				break
 	_players = _combat.get("players", snapshot.get("players", _players))
 	if not _draft.is_empty() and not _last_pick.is_empty() and int(_waves.get("wave", 0)) > int(_draft.get("wave", 0)):
 		_draft = {}
@@ -171,7 +182,13 @@ func show_offer(offer: Dictionary) -> void:
 	if offer.get("offer_id") != _draft.get("offer_id") or offer.is_empty():
 		_pending_pick = ""
 		_last_pick = ""
+		_used_default = false
 	_draft = offer
+	var selected := str(offer.get("chosen_id", ""))
+	if not selected.is_empty() and _last_pick.is_empty():
+		_used_default = _pending_pick.is_empty()
+		_pending_pick = ""
+		_last_pick = selected
 	if not _draft.is_empty() and not _chosen_panel.is_empty() and _chosen_panel != "leave":
 		_chosen_panel = ""
 	_refresh_modal()
@@ -443,9 +460,7 @@ func _draw_readings() -> void:
 		var spec := _lookup(id)
 		if id != controls.hero:
 			controls.hero = id
-			controls.portrait.ink = Color.from_string(str(spec.get("color", "")), UiSkin.DIM)
-			controls.portrait.element = str(spec.get("element", "fire"))
-			controls.portrait.queue_redraw()
+			controls.portrait.show_boss(spec)
 		controls.nickname.text = str(hero.get("nickname", hero.get("nick", "Ведущий" if seat == 0 else "Напарник")))
 		var hp := maxf(0, float(hero.get("hp", hero.get("max_hp", 1.0))))
 		var cap := maxf(1, float(hero.get("max_hp", 1.0)))
@@ -500,14 +515,21 @@ func _draw_readings() -> void:
 
 	var gold := int(_economy.get("team_gold", _economy.get("gold", _model.get("team_gold", 0))))
 	_gold.text = "%d золота" % gold
-	var build: Dictionary = player.get("build", {})
+	var builds: Dictionary = _model.get("builds", _waves.get("builds", {}))
+	var build: Dictionary = builds.get(_local_seat, builds.get(str(_local_seat), player.get("build", {})))
 	var perks: Variant = player.get("upgrades", build.get("upgrades", []))
-	var boost_count := int(player.get("upgrades_count", perks.size() if perks is Array or perks is Dictionary else 0))
+	var boost_count := int(player.get("upgrades_count", build.get("picks", perks.size() if perks is Array or perks is Dictionary else 0)))
 	_boosts.text = "Усилений: %d" % boost_count
-	var minion_count: Variant = player.get("minion_count", player.get("minions", _combat.get("minion_count", 0)))
+	var counts: Dictionary = _combat.get("minion_counts", {})
+	var minion_count: Variant = counts.get(_local_seat, player.get("minion_count", player.get("minions", _combat.get("minion_count", 0))))
 	if minion_count is Array or minion_count is Dictionary:
 		minion_count = minion_count.size()
 	_minions.text = "%d в бою" % int(minion_count)
+	var theirs := int(counts.get(1 - _local_seat, 0))
+	if theirs > 0:
+		_minions.text += " · союзник %d" % theirs
+	if _showing_modal == "stats":
+		_update_stats_widgets()
 	_build_hint.text = "B · Постройки" if _construction_available() else ""
 	_build_hint.visible = not _build_hint.text.is_empty()
 	_network.text = "" if not _offline else ("Напарник потерял связь" if Lan.is_host() else _connection_detail)
@@ -526,7 +548,9 @@ func _draw_readings() -> void:
 	if bool(player.get("down", false)):
 		_help.text = "Вы пали. Напарник может воскресить вас."
 	elif bool(partner.get("down", false)):
-		var near := (player.get("pos", Vector3.ZERO) as Vector3).distance_to(partner.get("pos", Vector3.INF)) <= 4.8
+		var gap: Vector3 = player.get("pos", Vector3.ZERO) - partner.get("pos", Vector3.INF)
+		var reach := 4.8 + maxf(float(player.get("scale", 1)), float(partner.get("scale", 1))) * .7
+		var near := Vector2(gap.x, gap.z).length() <= reach and absf(gap.y) <= 2.5
 		_help.text = "Удерживайте F, чтобы воскресить напарника" if near else "Подойдите к напарнику и удерживайте F"
 	else:
 		_help.text = "F  Взаимодействие    ·    TAB  Характеристики    ·    ESC  Меню"
@@ -540,6 +564,9 @@ func _process(delta: float) -> void:
 		hero.bar.value = lerpf(float(hero.bar.value), float(hero.target), a)
 	for label: Dictionary in _skills.values():
 		label.bar.value = lerpf(float(label.bar.value), float(label.target), a)
+	if not _shop_pending.is_empty() and Time.get_ticks_msec() >= int(_shop_pending.get("expiry", 0)):
+		_shop_pending = {}
+		_refresh_modal()
 	if _combo_until > 0 and Time.get_ticks_msec() >= _combo_until:
 		_combo_line.hide()
 		_combo_until = 0
@@ -564,8 +591,10 @@ func _panel_name() -> String:
 		return "leave"
 	if _offline:
 		return "lost"
-	if _chosen_panel == "build" and _construction_available() and (_draft.is_empty() or not _last_pick.is_empty()):
-		return "build"
+	if _chosen_panel == "build":
+		if _construction_available():
+			return "build"
+		_chosen_panel = ""
 	if not _draft.is_empty():
 		return "draft"
 	return _chosen_panel
@@ -584,10 +613,12 @@ func _refresh_modal() -> void:
 		"result":
 			identity += str(_result.get("match_id", ""))
 		"build":
-			identity += str(_economy.get("team_gold", _economy.get("gold", 0))) + str(buildings())
+			identity += str(_economy.get("team_gold", _economy.get("gold", 0))) + str(buildings()) + str(_shop_pending.get("id", ""))
 	if identity == _modal_id:
 		return
-	var was_open := not _showing_modal.is_empty()
+	var previous := _showing_modal
+	var scroll_y := _scroll.scroll_vertical
+	var was_open := not previous.is_empty()
 	_showing_modal = next
 	_modal_id = identity
 	var blocks := not next.is_empty()
@@ -607,9 +638,10 @@ func _refresh_modal() -> void:
 		_panel.remove_child(child)
 		child.queue_free()
 	_modal_note = null
+	_stats_widgets.clear()
 	if not blocks:
 		return
-	_scroll.set_deferred("scroll_vertical", 0)
+	_scroll.set_deferred("scroll_vertical", scroll_y if previous == next else 0)
 	match next:
 		"stats": _stats_panel()
 		"draft": _draft_panel()
@@ -618,6 +650,19 @@ func _refresh_modal() -> void:
 		"build": _build_panel()
 		"leave": _leave_panel()
 		_: _pause_panel()
+	if previous != next:
+		_focus_dialog.call_deferred()
+
+
+func _focus_dialog() -> void:
+	if not is_instance_valid(_panel) or not _overlay.visible or not _panel.is_inside_tree():
+		return
+	var nodes := _panel.find_children("*", "Button", true, false)
+	for node: Node in nodes:
+		var button := node as Button
+		if button and button.is_visible_in_tree() and not button.disabled:
+			button.grab_focus()
+			return
 
 
 func _panel_heading(kicker: String, title: String, subtitle: String) -> void:
@@ -627,16 +672,14 @@ func _panel_heading(kicker: String, title: String, subtitle: String) -> void:
 
 
 func _draft_panel() -> void:
-	_panel_heading("ДАР ПОСЛЕ ВОЛНЫ", "Выберите одно улучшение", "Ваш выбор независим. Напарнику показаны его собственные карты.")
+	_panel_heading("ДАР ПОСЛЕ ВОЛНЫ", "Выберите одно улучшение", "Выбор личный. Если время истечёт, игра назначит карту по умолчанию.")
 	if not _last_pick.is_empty():
 		var selected := str(_last_pick)
 		for card: Dictionary in _draft.get("cards", []):
 			if card.get("id") == _last_pick:
 				selected = str(card.get("title", card.get("name", _last_pick)))
 		_panel.add_child(UiSkin.tag(selected, UiSkin.TEAL))
-		_panel.add_child(UiSkin.label("Улучшение получено. Ожидаем напарника и следующую волну.", 17, UiSkin.PAPER, true))
-		if _construction_available():
-			_panel.add_child(UiSkin.button("Постройки [B]", _set_panel.bind("build")))
+		_panel.add_child(UiSkin.label("Время истекло: применена карта по умолчанию." if _used_default else "Улучшение получено. Ожидаем напарника и следующую волну.", 17, UiSkin.PAPER, true))
 	else:
 		var grid := HFlowContainer.new()
 		grid.add_theme_constant_override("h_separation", 9)
@@ -645,6 +688,8 @@ func _draft_panel() -> void:
 		var cards: Array = _draft.get("cards", [])
 		for i in range(mini(3, cards.size())):
 			grid.add_child(_upgrade_card(cards[i], i))
+	if _construction_available():
+		_panel.add_child(UiSkin.button("Постройки [B]", _set_panel.bind("build")))
 	_modal_note = UiSkin.label("", 15, UiSkin.GOLD, true)
 	_panel.add_child(_modal_note)
 	_update_note()
@@ -685,6 +730,9 @@ func _upgrade_card(card: Dictionary, index: int) -> Button:
 	if not res.is_empty():
 		info.add_child(UiSkin.label("Связка: " + str(res[0].get("name", "")), 13, UiSkin.TEAL, true))
 	_style_ignore(margins)
+	margins.minimum_size_changed.connect(func() -> void:
+		if button.is_inside_tree():
+			button.custom_minimum_size.y = maxf(198.0, margins.get_combined_minimum_size().y + 8.0))
 	button.tooltip_text = "%s · %s" % [name.text, str(card.get("description", ""))]
 	return button
 
@@ -715,13 +763,18 @@ func _update_note() -> void:
 			_modal_note.text = "Ведущий подтверждает выбор…"
 		else:
 			_modal_note.text = "Следующая волна через %d с" % ceili(seconds) if seconds > 0 else ("Клавиши 1–3: выбрать карту" if _last_pick.is_empty() else "")
+	elif _showing_modal == "build":
+		var left := ceili(float(_waves.get("seconds_left", 0.0)))
+		_modal_note.text = "Передышка ещё %d с" % left if left > 0 else ""
+		if not _draft.is_empty() and _last_pick.is_empty():
+			_modal_note.text += " · У вас ещё есть выбор улучшения" if left > 0 else "У вас ещё есть выбор улучшения"
 	elif _showing_modal == "lost":
 		_modal_note.text = _connection_detail if not Lan.is_host() else "Напарнику нужно вернуться в ту же комнату: " + Lan.invite_address()
 
 
 func _lost_panel() -> void:
 	_panel_heading("СЕТЕВАЯ ПАУЗА", "Напарник потерял связь" if Lan.is_host() else "Связь с ведущим потеряна",
-		"Место в забеге сохранено. Закрывать комнату не нужно." if Lan.is_host() else "Состояние забега осталось у ведущего. Ищем вашу прежнюю комнату.")
+		"Место в забеге сохранено. Закрывать комнату не нужно." if Lan.is_host() else "Если ведущий не закрыл комнату, можно вернуться к текущей волне.")
 	_modal_note = UiSkin.label("", 15, UiSkin.GOLD, true)
 	_panel.add_child(_modal_note)
 	var actions := UiSkin.row()
@@ -756,7 +809,7 @@ func _leave_panel() -> void:
 	_panel.add_child(UiSkin.button("Выйти в главное меню", func() -> void: Lan.leave(true)))
 
 
-func _stats_table(players: Dictionary) -> void:
+func _stats_table(players: Dictionary, live: bool = false) -> void:
 	var table := GridContainer.new()
 	table.columns = 3
 	table.size_flags_horizontal = Control.SIZE_EXPAND_FILL
@@ -764,29 +817,39 @@ func _stats_table(players: Dictionary) -> void:
 	table.add_theme_constant_override("v_separation", 10)
 	_panel.add_child(table)
 	table.add_child(UiSkin.label("Показатель", 15, UiSkin.DIM))
-	var stats: Array[Dictionary] = []
 	for seat in [0, 1]:
 		var data: Dictionary = players.get(seat, players.get(str(seat), {}))
 		var nickname := str(data.get("nickname", data.get("nick", _state(seat).get("nickname", "Босс %d" % (seat + 1)))))
 		var label := UiSkin.title(nickname, 18, UiSkin.GOLD if seat == 0 else UiSkin.TEAL)
 		label.clip_text = true
-		label.custom_minimum_size.x = 140
+		label.custom_minimum_size.x = 125
 		table.add_child(label)
-		stats.append(data.get("stats", data))
 	for line: Array in STATS:
 		table.add_child(UiSkin.label(line[0], 16, UiSkin.PAPER))
 		for seat in [0, 1]:
-			var value: Variant = 0
-			for key: String in line[1]:
-				if stats[seat].has(key):
-					value = stats[seat][key]
-					break
-			table.add_child(UiSkin.label(str(roundi(float(value))), 16, UiSkin.PAPER))
+			var data: Dictionary = players.get(seat, players.get(str(seat), {}))
+			var label := UiSkin.label(_stat_number(data, line[1]), 16, UiSkin.PAPER)
+			table.add_child(label)
+			if live:
+				_stats_widgets.append({"label": label, "seat": seat, "keys": line[1]})
 
+
+static func _stat_number(player: Dictionary, keys: Array) -> String:
+	var stats: Dictionary = player.get("stats", player)
+	for key: String in keys:
+		if stats.has(key):
+			return str(roundi(float(stats[key])))
+	return "0"
+
+
+func _update_stats_widgets() -> void:
+	for node: Dictionary in _stats_widgets:
+		if is_instance_valid(node.label):
+			node.label.text = _stat_number(_state(int(node.seat)), node.keys)
 
 func _stats_panel() -> void:
 	_panel_heading("ЛЕТОПИСЬ ДУЭТА", "Характеристики", "У каждого босса свой вклад в оборону трона.")
-	_stats_table(_players)
+	_stats_table(_players, true)
 	_panel.add_child(UiSkin.button("Вернуться в бой [TAB]", _set_panel.bind(""), true))
 
 
@@ -818,8 +881,15 @@ func _result_panel() -> void:
 
 
 func _build_panel() -> void:
-	_panel_heading("КОРОЛЕВСТВО · ПЕРЕДЫШКА", "Постройки", "Выбирайте вместе: все покупки оплачиваются из общей казны.")
-	_panel.add_child(UiSkin.label(_gold.text, 17, UiSkin.GOLD))
+	_panel_heading("КОРОЛЕВСТВО · ПЕРЕДЫШКА", "Постройки", "Оба игрока тратят общую казну. Цена подтверждается ведущим.")
+	var gold := int(_economy.get("team_gold", _economy.get("gold", 0)))
+	var slots := 0
+	for item: Variant in buildings():
+		if item is Dictionary and int(item.get("slot", -1)) >= 0:
+			slots += 1
+	_panel.add_child(UiSkin.label("%d золота · Мест занято: %d / 6" % [gold, slots], 17, UiSkin.GOLD))
+	_modal_note = UiSkin.label("", 14, UiSkin.TEAL, true)
+	_panel.add_child(_modal_note)
 	for item: Variant in buildings():
 		if not item is Dictionary:
 			continue
@@ -828,25 +898,43 @@ func _build_panel() -> void:
 		var limit := int(item.get("max_level", 5))
 		var id := str(item.get("id", item.get("kind", "")))
 		var row := UiSkin.row(9)
-		var details := UiSkin.column(1)
+		var details := UiSkin.column(2)
 		details.add_child(UiSkin.title(str(item.get("name", id)), 19))
-		details.add_child(UiSkin.label("%s · %d / %d" % [str(item.get("description", "")), level, limit], 14, UiSkin.DIM, true))
+		details.add_child(UiSkin.label(str(item.get("description", "")), 14, UiSkin.DIM, true))
+		var durability := int(item.get("hp", 0))
+		var max_hp := int(item.get("max_hp", 0))
+		var health := " · Прочность %d / %d" % [durability, max_hp] if max_hp > 0 and level > 0 else ""
+		details.add_child(UiSkin.label("Уровень %d / %d%s" % [level, limit, health], 13, UiSkin.PAPER, true))
+		var reason := str(item.get("disabled_reason", ""))
+		var can_buy := bool(item.get("available", true)) and cost >= 0 and gold >= cost and level < limit and not id.is_empty()
+		var waiting: bool = _shop_pending.get("id") == id
+		if not can_buy and not reason.is_empty():
+			details.add_child(UiSkin.label(reason, 13, UiSkin.CINDER, true))
 		row.add_child(details)
-		var label := ("%d золота" % cost) if level < limit else "Максимум"
-		var purchase := UiSkin.button(label, _buy_building.bind(id), false)
-		purchase.disabled = id.is_empty() or level >= limit or int(_economy.get("team_gold", _economy.get("gold", 0))) < cost
+		var label := "На пределе" if level >= limit else ("Проверяем…" if waiting else "%s · %d" % ["Построить" if level == 0 else "Улучшить", cost])
+		var purchase := UiSkin.button(label, _buy_building.bind(id, level, cost), false)
+		purchase.tooltip_text = reason if not reason.is_empty() else "Потратить %d из общей казны" % cost
+		purchase.disabled = waiting or not can_buy or not _shop_pending.is_empty()
 		purchase.size_flags_horizontal = Control.SIZE_SHRINK_END
 		row.add_child(purchase)
 		_panel.add_child(UiSkin.card(row, Color("#251d36"), UiSkin.LINE, 9, 3))
-	_panel.add_child(UiSkin.button("Назад", _set_panel.bind(""), true))
+	_panel.add_child(UiSkin.button("К улучшениям" if not _draft.is_empty() else "Закрыть постройки", _set_panel.bind(""), true))
+	_update_note()
 
 
-func _buy_building(id: String) -> void:
-	Lan.submit_action("build", {"id": id})
-
+func _buy_building(id: String, level: int, cost: int) -> void:
+	if not _construction_available() or not _shop_pending.is_empty():
+		return
+	# Send the offer displayed on this button, never the price of a subsequent tier.
+	# The host validates the quote again before spending any shared gold.
+	if Lan.submit_action("build", {"id": id, "level": level, "cost": cost}):
+		_shop_pending = {"id": id, "level": level, "expiry": Time.get_ticks_msec() + 750}
+		_refresh_modal()
 
 func present_event(event: Dictionary) -> void:
 	if not _active or str(event.get("kind", "")) != "pair_combo":
+		return
+	if event.has("at") and float(_combat.get("t", event.at)) - float(event.at) > 1.5:
 		return
 	var event_id: Variant = event.get("id", 0)
 	if event_id and _event_seen.has(event_id):
@@ -872,8 +960,6 @@ func _input(event: InputEvent) -> void:
 	elif code == KEY_TAB and _showing_modal in ["", "stats"]:
 		_set_panel("stats" if _showing_modal.is_empty() else "")
 	elif code == KEY_B and _construction_available() and _showing_modal in ["", "build", "draft"]:
-		if _showing_modal == "draft" and _last_pick.is_empty():
-			return
 		_set_panel("build" if _showing_modal != "build" else "")
 	else:
 		return

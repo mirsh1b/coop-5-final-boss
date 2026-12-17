@@ -202,9 +202,9 @@ func _play_clip(speed: float, impact: float, duration: float) -> void:
 	var sync_attack: bool = impact >= 0.03 and marker >= 0.03
 	var recovery_at: float = maxf(impact + 0.11, duration)
 	if normalized == "walk":
-		anim.speed_scale = clampf(speed / 3.83, 0.21, 1.83)
+		anim.speed_scale = clampf(speed / _walk_speed("walk_speed", 3.83), 0.21, 1.83)
 	elif normalized == "run":
-		anim.speed_scale = clampf(speed / 6.98, 0.32, 1.88)
+		anim.speed_scale = clampf(speed / _walk_speed("run_speed", 6.98), 0.32, 1.88)
 	elif sync_attack:
 		var position: float = anim.current_animation_position if anim.is_playing() and anim.current_animation == actual else 0.0
 		anim.speed_scale = clampf((marker / impact) if position < marker else ((clip_length - marker) / (recovery_at - impact)), 0.52, 4.30)
@@ -227,14 +227,21 @@ func _play_clip(speed: float, impact: float, duration: float) -> void:
 				anim.seek(seek, true)
 		replay_animation = false
 
-func _release_time(key: String, length: float) -> float:
+func _walk_speed(key: String, fallback: float) -> float:
+	var authored: Dictionary = _timing()
+	return clampf(float(authored.get(key, fallback)), 1.0, 12.0)
+
+func _timing() -> Dictionary:
 	if not _timing_checked:
 		_timing_checked = true
 		if FileAccess.file_exists(TIMING_DATA):
 			var decoded: Variant = JSON.parse_string(FileAccess.get_file_as_string(TIMING_DATA))
 			if decoded is Dictionary:
 				_timing_cache = decoded
-	var authored: Dictionary = _timing_cache.get(hero, {})
+	return _timing_cache.get(hero, {})
+
+func _release_time(key: String, length: float) -> float:
+	var authored: Dictionary = _timing()
 	# Earlier exports lack a marker table, but retain their release fraction.
 	var inferred: float = float(RELEASE_MARKERS.get(key, -1.0)) * length
 	var seconds: float = float(authored.get(key, inferred))

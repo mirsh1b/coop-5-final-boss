@@ -1,0 +1,62 @@
+"""Audit fantasy enemy glTFs without a Blender or Godot dependency."""
+import json
+from pathlib import Path
+import math
+import sys
+from check_glb import load, vals
+
+TRACKS = {'idle','walk','run','attack_1','cast','hurt','death'}
+EXPECTED = {'swordsman': (1.78,.64), 'shieldbearer': (1.9,.78), 'archer': (1.72,.91),
+            'captain': (2.46,1.10), 'king': (3.68,1.42)}
+
+
+def check(path):
+    d,b=load(path)
+    assert len(d['skins'])==1,path
+    names=[n['name'] for n in d['nodes']]
+    joints={names[j] for j in d['skins'][0]['joints']}
+    assert len(joints)==23 and {'Root','Foot.L','Foot.R','Hand.L','Hand.R'}<=joints, path
+    assert len(d['meshes'])==1,path
+    tri=0
+    positions=[]
+    for p in d['meshes'][0]['primitives']:
+        attr=p['attributes']
+        tri+=d['accessors'][p['indices']]['count']//3
+        positions+=vals(d,b,attr['POSITION'])
+        for w in vals(d,b,attr['WEIGHTS_0']):
+            assert abs(sum(w)-1.)<.001 and all(0.<=v<=1. for v in w),(path,w)
+    assert tri<=2400,(path,tri)
+    floor=min(p[1] for p in positions)
+    height=max(p[1] for p in positions)
+    expected,windup=EXPECTED[path.stem]
+    assert 0<=floor<.02,path
+    assert expected*.90<height<expected*1.22,(path,height,expected)
+    assert {a['name'] for a in d['animations']}==TRACKS,path
+    for a in d['animations']:
+        name=a['name']
+        if name in ('attack_1','cast'):
+            when=a.get('extras',{}).get('visible_contact_seconds')
+            assert when is not None and abs(when-windup)<1/60,(path,name,when)
+        changed=set()
+        for ch in a['channels']:
+            t=ch['target']
+            bone=names[t['node']]
+            samples=vals(d,b,a['samplers'][ch['sampler']]['output'])
+            assert all(math.isfinite(x) for s in samples for x in s), (path,name,bone)
+            if bone=='Root' and t['path']=='translation':
+                assert all(max(map(abs,s))<.001 for s in samples),(path,name,'root movement')
+            if any(sum(abs(x-y) for x,y in zip(samples[0],s))>.006 for s in samples[1:]):
+                changed.add(bone)
+        assert len(changed)>=5,(path,name,changed)
+        if name in ('run','walk'):
+            assert {'Thigh.L','Shin.L','Thigh.R','Shin.R'}<=changed,(path,name)
+    assert path.stat().st_size<500_000,path
+    return {'model':path.stem,'triangles':tri,'joints':len(joints),'clips':len(TRACKS),
+            'height':round(height,3),'floor':round(floor,3),'bytes':path.stat().st_size}
+
+
+if __name__=='__main__':
+    paths=[Path(p) for p in sys.argv[1:]]
+    assert paths
+    for p in paths:
+        print('LEGION-GLB '+json.dumps(check(p)))

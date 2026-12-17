@@ -25,6 +25,9 @@ const INPUT_COUNTERS := ["primary", "special", "q", "e", "ultimate", "dash", "ju
 const ACTIONS := ["build", "endless", "reroll"]
 const DRAFT_PACKS := ["draft.ember_ledger", "draft.bone_registry", "draft.half_throne"]
 const STATE_BYTES := 196608
+const CHUNK_BYTES := 900
+const WIRE_BYTES := CHUNK_BYTES * 144
+const CHUNK_EXPIRES_MS := 600
 const HANDSHAKE_MS := 7000
 const RETRY_MS := 33000
 const RESERVATION_MS := 55000
@@ -45,9 +48,17 @@ var _players: Dictionary = {}
 var _lobby_cache: Dictionary = {}
 var _match: Dictionary = {}
 var _result: Dictionary = {}
-var _last_snapshot: Dictionary = {}
+var _tx_wire := PackedByteArray()
+var _tx_raw_size := 0
+var _rx_wire := PackedByteArray()
+var _rx_sequence := -1
+var _rx_expected := 0
+var _rx_bytes := 0
+var _rx_raw_size := 0
+var _rx_expires := 0
 var _offers: Dictionary = {}
 var _offer: Dictionary = {}
+var _offer_pending := ""
 var _snapshot_sequence := 0
 var _seen_snapshot := -1
 var _host_input_sequence := -1
@@ -68,6 +79,7 @@ var _mode := "quick"
 var _difficulty := 2
 var _round := 0
 var _admitted := false
+var _resume_only := false
 var _recover_until := 0
 var _retry_at := 0
 var _deadline := 0
@@ -153,6 +165,14 @@ static func local_addresses() -> Array[Dictionary]:
 			var named := kind == "radmin" and ("radmin" in identity or "famatech" in identity)
 			var label := "Radmin VPN" if named else ("Адрес 26.x (сверьте в Radmin)" if kind == "radmin" else "Локальная сеть")
 			choices.append({"ip": ip, "kind": kind, "confirmed": named, "label": label, "interface": description})
+	# Some platforms report an address without a readable adapter description.
+	for address: String in IP.get_local_addresses():
+		var kind := address_kind(address)
+		if kind.is_empty() or kind == "loopback" or seen.has(address):
+			continue
+		seen[address] = true
+		var label := "Адрес 26.x (сверьте в Radmin)" if kind == "radmin" else "Локальная сеть"
+		choices.append({"ip": address, "kind": kind, "confirmed": false, "label": label, "interface": ""})
 	choices.sort_custom(func(a: Dictionary, b: Dictionary) -> bool:
 		return _interface_priority(a) < _interface_priority(b) or (_interface_priority(a) == _interface_priority(b) and str(a.ip) < str(b.ip)))
 	choices.append({"ip": "127.0.0.1", "kind": "loopback", "confirmed": false, "label": "Этот компьютер", "interface": ""})
@@ -296,6 +316,10 @@ func start_host(nickname: String, boss: String, mode: String = "quick", difficul
 
 
 func join_host(endpoint: String, nickname: String, boss: String) -> Error:
+	return _begin_join(endpoint, nickname, boss, false)
+
+
+func _begin_join(endpoint: String, nickname: String, boss: String, resume: bool) -> Error:
 	if _role != Role.NONE:
 		return ERR_ALREADY_IN_USE
 	var parsed := parse_endpoint(endpoint)
@@ -307,25 +331,44 @@ func join_host(endpoint: String, nickname: String, boss: String) -> Error:
 	_boss = boss
 	_ip = str(parsed.ip)
 	_port = int(parsed.port)
+	if not _route_available(_ip):
+		var vpn := address_kind(_ip) == "radmin"
+		return _problem(ERR_UNAVAILABLE, "Сначала войдите в общую сеть Radmin VPN. На этом компьютере не найден адрес 26.x." if vpn else "Не найден локальный сетевой интерфейс. Проверьте подключение к сети.")
 	_guest_token = str(_disk.get("token", "")) if _disk.get("ip") == _ip and _disk.get("port") == _port else ""
+	if resume and _guest_token.is_empty():
+		return _problem(ERR_UNAVAILABLE, "Последнее место в комнате не сохранено. Введите адрес ведущего.")
 	_role = Role.GUEST
-	_emit_status("connecting", "Подключение к %s:%d…" % [_ip, _port])
+	_resume_only = resume
+	if resume:
+		_recover_until = Time.get_ticks_msec() + RETRY_MS
+	_emit_status("recovering" if resume else "connecting", "Возвращаем вас в комнату…" if resume else "Подключение к %s:%d…" % [_ip, _port])
 	var error := _connect_guest()
 	if error != OK:
-		_fail_join("Не удалось запустить подключение.", false)
+		_fail_join("Не удалось запустить подключение.", resume)
 	return error
 
 
 func reconnect_last() -> Error:
 	if _role == Role.GUEST and not _admitted and not _guest_token.is_empty():
+		_resume_only = true
 		_recover_until = Time.get_ticks_msec() + RETRY_MS
 		_retry_at = Time.get_ticks_msec()
 		_emit_status("recovering", "Возвращаем вас в комнату…")
 		return OK
 	if _role != Role.NONE or _disk.is_empty():
 		return ERR_UNAVAILABLE
-	return join_host(reconnect_address(), str(_disk.get("nick", "Напарник")), str(_disk.get("boss", "mortis")))
+	return _begin_join(reconnect_address(), str(_disk.get("nick", "Напарник")), str(_disk.get("boss", "mortis")), true)
 
+
+static func _route_available(ip: String) -> bool:
+	var kind := address_kind(ip)
+	if kind == "loopback":
+		return true
+	if kind.is_empty():
+		return false
+	# A 26.x destination is only offered over an installed local 26.x interface.
+	# We never create a tunnel, resolve a hostname, alter routes or probe a public server.
+	return local_addresses().any(func(item: Dictionary) -> bool: return item.kind == kind)
 
 func set_ready(value: bool) -> bool:
 	if not _match.is_empty() or local_seat() < 0:
@@ -415,20 +458,45 @@ func submit_input(data: Dictionary) -> void:
 func publish_snapshot(snapshot: Dictionary) -> void:
 	if not is_host() or _match.is_empty() or not _result.is_empty():
 		return
-	# Snapshots use immutable gameplay values and stay bounded even during endless runs.
-	var packed := var_to_bytes(snapshot)
-	if packed.is_empty() or packed.size() > STATE_BYTES:
+	# The local HUD does not wait on packet encoding or the remote seat.
+	snapshot_received.emit(snapshot)
+	var raw := var_to_bytes(snapshot)
+	if raw.is_empty() or raw.size() > STATE_BYTES:
+		return
+	var wire := raw
+	var raw_size := 0
+	if raw.size() > CHUNK_BYTES:
+		var compact := raw.compress(FileAccess.COMPRESSION_ZSTD)
+		if not compact.is_empty() and compact.size() + 16 < raw.size():
+			wire = compact
+			raw_size = raw.size()
+	if wire.size() > WIRE_BYTES:
 		return
 	_snapshot_sequence += 1
-	_last_snapshot = snapshot
-	snapshot_received.emit(snapshot)
+	_tx_wire = wire
+	_tx_raw_size = raw_size
 	if _guest_peer > 0:
-		# On large battles compression avoids most multi-datagram snapshots; fresh state is disposable.
-		if packed.size() > 1150:
-			_snapshot_remote.rpc_id(_guest_peer, str(_match.match_id), _snapshot_sequence, packed.compress(FileAccess.COMPRESSION_ZSTD), packed.size())
-		else:
-			_snapshot_remote.rpc_id(_guest_peer, str(_match.match_id), _snapshot_sequence, packed, 0)
+		_send_frame(_guest_peer, false)
 
+
+func _send_frame(peer: int, baseline: bool) -> void:
+	var bytes := _tx_wire.size()
+	for offset in range(0, bytes, CHUNK_BYTES):
+		var part := floori(float(offset) / CHUNK_BYTES)
+		var payload := _tx_wire.slice(offset, mini(offset + CHUNK_BYTES, bytes))
+		if baseline:
+			_baseline_remote.rpc_id(peer, str(_match.match_id), _snapshot_sequence, part, bytes, _tx_raw_size, payload)
+		else:
+			_snapshot_remote.rpc_id(peer, str(_match.match_id), _snapshot_sequence, part, bytes, _tx_raw_size, payload)
+
+
+func _clear_assembly() -> void:
+	_rx_wire = PackedByteArray()
+	_rx_sequence = -1
+	_rx_expected = 0
+	_rx_bytes = 0
+	_rx_raw_size = 0
+	_rx_expires = 0
 
 func publish_offer(seat: int, offer: Dictionary) -> bool:
 	if not is_host() or not is_running() or seat < 0 or seat > 1:
@@ -454,9 +522,12 @@ func submit_upgrade(offer_id: String, card_id: String) -> bool:
 		return false
 	if is_host():
 		return _host_upgrade(0, offer_id, card_id)
-	if not _admitted:
+	if not _admitted or not _offer_pending.is_empty():
 		return false
-	_upgrade_remote.rpc_id(SERVER, str(_match.match_id), offer_id, card_id)
+	_offer_pending = offer_id
+	if rpc_id(SERVER, "_upgrade_remote", str(_match.match_id), offer_id, card_id) != OK:
+		_offer_pending = ""
+		return false
 	return true
 
 
@@ -492,7 +563,9 @@ func return_to_lobby() -> bool:
 		return false
 	_match.clear()
 	_result.clear()
-	_last_snapshot = {}
+	_tx_wire = PackedByteArray()
+	_tx_raw_size = 0
+	_clear_assembly()
 	for player: Dictionary in _players.values():
 		if not player.is_empty():
 			player.ready = false
@@ -533,6 +606,8 @@ func forget_reconnect() -> void:
 
 func _process(_delta: float) -> void:
 	var now := Time.get_ticks_msec()
+	if _rx_expires > 0 and now > _rx_expires:
+		_clear_assembly()
 	if is_host():
 		for id: Variant in _kick_at.keys():
 			if now > int(_kick_at[id]):
@@ -657,6 +732,8 @@ func _host_set_identity(seat: int, clean: String, boss: String) -> bool:
 
 
 func _connect_guest() -> Error:
+	if not _route_available(_ip):
+		return ERR_UNAVAILABLE
 	var net := ENetMultiplayerPeer.new()
 	var error := net.create_client(_ip, _port, 3)
 	if error != OK:
@@ -701,8 +778,11 @@ func _reset_room() -> void:
 	_result.clear()
 	_offers.clear()
 	_offer.clear()
+	_offer_pending = ""
 	_lobby_cache.clear()
-	_last_snapshot = {}
+	_tx_wire = PackedByteArray()
+	_tx_raw_size = 0
+	_clear_assembly()
 	_snapshot_sequence = 0
 	_seen_snapshot = -1
 	_host_input_sequence = -1
@@ -718,6 +798,7 @@ func _reset_room() -> void:
 	_host_token = ""
 	_guest_token = ""
 	_admitted = false
+	_resume_only = false
 
 
 func _problem(error: Error, detail: String) -> Error:
@@ -772,7 +853,7 @@ func _on_connected() -> void:
 	if _role != Role.GUEST or _peer == null:
 		return
 	_tune_peer(SERVER)
-	_hello.rpc_id(SERVER, PROTOCOL, _nick, _boss, _guest_token, _local_drafts)
+	_hello.rpc_id(SERVER, PROTOCOL, _nick, _boss, _guest_token, _local_drafts, _resume_only)
 
 
 func _on_connection_failed() -> void:
@@ -787,6 +868,9 @@ func _on_server_disconnected() -> void:
 		_fail_join("Ведущий закрыл соединение.", _recover_until > Time.get_ticks_msec())
 		return
 	_admitted = false
+	_resume_only = true
+	_offer_pending = ""
+	_clear_assembly()
 	_drop_transport()
 	_recover_until = Time.get_ticks_msec() + RETRY_MS
 	_retry_at = Time.get_ticks_msec() + 750
@@ -835,10 +919,10 @@ func _guest_disconnected(release: bool) -> void:
 	_broadcast_lobby()
 
 
-func _reject_peer(id: int, detail: String) -> void:
+func _reject_peer(id: int, detail: String, retryable: bool = false, stale_ticket: bool = false) -> void:
 	if _peer == null or not multiplayer.get_peers().has(id):
 		return
-	_rejected.rpc_id(id, detail)
+	_rejected.rpc_id(id, detail, retryable, stale_ticket)
 	_flush()
 	# A graceful disconnect may preempt an application packet in the same ENet poll.
 	_kick_at[id] = Time.get_ticks_msec() + 300
@@ -934,7 +1018,7 @@ func _host_upgrade(seat: int, offer_id: String, card_id: String) -> bool:
 
 
 @rpc("any_peer", "call_remote", "reliable", 0)
-func _hello(version: int, nickname: String, boss: String, token: String, drafts: Array) -> void:
+func _hello(version: int, nickname: String, boss: String, token: String, drafts: Array, resume: bool) -> void:
 	if not is_host():
 		return
 	var id := multiplayer.get_remote_sender_id()
@@ -944,10 +1028,14 @@ func _hello(version: int, nickname: String, boss: String, token: String, drafts:
 	if version != PROTOCOL:
 		_reject_peer(id, "Версии игры отличаются. Установите одну и ту же сборку на обоих компьютерах.")
 		return
-	if _guest_peer > 0:
-		_reject_peer(id, "В комнате уже два игрока.")
-		return
 	var returning := not _host_token.is_empty() and token == _host_token
+	if resume and not returning:
+		_reject_peer(id, "Старая комната закрыта. Если ведущий создал новую, подключитесь к ней по IP.", false, true)
+		return
+	if _guest_peer > 0:
+		var why := "Прежнее соединение ещё закрывается. Повторяем вход…" if returning else "В комнате уже два игрока."
+		_reject_peer(id, why, returning)
+		return
 	if not returning and (not _match.is_empty() or not _players.get(1, {}).is_empty()):
 		_reject_peer(id, "Место напарника сохранено за прежним игроком. Используйте его «Переподключиться».")
 		return
@@ -966,8 +1054,8 @@ func _hello(version: int, nickname: String, boss: String, token: String, drafts:
 	_reserve_until = 0
 	_welcome.rpc_id(id, _make_lobby(), _host_token, _guest_config(), returning)
 	if not _match.is_empty():
-		if not _last_snapshot.is_empty():
-			_baseline_remote.rpc_id(id, str(_match.match_id), _snapshot_sequence, _last_snapshot)
+		if not _tx_wire.is_empty():
+			_send_frame(id, true)
 		_offer_remote.rpc_id(id, str(_match.match_id), _offers.get(1, {}))
 		if not _result.is_empty():
 			_result_remote.rpc_id(id, str(_match.match_id), _result)
@@ -980,6 +1068,7 @@ func _welcome(incoming: Dictionary, token: String, config: Dictionary, returning
 	if _role != Role.GUEST or _admitted or token.length() != 48:
 		return
 	_admitted = true
+	_resume_only = false
 	_deadline = 0
 	_retry_at = 0
 	_recover_until = 0
@@ -1003,12 +1092,19 @@ func _welcome(incoming: Dictionary, token: String, config: Dictionary, returning
 
 
 @rpc("authority", "call_remote", "reliable", 0)
-func _rejected(detail: String) -> void:
-	if _role == Role.GUEST and not _admitted:
-		_reset_room()
-		_emit_status("rejected", detail)
-		room_closed.emit(detail)
-
+func _rejected(detail: String, retryable: bool, stale_ticket: bool) -> void:
+	if _role != Role.GUEST or _admitted:
+		return
+	var live_retry := retryable and _resume_only and _recover_until > Time.get_ticks_msec()
+	if live_retry:
+		_fail_join(detail, true)
+		_emit_status("recovering", detail)
+		return
+	if stale_ticket and _resume_only:
+		forget_reconnect()
+	_reset_room()
+	_emit_status("rejected", detail)
+	room_closed.emit(detail)
 
 @rpc("any_peer", "call_remote", "reliable", 0)
 func _guest_ready(value: bool, revision: int) -> void:
@@ -1051,7 +1147,9 @@ func _lobby_remote(incoming: Dictionary) -> void:
 func _begin_guest_match(config: Dictionary) -> void:
 	if _match.get("match_id", "") != config.get("match_id", ""):
 		_seen_snapshot = -1
+		_clear_assembly()
 		_offer.clear()
+		_offer_pending = ""
 		_result.clear()
 		_match = config
 		match_started.emit(config.duplicate(true))
@@ -1076,27 +1174,56 @@ func _input_remote(match_id: String, data: Dictionary) -> void:
 
 
 @rpc("authority", "call_remote", "unreliable_ordered", 2)
-func _snapshot_remote(match_id: String, number: int, bytes: PackedByteArray, unpacked_size: int) -> void:
-	if not _admitted or not _for_match(match_id) or number <= _seen_snapshot or bytes.size() > STATE_BYTES or unpacked_size > STATE_BYTES or unpacked_size < 0:
-		return
-	var raw := bytes if unpacked_size == 0 else bytes.decompress(unpacked_size, FileAccess.COMPRESSION_ZSTD)
-	if raw.is_empty() or (unpacked_size > 0 and raw.size() != unpacked_size):
-		return
-	var data: Variant = bytes_to_var(raw)
-	if data is Dictionary:
-		_baseline_remote(match_id, number, data)
+func _snapshot_remote(match_id: String, number: int, part: int, wire_size: int, raw_size: int, payload: PackedByteArray) -> void:
+	_consume_chunk(match_id, number, part, wire_size, raw_size, payload)
 
 
 @rpc("authority", "call_remote", "reliable", 0)
-func _baseline_remote(match_id: String, number: int, snapshot: Dictionary) -> void:
-	if _admitted and _for_match(match_id) and number > _seen_snapshot:
+func _baseline_remote(match_id: String, number: int, part: int, wire_size: int, raw_size: int, payload: PackedByteArray) -> void:
+	_consume_chunk(match_id, number, part, wire_size, raw_size, payload)
+
+
+func _consume_chunk(match_id: String, number: int, part: int, wire_size: int, raw_size: int, payload: PackedByteArray) -> void:
+	if not _admitted or not _for_match(match_id) or number <= _seen_snapshot or number < _rx_sequence:
+		return
+	if (wire_size < 1 or wire_size > WIRE_BYTES or raw_size < 0 or raw_size > STATE_BYTES
+			or (raw_size > 0 and raw_size <= wire_size) or part < 0 or part >= ceili(float(wire_size) / CHUNK_BYTES)):
+		return
+	var count := mini(CHUNK_BYTES, wire_size - part * CHUNK_BYTES)
+	if payload.size() != count:
+		return
+	var now := Time.get_ticks_msec()
+	if part == 0 and number > _rx_sequence:
+		_clear_assembly()
+		_rx_sequence = number
+		_rx_bytes = wire_size
+		_rx_raw_size = raw_size
+		_rx_expires = now + CHUNK_EXPIRES_MS
+	if number != _rx_sequence or _rx_bytes != wire_size or _rx_raw_size != raw_size or now > _rx_expires:
+		return
+	if part != _rx_expected:
+		# With lost samples, use only the last whole frame; no partial transforms are legal.
+		if part > _rx_expected:
+			_clear_assembly()
+		return
+	_rx_wire.append_array(payload)
+	_rx_expected += 1
+	if _rx_wire.size() != wire_size:
+		return
+	var raw := _rx_wire if raw_size == 0 else _rx_wire.decompress(raw_size, FileAccess.COMPRESSION_ZSTD)
+	_clear_assembly()
+	if raw.is_empty() or (raw_size > 0 and raw.size() != raw_size):
+		return
+	var snapshot: Variant = bytes_to_var(raw)
+	if snapshot is Dictionary:
 		_seen_snapshot = number
 		snapshot_received.emit(snapshot)
-
 
 @rpc("authority", "call_remote", "reliable", 0)
 func _offer_remote(match_id: String, draft: Dictionary) -> void:
 	if _admitted and _for_match(match_id) and _result.is_empty():
+		if draft.get("offer_id") != _offer.get("offer_id") or draft.is_empty():
+			_offer_pending = ""
 		_offer = draft.duplicate(true)
 		offer_received.emit(draft)
 
@@ -1112,6 +1239,7 @@ func _ack_remote(match_id: String, offer_id: String, card_id: String) -> void:
 	if _admitted and _for_match(match_id):
 		if _offer.get("offer_id") == offer_id:
 			_offer.clear()
+			_offer_pending = ""
 		offer_acknowledged.emit(offer_id, card_id)
 
 
@@ -1129,6 +1257,7 @@ func _result_remote(match_id: String, result: Dictionary) -> void:
 	if _admitted and _for_match(match_id) and _result.is_empty():
 		_result = result
 		_offer.clear()
+		_offer_pending = ""
 		offer_received.emit({})
 		_emit_status("finished", "")
 		match_ended.emit(result.duplicate(true))
@@ -1138,7 +1267,9 @@ func _guest_return() -> void:
 	_match.clear()
 	_result.clear()
 	_offer.clear()
+	_offer_pending = ""
 	_seen_snapshot = -1
+	_clear_assembly()
 	_emit_status("lobby", "Можно подготовиться к новому забегу.")
 	lobby_returned.emit()
 

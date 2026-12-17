@@ -5,6 +5,10 @@ const Breakable = preload("res://arena/breakable.gd")
 const SpawnPlan = preload("res://waves/wave_plan.gd")
 const RADIUS := 32.0
 const STARTS := [Vector3(-3, 0, 2), Vector3(3, 0, 2)]
+const BUILD_SPOTS: Array[Vector3] = [
+	Vector3(-7, 0, -7), Vector3(-7, 0, 7), Vector3(7, 0, -7),
+	Vector3(7, 0, 7), Vector3(-10, 0, 0), Vector3(10, 0, 0),
+]
 const SCENE_PROPS := [
 	["column", Vector3(-9, 0, 7)], ["column", Vector3(9, 0, 7)],
 	["column", Vector3(-9, 0, -8)], ["column", Vector3(9, 0, -8)],
@@ -226,10 +230,10 @@ func _make_importance_marks() -> void:
 		gate.name = "Gate" + str(lane)
 		gate.position = SpawnPlan.point_in_lane(lane, 0, 1)
 		markers.add_child(gate)
-		var a := float(lane) * TAU / 8.0 + PI * 0.125
+	for slot in BUILD_SPOTS.size():
 		var build := Marker3D.new()
-		build.name = "Build" + str(lane)
-		build.position = Vector3(sin(a) * 14.5, 0, cos(a) * 14.5)
+		build.name = "Build" + str(slot)
+		build.position = BUILD_SPOTS[slot]
 		markers.add_child(build)
 
 
@@ -293,6 +297,40 @@ func player_spawn(seat: int) -> Vector3:
 
 func spawn_at(lane: int, slot: int = 0, count: int = 1) -> Vector3:
 	return SpawnPlan.point_in_lane(lane, slot, count)
+
+
+func build_spots() -> Array[Vector3]:
+	return BUILD_SPOTS.duplicate()
+
+
+func is_clear_ground(point: Vector3, radius: float = 0.68) -> bool:
+	if not point.is_finite() or Vector2(point.x, point.z).length() >= RADIUS - maxf(radius, 0.5):
+		return false
+	if not is_inside_tree():
+		return true
+	var sphere := SphereShape3D.new()
+	sphere.radius = clampf(radius, 0.23, 0.88)
+	var query := PhysicsShapeQueryParameters3D.new()
+	query.shape = sphere
+	query.transform = Transform3D(Basis(), Vector3(point.x, sphere.radius + 0.17, point.z))
+	query.collision_mask = 1
+	return get_world_3d().direct_space_state.intersect_shape(query, 1).is_empty()
+
+
+func recover_spawn_at(point: Vector3, radius: float = 0.68) -> Vector3:
+	if not point.is_finite():
+		return spawn_at(0)
+	var wanted := Vector3(point.x, 0, point.z)
+	if is_clear_ground(wanted, radius):
+		return wanted
+	for ring: float in [1.05, 2.05, 3.4]:
+		for i in 8:
+			var a := i * TAU / 8.0
+			var option := wanted + Vector3(sin(a), 0, cos(a)) * ring
+			if is_clear_ground(option, radius):
+				return option
+	var lane: int = roundi(atan2(wanted.x, wanted.z) / TAU * 8.0)
+	return spawn_at(lane)
 
 
 func damage_at(point: Vector3, radius: float, amount: float) -> Array[int]:

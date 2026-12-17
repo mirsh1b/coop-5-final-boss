@@ -46,6 +46,24 @@ func _initialize() -> void:
 	for card: Dictionary in offer.cards:
 		check(not str(card.get("effect_text", "")).is_empty(), "every current offer has truthful marginal stats")
 		check((card.get("effects", []) as Array).size() > 0, "structured preview is nonempty")
+	for definition: Array in [
+		["vulkan", "ember_ledger.crater_seal", "special", "crater_seal", "fire_wave", "lava_ring"],
+		["mortis", "bone_registry.grave_warden", "q", "grave_warden", "skeletons", "titan"],
+	]:
+		var hero: String = definition[0]
+		var card_id: String = definition[1]
+		var slot: String = definition[2]
+		var variant: String = definition[3]
+		var mutation: Build = Build.new(hero)
+		var preview: Dictionary = mutation.preview_upgrade(card_id)
+		check(str(preview.ability_change.slot) == slot and str(preview.effect_text).contains("→"), hero + " mutation clearly signals old and new ability")
+		check(Catalog.get_ability(hero, slot).style == definition[4], hero + " default remains unchanged")
+		check(mutation.apply_upgrade(card_id), hero + " mutates exactly one ability")
+		check(mutation.snapshot().variants == {slot: variant}, hero + " host sends precise slot/variant mapping")
+		check(Catalog.get_ability(hero, slot, variant).style == definition[5], hero + " runtime has distinct real style")
+		check(not mutation.apply_upgrade(card_id), hero + " mutation not duplicated")
+		check(not Build.new("gromm").apply_upgrade(card_id), "mutation only belongs to supported boss")
+
 	if failures.is_empty():
 		print("Build resonance PASS: twelve recipes, cap-aware exact previews, explicit trade-offs, order-independent stack and real effects")
 	else:

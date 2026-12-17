@@ -7,6 +7,11 @@ func display(event: Dictionary) -> void:
 		for point: Variant in event.get("positions", []):
 			if point is Vector3:
 				_ring(point, 1.45, clampf(float(event.get("duration", 0.75)), 0.18, 3.0), Color("#fabc62"))
+	elif kind in ["structure_help","structure_zap","structure_burn"]:
+		var at: Variant = event.get("pos")
+		var ink := Color("#7bd6cb") if kind == "structure_help" else (Color("#abbdff") if kind == "structure_zap" else Color("#ff884f"))
+		if at is Vector3:
+			_ring(at, float(event.get("radius", 1.8)), float(event.get("duration", 0.48)), ink)
 	elif kind in ["telegraph", "hazard", "attack_warning", "boss_warning"]:
 		var at: Variant = event.get("pos", event.get("position", Vector3.ZERO))
 		if at is Vector3:

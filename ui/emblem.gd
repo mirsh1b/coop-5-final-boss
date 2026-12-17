@@ -2,6 +2,28 @@ extends Control
 ## Small readable geometric boss portraits. File-backed portraits take precedence in the roster.
 var element := "fire"
 var ink := Color("#f4a163")
+var _texture: Texture2D
+var _portrait := ""
+static var _portraits: Dictionary = {}
+
+
+func show_boss(info: Dictionary) -> void:
+	var chosen_element := str(info.get("element", "fire"))
+	var chosen_ink := Color.from_string(str(info.get("color", "")), Color("#a49aaa"))
+	var path := str(info.get("portrait", ""))
+	if not path.begins_with("res://assets/actors/portraits/"):
+		path = ""
+	if _portrait == path and element == chosen_element and ink == chosen_ink:
+		return
+	element = chosen_element
+	ink = chosen_ink
+	_portrait = path
+	_texture = null
+	if not path.is_empty() and ResourceLoader.exists(path):
+		if not _portraits.has(path):
+			_portraits[path] = load(path) as Texture2D
+		_texture = _portraits[path]
+	queue_redraw()
 
 func _ready() -> void:
 	mouse_filter = MOUSE_FILTER_IGNORE
@@ -21,6 +43,11 @@ func _draw() -> void:
 		o + Vector2(.0, .95) * r, o + Vector2(-.94, .30) * r, o + Vector2(-.8, -.58) * r])
 	draw_colored_polygon(border.slice(0, 5), Color("#151220").lerp(ink, .22))
 	draw_polyline(border, ink.darkened(.13), maxf(1.0, r * .059), true)
+	if _texture:
+		var ratio := _texture.get_size().aspect()
+		var extent := Vector2(minf(1.64, 1.58 * ratio), minf(1.58, 1.64 / ratio)) * r
+		draw_texture_rect(_texture, Rect2(o - extent * .5 + Vector2(0, .04 * r), extent), false)
+		return
 	match element:
 		"death", "necrotic", "undead":
 			b.call([Vector2(-.4,.22),Vector2(-.48,-.12),Vector2(-.32,-.37),Vector2(.32,-.37),Vector2(.48,-.12),Vector2(.4,.22),Vector2(.24,.34),Vector2(.22,.52),Vector2(-.22,.52),Vector2(-.24,.34)], ink)

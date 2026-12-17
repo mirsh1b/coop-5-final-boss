@@ -84,6 +84,31 @@ func _initialize() -> void:
 	check(profile.set_draft_pack("draft.ember_ledger", false).ok and profile.set_draft_pack("draft.half_throne", true).ok, "real configurable loadout")
 	check(Profile.new(profile_file).load_from_disk().equipped_packs == profile.draft_unlocks(), "loadout persists after re-opening")
 
+	var roster_file: String = folder.path_join("roster.json")
+	var roster: Profile = Profile.new(roster_file)
+	check(not roster.can_select_boss("gromm") and not roster.can_select_boss("zevron"), "implemented heroes are still earned")
+	check(not roster.purchase("hero.gromm").ok and not roster.purchase("hero.zevron").ok, "no spending from a fresh wallet")
+	check(roster.award_run(result("roster-clear-1")).ok, "roster first verified receipt")
+	check(not roster.purchase("hero.zevron").ok, "one normal Quick clear is short of Zevron")
+	check(roster.purchase("hero.gromm").ok and roster.can_select_boss("gromm") and roster.summary().crystals == 7, "first normal Quick clear buys Gromm for 32")
+	check(not roster.purchase("hero.gromm").ok, "can't buy Gromm twice")
+	check(roster.award_run(result("roster-clear-2")).ok and not roster.purchase("hero.zevron").ok, "46 crystals are still below Zevron's 48")
+	check(roster.award_run(result("roster-wave-1", "defeat", 1)).ok, "actual additional wave earns 2 crystals")
+	check(roster.purchase("hero.zevron").ok and roster.summary().crystals == 0, "Zevron unlocks at exactly 48")
+	var reopened_roster: Profile = Profile.new(roster_file)
+	reopened_roster.load_from_disk()
+	check(reopened_roster.can_select_boss("gromm") and reopened_roster.can_select_boss("zevron"), "earned heroes remain selectable after reopening")
+	check(not reopened_roster.can_select_boss("drakar") and not reopened_roster.can_select_boss("glups"), "the last two characters are earned")
+	for hero: String in ["drakar", "glups"]:
+		var late_roster: Profile = Profile.new(folder.path_join(hero + ".json"))
+		check(late_roster.award_run(result("late-clear-1")).ok and not late_roster.purchase("hero." + hero).ok, hero + " cannot be bought after one Quick clear")
+		check(late_roster.award_run(result("late-clear-2")).ok, hero + " second Quick clear gives the real economy")
+		var unlocked: Dictionary = late_roster.purchase("hero." + hero)
+		check(unlocked.ok and unlocked.cost == (64 if hero == "drakar" else 72) and late_roster.can_select_boss(hero), hero + " earned after two clears")
+		var reload_late: Profile = Profile.new(folder.path_join(hero + ".json"))
+		reload_late.load_from_disk()
+		check(reload_late.can_select_boss(hero) and not reload_late.purchase("hero." + hero).ok, hero + " permanent unlock without double spend")
+
 	var bad_file: String = folder.path_join("unrecognized.json")
 	var file: FileAccess = FileAccess.open(bad_file, FileAccess.WRITE)
 	file.store_string('{"version":9,"unknown":"keep"}')
@@ -94,7 +119,7 @@ func _initialize() -> void:
 	check(not future.award_run(result("must-not-write")).ok and FileAccess.get_file_as_string(bad_file) == unchanged, "fail closed, preserve unrecognized data")
 
 	# Cleanup only directories and files created by this explicitly isolated fixture.
-	for path: String in [profile_file, bad_file, folder]:
+	for path: String in [profile_file, roster_file, folder.path_join("drakar.json"), folder.path_join("glups.json"), bad_file, folder]:
 		DirAccess.remove_absolute(ProjectSettings.globalize_path(path))
 	if failures.is_empty():
 		print("Local profile PASS: versioned atomic persistence, one receipt/award, finite mastery, first-win difficulty, real equipped draft packs, future-profile preservation")

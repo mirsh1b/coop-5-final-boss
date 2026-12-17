@@ -84,7 +84,7 @@ func set_menu_visible(enabled: bool) -> void:
 	if enabled:
 		Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
 		if is_instance_valid(_focus):
-			_focus.grab_focus.call_deferred()
+			_grab_menu_focus.call_deferred()
 
 
 func bind_profile(profile: RefCounted) -> void:
@@ -210,7 +210,12 @@ func _show_page(page: String) -> void:
 	_update_message()
 	_scroller.set_deferred("scroll_vertical", 0)
 	if visible and is_instance_valid(_focus):
-		_focus.grab_focus.call_deferred()
+		_grab_menu_focus.call_deferred()
+
+
+func _grab_menu_focus() -> void:
+	if visible and is_instance_valid(_focus) and _focus.is_inside_tree() and _focus.is_visible_in_tree():
+		_focus.grab_focus()
 
 
 func _heading(title: String, description: String = "") -> void:
@@ -364,6 +369,7 @@ func _refresh_addresses() -> void:
 		_bind.add_item("%s · %s" % [item.ip, item.label])
 		var index := _bind.item_count - 1
 		_bind.set_item_metadata(index, item.ip)
+		_bind.get_popup().set_item_tooltip(index, str(item.get("interface", "")))
 		if str(item.ip) == suggested:
 			_bind.select(index)
 	_bind_value = str(_bind.get_selected_metadata())
@@ -552,9 +558,7 @@ func _update_lobby() -> void:
 		var ping := int(player.get("ping_ms", -1))
 		widgets.nickname.text = str(player.get("nickname", "Свободное место"))
 		widgets.identity.text = str(info.get("name", "Ждём второго игрока"))
-		widgets.portrait.element = str(info.get("element", "fire"))
-		widgets.portrait.ink = Color.from_string(str(info.get("color", "")), UiSkin.DIM.darkened(.15))
-		widgets.portrait.queue_redraw()
+		widgets.portrait.show_boss(info)
 		widgets.ping.text = ("%d мс" % ping) if ping >= 0 and connected else "—"
 		widgets.status.text = "Готов" if ready else ("Выбирает босса" if connected else ("Место зарезервировано" if not player.is_empty() else "Не подключён"))
 		widgets.status.add_theme_color_override("font_color", UiSkin.TEAL if ready else UiSkin.DIM)
@@ -686,8 +690,7 @@ func _heroes() -> void:
 		var details := UiSkin.column(5)
 		var head := UiSkin.row()
 		var art := Emblem.new()
-		art.element = str(boss.get("element", "fire"))
-		art.ink = Color.from_string(str(boss.get("color", "")), UiSkin.GOLD)
+		art.show_boss(boss)
 		art.custom_minimum_size = Vector2(52, 52)
 		head.add_child(art)
 		var nameplate := UiSkin.column(1)
