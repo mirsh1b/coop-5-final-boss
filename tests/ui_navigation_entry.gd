@@ -20,6 +20,7 @@ func _run() -> void:
 	viewport.add_child(menu)
 	await _frames()
 	var lan: Variant = root.get_node("Lan")
+	await _keyboard_journey()
 	await _click(_button("Подключиться по IP"))
 	var address: LineEdit = menu._address
 	var hint: Label = menu._join_status
@@ -77,9 +78,85 @@ func _run() -> void:
 	await _click(_button("Открыть комнату"))
 	_ok(menu._host_status.text.contains("Выберите локальный IP") and _inside_scroll(menu._host_status), "host field error by action is in compact viewport")
 	await _click(_button("В главное меню"))
+	await _pack_journey()
 	if failures == 0:
 		print("PASS real menu input: local-only paste, explicit consent, validation, inline host/join status; checks=", checks, " viewport=", viewport.size, " clipboard=", clip)
 	quit(0 if failures == 0 else 1)
+
+func _keyboard_journey() -> void:
+	await _click(_button("Настройки"))
+	var sliders := menu.find_children("*", "HSlider", true, false) as Array
+	_ok(sliders.size() == 4 and str(sliders[0].accessibility_name) == "Чувствительность", "sliders expose their actual names")
+	await _key(KEY_ESCAPE)
+	var settings := _button("Настройки")
+	_ok(viewport.gui_get_focus_owner() == settings and _inside_scroll(settings), "Escape restores the same visible settings launcher")
+	await _key(KEY_TAB)
+	_ok(viewport.gui_get_focus_owner() == _button("Выход"), "Tab continues to the real next button rather than restarting at Host")
+	await _key(KEY_TAB, true)
+	_ok(viewport.gui_get_focus_owner() == settings, "Shift+Tab returns to the previous home action")
+	await _key(KEY_ENTER)
+	_ok(menu._page == "settings", "keyboard Enter activates the restored action")
+	await _click(_button("В главное меню"))
+	_ok(viewport.gui_get_focus_owner() == _button("Настройки"), "mouse Back also restores context")
+	await _click(_button("Постоянная прокачка"))
+	await _click(_button("Рекорды и достижения"))
+	var picker: OptionButton = menu._content.find_children("*", "OptionButton", true, false)[0]
+	picker.select(2)
+	picker.item_selected.emit(2)
+	await _frames()
+	var refreshed: OptionButton = menu._content.find_children("*", "OptionButton", true, false)[0]
+	_ok(viewport.gui_get_focus_owner() == refreshed and refreshed.get_selected_metadata() == "next" and _inside_scroll(refreshed), "rebuilt career filter stays focused and visible")
+	await _key(KEY_ESCAPE)
+	_ok(viewport.gui_get_focus_owner() == _button("Рекорды и достижения"), "nested Back restores the right profile action")
+	await _click(_button("Стартовые приёмы"))
+	var hero: OptionButton = menu._content.find_children("*", "OptionButton", true, false)[0]
+	hero.select(1)
+	hero.item_selected.emit(1)
+	await _frames()
+	var active: OptionButton = menu._content.find_children("*", "OptionButton", true, false)[0]
+	_ok(viewport.gui_get_focus_owner() == active and active.selected == 1, "changing a hero keeps the chooser focused")
+	await _key(KEY_ESCAPE)
+	await _key(KEY_ESCAPE)
+	_ok(viewport.gui_get_focus_owner() == _button("Постоянная прокачка"), "nested Esc returns to the initiating home action")
+
+func _pack_journey() -> void:
+	var profile: Variant = menu._profile
+	var path: String = profile.get("_path")
+	# Fixtures are restricted to this runner's disposable XDG data folder. They
+	# use the real public receipt/pricing methods; no free-credit writes.
+	for i in range(3):
+		var reward: Dictionary = profile.award_run({"run_id":"nav-receipt-%d" % i,"boss":"mortis","waves_cleared":15,"mode":"quick","difficulty":2,"outcome":"win"})
+		_ok(reward.ok, "accepted disposable progression fixture")
+	var a := "draft.ember_ledger"
+	var b := "draft.bone_registry"
+	var c := "draft.half_throne"
+	for id in [b, a, c]: _ok(profile.purchase(id).ok, "paid pack in isolated profile")
+	await _click(_button("Постоянная прокачка"))
+	await _click(_button("Мои наборы"))
+	_ok(menu._page == "packs" and _pack_button(c).text == "Заменить набор", "two active and a reserve pack have an explicit replacement path")
+	var before := FileAccess.get_file_as_string(path)
+	await _click(_pack_button(c))
+	_ok(menu._page == "swap" and FileAccess.get_file_as_string(path) == before, "opening a swap cannot change either slot")
+	_ok(viewport.gui_get_focus_owner() == _button("Оставить как есть"), "destructive-by-accident Enter cannot choose an outgoing pack")
+	await _key(KEY_ENTER)
+	_ok(menu._page == "packs" and FileAccess.get_file_as_string(path) == before, "keyboard cancel leaves exact profile bytes unchanged")
+	_ok(viewport.gui_get_focus_owner() == _pack_button(c) and _inside_scroll(_pack_button(c)), "cancel returns to the original reserve pack, even in a compact scroller")
+	await _click(_pack_button(c))
+	await _click(_pack_button(b))
+	_ok(menu._page == "packs" and _pack_button(c).text == "Снять набор" and _pack_button(b).text == "Заменить набор", "real button exchanges exactly the chosen two labels")
+	_ok(profile.draft_unlocks() == [a,c] and profile.summary().crystals == 35, "pack swap is free; all 3 packs remain owned")
+	var reopened: Dictionary = profile.load_from_disk()
+	_ok(reopened.equipped_packs == [a,c] and reopened.unlocks.has(b), "swap persisted, outgoing pack still owned")
+	var local_wire: Array = root.get_node("Lan").call("_wire_loadout", "mortis")
+	_ok(local_wire == [a,c], "production LAN synchronizer now carries only the chosen pair")
+	_ok(not menu._profile_feedback.text.is_empty() and _inside_scroll(menu._profile_feedback), "compact viewport communicates which two packs moved")
+
+func _pack_button(id: String) -> Button:
+	for node in menu.find_children("*", "Button", true, false):
+		if node is Button and node.is_visible_in_tree() and str(node.get_meta("pack_id", "")) == id:
+			return node
+	_ok(false, "missing pack action: " + id)
+	return null
 
 func _frames() -> void:
 	for _i in range(4): await process_frame

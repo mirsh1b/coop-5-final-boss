@@ -24,7 +24,7 @@ STRICT = {
 }
 PEERS = ['test_lan_enet', 'test_daily_enet', 'test_ui_shell', 'test_entry_battle', 'test_endless_entry',
          'test_profile_receipt_entry', 'test_lan_resume_choice', 'test_rally_entry', 'test_coop_checkpoints',
-         'test_mastery_opening_entry', 'test_late_result_entry', 'test_sun_palace_entry', 'test_frame_stall_entry']
+         'test_mastery_opening_entry', 'test_late_result_entry', 'test_sun_palace_entry', 'test_frame_stall_entry', 'test_rescue_guidance_entry']
 ERROR = re.compile(r'^\s*ERROR:|^SCRIPT ERROR|\bParse Error\b|\bSMOKE FAIL\b|Traceback \(most recent call last\)|ObjectDB instances.*leaked|resources still in use', re.M)
 
 

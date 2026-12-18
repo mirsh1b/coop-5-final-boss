@@ -54,7 +54,7 @@ def main():
     parser.add_argument("--host-fps", type=int, default=23)
     parser.add_argument("--guest-fps", type=int, default=72)
     parser.add_argument("--mode", choices=("quick", "classic"), default="quick")
-    parser.add_argument("--arena", choices=("citadel", "frostkeep", "sun_palace"), default="citadel")
+    parser.add_argument("--arena", choices=("citadel", "frostkeep", "sun_palace", "sky_terrace", "astral_borough"), default="citadel")
     parser.add_argument("--godot", default=os.environ.get("GODOT", shutil.which("godot4") or "godot"))
     parser.add_argument("--log-dir", type=Path, help="Copy per-process logs here; temporary game saves are not kept")
     parser.add_argument("--nightmare-waves", type=int, choices=range(1, 15), metavar="1..14",

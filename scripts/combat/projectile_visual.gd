@@ -1,8 +1,8 @@
 extends RefCounted
 ## An opaque, flat-shaded silhouette at the original projectile anchor. The
 ## narrow end faces local -Z; the decorative wake only extends behind it.
-const STYLES := [&"bolt", &"shock_bolt", &"acid_spit", &"boulder"]
-const CACHE_LIMIT := 28 # Four silhouettes × seven combat pigments.
+const STYLES := [&"bolt", &"shock_bolt", &"acid_spit", &"boulder", &"fire_wave"]
+const CACHE_LIMIT := 35 # Five silhouettes × seven combat pigments.
 var _meshes: Dictionary = {}
 var _paint: StandardMaterial3D
 
@@ -25,7 +25,12 @@ func make(style: StringName, tone: Color, radius: float) -> MeshInstance3D:
 	node.mesh = shape
 	node.material_override = _paint
 	node.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-	node.scale = Vector3.ONE * (0.18 + radius * (0.45 if style == &"boulder" else 0.32))
+	if style == &"fire_wave":
+		# Width follows the existing effect; height and depth do not swell
+		# with upgrades. Its low, broad cross-section still hugs the ground.
+		node.scale = Vector3(clampf(radius, 1.2, 5.9), 1.0, 1.0)
+	else:
+		node.scale = Vector3.ONE * (0.18 + radius * (0.45 if style == &"boulder" else 0.32))
 	return node
 
 # Each Vector4 is (center x, center y, lengthwise z, radius). Connecting
@@ -53,10 +58,62 @@ static func _strand(tool: SurfaceTool, rings: Array, sides: int, aspect: float, 
 					tool.add_vertex(previous[next]); tool.add_vertex(ring[next]); tool.add_vertex(ring[i])
 		previous = ring
 
+static func _face(tool: SurfaceTool, tone: Color, a: Vector3, b: Vector3, c: Vector3) -> void:
+	tool.set_color(tone)
+	tool.add_vertex(a)
+	tool.add_vertex(b)
+	tool.add_vertex(c)
+
+static func _crest_column(x: float) -> PackedVector3Array:
+	var fullness := sqrt(maxf(0.0, 1.0 - x*x))
+	var lead := -0.93 * fullness
+	# A solid wedge remains visible edge-on; the tapered ends may meet at
+	# a single point, so only non-zero faces are emitted for those columns.
+	return PackedVector3Array([
+		Vector3(x, -0.57, lead),
+		Vector3(x, -0.57 + 0.38 * fullness, lead + 0.18 * fullness),
+		Vector3(x, -0.57 + 0.12 * fullness, lead + 0.68 * fullness),
+		Vector3(x, -0.57 - 0.09 * fullness, lead + 0.29 * fullness)
+	])
+
+static func _fire_crest(tool: SurfaceTool, tone: Color) -> void:
+	var paint := [tone.lightened(0.64), tone.lightened(0.08), tone.darkened(0.48), tone.darkened(0.19)]
+	var previous := _crest_column(-1.0)
+	for n in range(1,13):
+		var next := _crest_column(-1.0 + float(n)/6.0)
+		for j in 4:
+			var k := (j+1)%4
+			if n > 1:
+				_face(tool, paint[j], previous[j], previous[k], next[k])
+			if n < 12:
+				_face(tool, paint[j], previous[j], next[k], next[j])
+		previous = next
+	# Five asymmetric tongues. Their tails lean back from the leading edge,
+	# with open gaps rather than a solid opaque curtain hiding enemies.
+	for j in 5:
+		var x: float = [-0.73,-0.39,-0.03,0.31,0.65][j]
+		var fullness := sqrt(1.0-x*x)
+		var base_z := -0.61 * fullness
+		var width := 0.06 + 0.046 * fullness
+		var left := Vector3(x-width,-0.49,base_z)
+		var right := Vector3(x+width,-0.49,base_z)
+		var wing := -1.0 if j%2==0 else 1.0
+		var rise := 0.25 + 0.28 * fullness
+		var ridge := Vector3(x+0.026*wing,rise,base_z+0.48)
+		var heel := Vector3(x+0.015*wing,-0.37,base_z+0.60)
+		var end := Vector3(x + wing*(0.07 + 0.018*j), rise*0.49, base_z + (1.39 if j%2==0 else 1.00))
+		_face(tool, tone.lightened(0.76), left, right, ridge)
+		_face(tool, tone, left, ridge, heel)
+		_face(tool, tone.darkened(0.32), right, heel, ridge)
+		_face(tool, tone.lightened(0.27), ridge, end, heel)
+		_face(tool, tone.darkened(0.22), left, heel, right)
+
 static func _build(style: StringName, tone: Color) -> ArrayMesh:
 	var tool := SurfaceTool.new()
 	tool.begin(Mesh.PRIMITIVE_TRIANGLES)
 	match style:
+		&"fire_wave":
+			_fire_crest(tool, tone)
 		&"shock_bolt":
 			# Split electric kink, solid from the top and from the side.
 			_strand(tool, [Vector4(0,0,-0.98,0), Vector4(0,0,-0.16,0.62), Vector4(-0.49,0.30,0.40,0.33),

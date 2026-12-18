@@ -54,7 +54,7 @@ func _ready() -> void:
 	_goal = int(args[3])
 	_difficulty = int(args[4])
 	var selected: String = OS.get_environment("BB_TEST_ARENA")
-	if selected in ["frostkeep", "sun_palace", "sky_terrace"]:
+	if selected in ["frostkeep", "sun_palace", "sky_terrace", "astral_borough"]:
 		_arena_id = selected
 		_expected_path = "res://arena/%s.tscn" % selected
 	elif selected not in ["", "citadel"]:

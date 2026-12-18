@@ -42,6 +42,8 @@ var first_match := ""
 var ready_retry := 0.0
 var roster_test := false
 var roster_case := false
+var school_case := false
+var school_prior := {}
 
 func _initialize() -> void:
 	_boot.call_deferred()
@@ -62,7 +64,8 @@ func _boot() -> void:
 	team_probe = OS.get_environment("BB_TEST_TEAMWORK") == "1" and phase == "earn1"
 	roster_test = OS.get_environment("BB_TEST_ROSTER_REMATCH") == "1"
 	roster_case = roster_test and phase == "earn1"
-	rematch_case = (OS.get_environment("BB_TEST_LOBBY_REMATCH") == "1" and phase == "earn2") or roster_case
+	school_case = OS.get_environment("BB_TEST_SCHOOL") == "1" and phase == "earn1"
+	rematch_case = (OS.get_environment("BB_TEST_LOBBY_REMATCH") == "1" and phase == "earn2") or roster_case or school_case
 	if not phase.begins_with("earn") and OS.has_environment("BB_TEST_OPENING_DIFFICULTY"):
 		tier = clampi(int(OS.get_environment("BB_TEST_OPENING_DIFFICULTY")), 2, 4)
 	local = 0 if role == "host" else 1
@@ -70,8 +73,10 @@ func _boot() -> void:
 	app = (load(str(ProjectSettings.get_setting("application/run/main_scene"))) as PackedScene).instantiate()
 	root.add_child(app)
 	var profile: Profile = app.get("_profile")
+	if school_case and not _prepare_school(profile):
+		return
 	var pre := profile.summary()
-	var expected_runs := {"earn1":0,"earn2":1,"host_alt":2,"guest_alt":2}
+	var expected_runs := {"earn1":15 if school_case else 0,"earn2":1,"host_alt":2,"guest_alt":2}
 	if not check(expected_runs.has(phase) and pre.total_runs == expected_runs[phase], "prior native run count survives an executable restart"):
 		return
 	if phase.begins_with("earn"):
@@ -92,6 +97,30 @@ func _boot() -> void:
 	else:
 		check(lan.join_host("127.0.0.1:%d" % port, "Открытие · напарник", "mortis") == OK, "ENet client connecting")
 
+# Only prior saves are prepared by fixtures. The 16th accelerated terminal
+# result, both roster selections, lobby acknowledgements, wave-one HUD and
+# casts must all happen in real, separate production game processes.
+func _prepare_school(profile: Profile) -> bool:
+	if not check(profile.summary().total_runs == 0, "school driver requires a fresh, isolated directory"):
+		return false
+	var prior := ["vulkan","vulkan","mortis","gromm","mortis","gromm","zevron","vulkan","drakar","gromm","glups","zevron","drakar","glups","mortis"]
+	var shop := ["hero.gromm", "hero.zevron", "hero.drakar", "hero.glups", "draft.ember_ledger", "draft.bone_registry", "draft.half_throne", "draft.storm_mason"]
+	for ix: int in range(prior.size()):
+		var id: String = prior[ix]
+		if not check(profile.can_select_boss(id) and profile.award_run({"run_id":"prior-school-%d" % ix, "boss":id,"mode":"quick","difficulty":2,"outcome":"win","waves_cleared":15}).ok, "prior progress fixture follows real ownership/receipt rules"):
+			return false
+		for item: String in shop:
+			if not profile.is_unlocked(item) and not profile.purchase(item).ok:
+				break
+	school_prior = profile.summary()
+	var local_hero: String = selected_names[local]
+	return check(school_prior.roster_school[25].xp == 8850 and not school_prior.roster_school[25].active and not school_prior.mastery[local_hero].openings[1].available, "15 balanced prior results leave both advanced moves genuinely locked")
+
+func _cast_slot(seat: int) -> String:
+	if rematch_active and school_case:
+		return "special" if seat == 0 else "q"
+	return "e"
+
 func _click(menu: Node, title: String) -> bool:
 	for candidate: Node in menu.find_children("*", "Button", true, false):
 		var b := candidate as Button
@@ -104,6 +133,8 @@ func _expected(seat: int) -> String:
 	if rematch_active:
 		if roster_case:
 			return ""
+		if school_case:
+			return "crater_seal" if seat == 0 else "grave_warden"
 		return "forge_breath" if seat == 0 else "borrowed_breath"
 	if seat == 0 and phase == "host_alt":
 		return "forge_breath"
@@ -171,7 +202,7 @@ func _cast(event: Dictionary) -> void:
 			"heal":
 				var ledger: Array = combat_healing if live.run.director.phase in ["wave", "endless"] else break_healing
 				ledger[int(event.seat)] += float(event.amount)
-	if event.get("kind") == "cast" and event.get("slot") == "e":
+	if event.get("kind") == "cast" and event.get("slot") == _cast_slot(int(event.seat)):
 		casts[int(event.seat)] = str(event.style)
 
 func _process(delta: float) -> bool:
@@ -209,12 +240,12 @@ func _process(delta: float) -> bool:
 	var builds: Dictionary = latest.get("builds", {})
 	for seat: int in [0,1]:
 		# Public builds intentionally omit identity; the authoritative avatar snapshot owns it.
-		if not builds.has(seat) or str(latest.get("players", {}).get(seat, {}).get("boss", "")) != selected_names[seat] or str(builds[seat].get("variants", {}).get("e", "")) != _expected(seat):
+		if not builds.has(seat) or str(latest.get("players", {}).get(seat, {}).get("boss", "")) != selected_names[seat] or str(builds[seat].get("variants", {}).get(_cast_slot(seat), "")) != _expected(seat):
 			return false
 		if not check(int(builds[seat].get("picks", -1)) == 0, "opening did not invent a private draft pick"):
 			return false
-	var own: Dictionary = Catalog.get_ability(str(selected_names[local]), "e", _expected(local))
-	var main_skill: Variant = live.hud._skills.get("e", {}).get("name")
+	var own: Dictionary = Catalog.get_ability(str(selected_names[local]), _cast_slot(local), _expected(local))
+	var main_skill: Variant = live.hud._skills.get(_cast_slot(local), {}).get("name")
 	if not is_instance_valid(main_skill) or str(main_skill.text) != str(own.label):
 		return false
 	since += delta
@@ -224,7 +255,9 @@ func _process(delta: float) -> bool:
 	sequence += 1
 	if sequence > 1:
 		e_edge += 1
-	lan.submit_input({"seq":sequence,"move":Vector2.ZERO,"yaw":0.0,"pitch":0.1,"held":0,"e":e_edge})
+	var input := {"seq":sequence,"move":Vector2.ZERO,"yaw":0.0,"pitch":0.1,"held":0}
+	input[_cast_slot(local)] = e_edge
+	lan.submit_input(input)
 	if latest.get("enemies", []).is_empty() or sequence < 5:
 		return false
 	# The guest continues submitting until the launcher observes the host's casts.
@@ -232,8 +265,8 @@ func _process(delta: float) -> bool:
 		print("REMATCH VIEW guest " if rematch_active else "MASTERY VIEW guest ", phase, " ", own.label)
 	if role == "host" and casts.has(0) and casts.has(1):
 		for seat: int in [0,1]:
-			var spec: Dictionary = Catalog.get_ability(str(selected_names[seat]), "e", _expected(seat))
-			if not check(casts[seat] == str(spec.style), "actual E button produced the matching host-authoritative cast"):
+			var spec: Dictionary = Catalog.get_ability(str(selected_names[seat]), _cast_slot(seat), _expected(seat))
+			if not check(casts[seat] == str(spec.style), "actual selected action produced the matching host-authoritative cast"):
 				return false
 		finished = true
 		print("REMATCH CASTS " if rematch_active else "MASTERY CASTS ", phase, " ", casts[0], " + ", casts[1], " · original coins and zero draft picks · wave 1 · tier=", tier)
@@ -295,6 +328,21 @@ func _verify_earned() -> void:
 	var view := p.load_from_disk()
 	var plays := 1 if phase == "earn1" else 2
 	var own: String = selected_names[local]
+	if school_case:
+		var earned: Dictionary = live.hud._local_reward
+		if not check(view.total_runs == 16 and view.wins == 16 and view.roster_school[25].xp == 9440 and view.roster_school[25].active and view.mastery[own].xp == int(school_prior.mastery[own].xp) + 590 and view.mastery[own].level < 25 and view.crystals == int(school_prior.crystals) + 39, "terminal result crosses school threshold without gifting XP, currency or rank"):
+			return
+		if not check(view.mastery[own].openings[1].available and view.mastery[own].openings[1].basis == "school" and p.opening_styles().is_empty() and earned.new_school == ["Специализация"] and earned.new_openings.size() == 6, "six affordable advanced styles newly eligible with no auto-equip"):
+			return
+		var saw_banner := false
+		for label: Node in live.hud.find_children("*", "Label", true, false):
+			if label.is_visible_in_tree() and str(label.text).contains("Открыта школа совета: Специализация"):
+				saw_banner = true
+		if not check(saw_banner, "real results panel explained the school threshold"):
+			return
+		print("MASTERY EARNED ", phase, " ", role, " school=8850->9440 own=", view.mastery[own].xp, " rank=", view.mastery[own].level, " eligible_moves=6")
+		awaiting_return = true
+		return
 	var other: String = selected_names[1 - local]
 	if not check(view.total_runs == plays and view.wins == plays and view.crystals == 39 * plays - (32 if plays == 2 and role == "guest" and roster_test else 0) and view.mastery[own].xp == 590 * plays and view.mastery[other].xp == 0, "genuine wallet and independent mastery for both executable restarts"):
 		return
@@ -370,7 +418,7 @@ func _rematch_lobby(delta: float) -> void:
 	for seat: int in [0,1]:
 		if str(records.get(seat, {}).get("opening_style", "")) != _expected(seat):
 			return
-	var teammate := Catalog.get_ability(str(selected_names[1 - local]), "e", _expected(1 - local))
+	var teammate := Catalog.get_ability(str(selected_names[1 - local]), _cast_slot(1-local), _expected(1 - local))
 	if not str(menu._seat_widgets[1-local].identity.text).contains(str(teammate.label)):
 		return
 	ready_retry += delta

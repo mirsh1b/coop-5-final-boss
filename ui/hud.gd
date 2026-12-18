@@ -14,12 +14,12 @@ const GUIDE := [
 	["Приёмы", "ЛКМ/ПКМ · Q/E · R — личная ульта. Шкалы внизу показывают перезарядку."],
 	["Дуэт", "Когда шкала «Конца света» заполнилась, нажмите T оба в течение трёх секунд."],
 	["Сигналы", "G — позвать напарника к вашему месту. Если вы пали, G ставит метку помощи. V — ответить «Иду» на сигнал напарника."],
-	["Помощь", "Рядом с павшим напарником держите F. На передышке: B — постройки, 1–3 — улучшения."],
+	["Помощь", "Рядом с павшим напарником держите F без укрытия между вами. Если вы пали, C переключает камеру на напарника и обратно. На передышке: B — постройки, 1–3 — улучшения."],
 ]
 const ABILITIES := [["primary", "ЛКМ", "Атака"], ["special", "ПКМ", "Особая"], ["q", "Q", "Приём I"],
 	["e", "E", "Приём II"], ["ultimate", "R", "Ульта"], ["dash", "SHIFT", "Рывок"]]
 const MODE_LIMIT := {"quick": 15, "classic": 30, "endless": 0}
-const ARENA_TITLE := {"citadel":"Вулканическая цитадель", "frostkeep":"Ледяная крепость", "sun_palace":"Дворец полудня", "sky_terrace":"Парящие сады"}
+const ARENA_TITLE := {"citadel":"Вулканическая цитадель", "frostkeep":"Ледяная крепость", "sun_palace":"Дворец полудня", "sky_terrace":"Парящие сады", "astral_borough":"Звёздный квартал"}
 const MODE_TITLE := {"quick": "Быстрый", "classic": "Классика", "endless": "Бесконечный"}
 const RARITIES := {"common": "Обычное", "uncommon": "Необычное", "rare": "Редкое", "epic": "Эпическое", "legendary": "Легендарное"}
 const PHASES := ["", "Фаза I", "Фаза II · Ярость", "Фаза III · Катаклизм"]
@@ -57,6 +57,7 @@ var _pair_bar: ProgressBar
 var _pair_status: Label
 var _network: Label
 var _local_sync_wait := false
+var _watching_partner := false
 var _guide: CenterContainer
 var _reticle: Control
 var _combo_line: Label
@@ -552,6 +553,12 @@ func _state(seat: int) -> Dictionary:
 	return found
 
 
+func set_partner_view(watching: bool) -> void:
+	_watching_partner = watching
+	if _active:
+		_draw_readings()
+
+
 func set_local_sync_wait(waiting: bool) -> void:
 	_local_sync_wait = waiting
 	if _active:
@@ -678,17 +685,14 @@ func _draw_readings() -> void:
 	var other_call: Dictionary = calls.get(1 - _local_seat, {})
 	if bool(player.get("down", false)):
 		_help.text = "Вы пали · G — позвать на помощь"
-		if bool(mine_call.get("help", false)):
+		if float(player.get("revive_progress", 0.0)) > 0.0:
+			_help.text = "Напарник поднимает вас · %d%%" % mini(99, ceili(float(player.revive_progress) * 100.0))
+		elif bool(mine_call.get("help", false)):
 			_help.text = "Напарник спешит на помощь" if bool(mine_call.get("answered", false)) else "Вы позвали на помощь · ждите напарника"
+		if not bool(partner.get("down", false)) and bool(partner.get("connected", true)):
+			_help.text += " · C — к себе" if _watching_partner else " · C — вид напарника"
 	elif bool(partner.get("down", false)):
-		var gap: Vector3 = player.get("pos", Vector3.ZERO) - partner.get("pos", Vector3.INF)
-		var reach := 4.8 + maxf(float(player.get("scale", 1)), float(partner.get("scale", 1))) * .7
-		var near := Vector2(gap.x, gap.z).length() <= reach and absf(gap.y) <= 2.5
-		_help.text = "Удерживайте F, чтобы воскресить напарника" if near else "Подойдите к напарнику и удерживайте F"
-		if not near and bool(other_call.get("help", false)):
-			_help.text = "На помощь: " + _rally_bearing(other_call.pos, player.get("pos", Vector3.ZERO))
-			if not bool(other_call.get("answered", false)):
-				_help.text += " · V — иду"
+		_help.text = _rescue_hint(player, partner, other_call)
 	elif not other_call.is_empty():
 		_help.text = ("К месту сбора: " if bool(other_call.get("answered", false)) else "Напарник зовёт: ") + _rally_bearing(other_call.pos, player.get("pos", Vector3.ZERO))
 		if not bool(other_call.get("answered", false)):
@@ -697,6 +701,30 @@ func _draw_readings() -> void:
 		_help.text = "Напарник идёт к вашей метке" if bool(mine_call.get("answered", false)) else "Метка сбора поставлена"
 	else:
 		_help.text = "G  Сбор    ·    F  Помощь    ·    TAB  Характеристики    ·    ESC  Меню"
+
+
+func _rescue_hint(helper: Dictionary, fallen: Dictionary, request: Dictionary) -> String:
+	var gate := int(_combat.get("aid_gate", Recovery.Aid.NONE))
+	match gate:
+		Recovery.Aid.COVER:
+			return "Между вами укрытие · обойдите его, затем держите F"
+		Recovery.Aid.OTHER_LEVEL:
+			return "Вы на разной высоте · подойдите к напарнику на его уровне"
+		Recovery.Aid.HIT:
+			return "Удар прервал помощь · снова удерживайте F"
+		Recovery.Aid.DASH:
+			return "Дождитесь конца рывка, затем держите F"
+		Recovery.Aid.READY:
+			var amount := float(fallen.get("revive_progress", 0.0))
+			return "Не отпускайте F · %d%%" % mini(99, ceili(amount * 100.0)) if amount > 0.0 else "Удерживайте F, чтобы воскресить напарника"
+	var origin: Variant = helper.get("pos")
+	var point: Variant = fallen.get("pos")
+	if not origin is Vector3 or not point is Vector3:
+		return "Подойдите к павшему напарнику"
+	var text := "На помощь: " + _rally_bearing(point, origin)
+	if bool(request.get("help", false)) and not bool(request.get("answered", false)):
+		text += " · V — иду"
+	return text
 
 
 func _rally_bearing(target: Vector3, origin: Vector3) -> String:
@@ -1190,8 +1218,16 @@ func _result_panel() -> void:
 	if "difficulty.nightmare" in _local_reward.get("new_unlocks", []):
 		_panel.add_child(UiSkin.label("Открыта кошмарная сложность для вашей комнаты.", 15, UiSkin.GOLD))
 	var starts: Array = _local_reward.get("new_openings", [])
-	if not starts.is_empty():
-		_panel.add_child(UiSkin.label("Новый стартовый приём: %s. Выберите его в лобби перед следующим забегом." % ", ".join(starts), 15, UiSkin.TEAL, true))
+	var schools: Array = _local_reward.get("new_school", [])
+	var progress_note := "Открыта школа совета: %s. " % str(schools.back()) if not schools.is_empty() else ""
+	if starts.size() == 1:
+		progress_note += "Новый стартовый приём: %s. Выберите его в лобби перед следующим забегом." % str(starts[0])
+	elif starts.size() > 1:
+		progress_note += "Новых стартовых приёмов: %d. Посмотрите их у освоенных боссов в лобби." % starts.size()
+	elif not schools.is_empty():
+		progress_note += "Теперь освоенным боссам проще открыть стартовые приёмы."
+	if not progress_note.is_empty():
+		_panel.add_child(UiSkin.label(progress_note, 15, UiSkin.TEAL, true))
 	var earned: Array = _local_reward.get("new_achievements", [])
 	if not earned.is_empty() and earned[0] is Dictionary:
 		var first := str(earned[0].get("name", ""))

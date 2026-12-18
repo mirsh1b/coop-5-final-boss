@@ -2,6 +2,7 @@ extends Node3D
 ## Deterministic, host-owned two-seat combat. Guests send intent and render snapshots.
 
 signal input_sample(input: Dictionary)
+signal partner_view_changed(watching: bool)
 signal combat_event(event: Dictionary)
 signal all_players_down
 signal enemy_defeated(enemy: Node3D, killer_id: int)
@@ -9,6 +10,7 @@ signal enemy_defeated(enemy: Node3D, killer_id: int)
 const Avatar = preload("res://scripts/combat/boss_avatar.gd")
 const FX = preload("res://scripts/combat/combat_fx.gd")
 const Recovery = preload("res://scripts/combat/recovery_rules.gd")
+const CameraClearance = preload("res://scripts/combat/camera_clearance.gd")
 const Kits = preload("res://scripts/combat/combat_kits.gd")
 const Synergy = preload("res://scripts/combat/combat_synergy.gd")
 const SummonArt = preload("res://scripts/combat/summon_visual.gd")
@@ -48,6 +50,13 @@ var camera_pitch: float = 0.27
 var camera_zoom: float = 12.8
 var camera_sensitivity: float = 0.00275
 var camera_initialized: bool = false
+var _camera_anchor := Vector3.ZERO # final collision-safe eye, with shake removed
+var _camera_guard := CameraClearance.new()
+# Separate orbit: looking around a living partner never turns the fallen boss's
+# action aim, changes their zoom or sends camera ownership to the other seat.
+var _partner_view := false
+var _partner_orbit := Vector3.ZERO # yaw, pitch, distance
+var _aid_gate: int = Recovery.Aid.NONE
 var sample_time: float = 0.0
 var sample_seq: int = 0
 var sample_counters: Dictionary = {}
@@ -152,6 +161,8 @@ func setup(roster: Dictionary, authority: bool, local_seat: int) -> void:
 
 func _reset() -> void:
 	enabled = false
+	_end_partner_view()
+	_aid_gate = Recovery.Aid.NONE
 	if battle_relics != null:
 		battle_relics.reset()
 	for p: Dictionary in players.values():
@@ -211,6 +222,7 @@ func set_active(active: bool) -> void:
 		return
 	enabled = active
 	if not enabled:
+		_end_partner_view()
 		_clear_intentions()
 		_set_mouse(false)
 		# A reconnect freezes world timers rather than spending one player's casts.
@@ -246,6 +258,8 @@ func set_connected(seat: int, connected: bool) -> void:
 	for key: String in ACTIONS:
 		p.counters[key] = 0
 	if not connected:
+		_end_partner_view()
+		_aid_gate = Recovery.Aid.NONE
 		pair_armed = -1
 		for player: Dictionary in players.values():
 			player.reviving = false
@@ -753,7 +767,20 @@ func _toss_slime(seat: int, direction: Vector3, damage: float, radius: float, du
 	slime.landing = {"damage": damage, "radius": radius, "status": "acid",
 		"knockback": 15.0 if duo else 9.0, "element": "acid"}
 
+func _rescue_gate(helper: Dictionary, fallen: Dictionary) -> int:
+	if bool(helper.down) or not bool(helper.connected) or not bool(fallen.connected):
+		return Recovery.Aid.NONE
+	var range_result := Recovery.range_gate(helper.pos, fallen.pos, float(helper.scale), float(fallen.scale))
+	if range_result != Recovery.Aid.READY:
+		return range_result
+	if float(helper.hurt_until) > clock:
+		return Recovery.Aid.HIT
+	if float(helper.dash_until) > clock:
+		return Recovery.Aid.DASH
+	return Recovery.Aid.READY if _line_of_sight(helper.pos, fallen.pos, 1.3) else Recovery.Aid.COVER
+
 func _update_revives(delta: float) -> void:
+	_aid_gate = Recovery.Aid.NONE
 	for p: Dictionary in players.values():
 		p.reviving = false
 	for seat: int in range(2):
@@ -764,17 +791,15 @@ func _update_revives(delta: float) -> void:
 		if not bool(mate.down):
 			mate.revive_progress = 0.0
 			continue
-		var reach: float = 4.8 + maxf(float(p.scale), float(mate.scale)) * 0.7
-		var can: bool = not bool(p.down) and bool(p.connected) and bool(mate.connected) and (int(p.held) & 1) != 0
-		can = can and _flat(Vector3(p.pos) - Vector3(mate.pos)).length() <= reach and absf(Vector3(p.pos).y - Vector3(mate.pos).y) <= 2.5
-		can = can and float(p.dash_until) <= clock and float(p.hurt_until) <= clock and _line_of_sight(p.pos, mate.pos, 1.3)
-		if not can:
+		_aid_gate = _rescue_gate(p, mate)
+		if _aid_gate != Recovery.Aid.READY or (int(p.held) & 1) == 0:
 			mate.revive_progress = 0.0
 			continue
 		p.reviving = true
 		p.pose = "revive"
 		mate.revive_progress = minf(1.0, float(mate.revive_progress) + delta / REVIVE_SECONDS)
 		if float(mate.revive_progress) >= 0.99995:
+			_aid_gate = Recovery.Aid.NONE
 			mate.down = false
 			mate.revive_progress = 0.0
 			mate.hp = float(mate.max_hp) * Recovery.PARTNER_FRACTION
@@ -1609,6 +1634,7 @@ func apply_build(seat: int, build: Dictionary) -> void:
 func settle_break(difficulty: int = 2) -> void:
 	if not authoritative or wipe:
 		return
+	_aid_gate = Recovery.Aid.NONE
 	schedule.clear()
 	for shot: Dictionary in projectiles:
 		_emit("projectile_end", shot.seat, shot.position, {"projectile": shot.id})
@@ -1720,10 +1746,13 @@ func snapshot() -> Dictionary:
 			send.append(cue)
 	send.sort_custom(func(a: Dictionary, b: Dictionary) -> bool: return int(a.id) < int(b.id))
 	snapshot_serial += 1
-	return {"t": clock, "sequence": snapshot_serial, "players": all, "destruction": destruction,
+	var frame := {"t": clock, "sequence": snapshot_serial, "players": all, "destruction": destruction,
 		"pair_ready": _can_pair(), "pair_armed": pair_armed, "pair_window": maxf(0.0, pair_deadline - clock) if pair_armed >= 0 else 0.0,
 		"events": send.duplicate(true), "event_serial": event_serial,
 		"minions": summons, "minion_counts": owned, "all_down": wipe, "running": enabled}
+	if _aid_gate != Recovery.Aid.NONE:
+		frame["aid_gate"] = _aid_gate
+	return frame
 
 func apply_snapshot(state: Dictionary) -> void:
 	if authoritative or players.is_empty():
@@ -1735,6 +1764,7 @@ func apply_snapshot(state: Dictionary) -> void:
 	if not remote is Dictionary:
 		return
 	received_snapshot = seq
+	_aid_gate = clampi(int(state.get("aid_gate", Recovery.Aid.NONE)), Recovery.Aid.NONE, Recovery.Aid.READY)
 	var t: Variant = state.get("t", clock)
 	if _finite_number(t):
 		clock = maxf(clock, float(t))
@@ -1953,37 +1983,67 @@ func set_camera_settings(sensitivity: float, reduced_motion: bool = false, show_
 		if reduced_motion or not shake_enabled:
 			effects.shake = 0.0
 
+func _can_watch_partner() -> bool:
+	if not enabled or not players.has(my_seat) or not players.has(1 - my_seat):
+		return false
+	var mine: Dictionary = players[my_seat]
+	var other: Dictionary = players[1 - my_seat]
+	return bool(mine.down) and bool(mine.connected) and bool(other.connected) and not bool(other.down)
+
+func _end_partner_view() -> void:
+	if not _partner_view:
+		return
+	_partner_view = false
+	camera_initialized = false # an immediate cut, never a sweep through the level
+	partner_view_changed.emit(false)
+
+func _toggle_partner_view() -> bool:
+	if not input_enabled or not _can_watch_partner():
+		return false
+	if _partner_view:
+		_end_partner_view()
+	else:
+		var other: Dictionary = players[1 - my_seat]
+		_partner_orbit = Vector3(float(other.yaw), clampf(camera_pitch, 0.18, 0.8), camera_zoom)
+		_partner_view = true
+		camera_initialized = false
+		partner_view_changed.emit(true)
+	return true
+
 func _update_camera(delta: float) -> void:
 	if not is_instance_valid(camera) or not players.has(my_seat):
 		return
-	var p: Dictionary = players[my_seat]
+	if _partner_view and not _can_watch_partner():
+		_end_partner_view()
+	var p: Dictionary = players[1 - my_seat if _partner_view else my_seat]
+	var yaw := _partner_orbit.x if _partner_view else camera_yaw
+	var pitch := _partner_orbit.y if _partner_view else camera_pitch
+	var zoom := _partner_orbit.z if _partner_view else camera_zoom
 	var body: CharacterBody3D = p.body
 	var scale_amount: float = float(p.rig.scale.x)
-	var forward := Vector3(sin(camera_yaw), 0.0, cos(camera_yaw))
-	var side := Vector3(-cos(camera_yaw), 0.0, sin(camera_yaw))
+	var forward := Vector3(sin(yaw), 0.0, cos(yaw))
+	var side := Vector3(-cos(yaw), 0.0, sin(yaw))
 	var focus: Vector3 = body.global_position + Vector3.UP * (1.71 * scale_amount + 0.51)
-	var distance: float = camera_zoom + maxf(0.0, scale_amount - 1.0) * 6.0
-	var shift: Vector3 = -forward * cos(camera_pitch) * distance + Vector3.UP * sin(camera_pitch) * distance
+	var distance: float = zoom + maxf(0.0, scale_amount - 1.0) * 6.0
+	var shift: Vector3 = -forward * cos(pitch) * distance + Vector3.UP * sin(pitch) * distance
 	var destination: Vector3 = focus + shift + side * (0.85 + 0.20 * scale_amount)
-	var ray: Dictionary = _ray(focus, destination)
-	if not ray.is_empty():
-		var at: Vector3 = ray.position
-		destination = at + (focus - at).normalized() * minf(0.31, at.distance_to(focus) * 0.4)
-	if destination.distance_squared_to(focus) < 0.06:
-		destination = focus - forward * 0.32 + Vector3.UP * 0.18
 	if camera_initialized:
 		var camera_timing: float = effects.camera_cadence() if is_instance_valid(effects) else 1.0
-		destination = camera.global_position.lerp(destination, 1.0 - exp(-18.0 * delta * camera_timing))
-		var second: Dictionary = _ray(focus, destination)
-		if not second.is_empty():
-			destination = Vector3(second.position).move_toward(focus, 0.20)
+		destination = _camera_anchor.lerp(destination, 1.0 - exp(-18.0 * delta * camera_timing))
 	else:
 		camera_initialized = true
 	var shake: Vector3 = effects.camera_offset(delta) if is_instance_valid(effects) else Vector3.ZERO
+	var picture: Vector2 = get_viewport().get_visible_rect().size
+	var padding := CameraClearance.near_radius(camera.near, camera.fov, picture.x / maxf(1.0, picture.y), camera.keep_aspect == Camera3D.KEEP_HEIGHT)
+	# Test the final shaken eye, not last frame's centreline. Retain the
+	# unshaken anchor so an impact can't leak a sideways kick into the next aim.
+	var allowed := _camera_guard.fraction(get_world_3d().direct_space_state, focus, destination + shake, padding)
+	var eye := focus.lerp(destination + shake, allowed)
+	_camera_anchor = eye - shake * allowed
 	var point: Vector3 = focus + forward * 0.69 + side * 0.29 * scale_amount
-	if destination.distance_squared_to(point) < 0.002:
+	if eye.distance_squared_to(point) < 0.002:
 		point += forward
-	camera.look_at_from_position(destination + shake, point, Vector3.UP)
+	camera.look_at_from_position(eye, point, Vector3.UP)
 
 func _register_controls() -> void:
 	var keyboard: Dictionary = {"left": KEY_A, "right": KEY_D, "forward": KEY_W, "back": KEY_S,
@@ -2015,17 +2075,30 @@ func _exit_tree() -> void:
 func _unhandled_input(event: InputEvent) -> void:
 	if not enabled or not input_enabled or players.is_empty():
 		return
+	if event is InputEventKey and event.pressed and not event.echo:
+		var key: int = event.physical_keycode if event.physical_keycode != 0 else event.keycode
+		if key == KEY_C and _toggle_partner_view():
+			get_viewport().set_input_as_handled()
+			return
 	if event is InputEventMouseMotion and Input.mouse_mode == Input.MOUSE_MODE_CAPTURED:
-		camera_yaw = wrapf(camera_yaw - event.relative.x * camera_sensitivity, -PI, PI)
-		camera_pitch = clampf(camera_pitch + event.relative.y * camera_sensitivity * 0.82, -0.065, 1.24)
+		# Captured camera motion is in physical pixels, independent of canvas stretch.
+		var pixels: Vector2 = event.screen_relative
+		if _partner_view:
+			_partner_orbit.x = wrapf(_partner_orbit.x - pixels.x * camera_sensitivity, -PI, PI)
+			_partner_orbit.y = clampf(_partner_orbit.y + pixels.y * camera_sensitivity * 0.82, -0.065, 1.24)
+		else:
+			camera_yaw = wrapf(camera_yaw - pixels.x * camera_sensitivity, -PI, PI)
+			camera_pitch = clampf(camera_pitch + pixels.y * camera_sensitivity * 0.82, -0.065, 1.24)
 		return
-	if event is InputEventMouseButton and event.pressed:
-		if event.button_index == MOUSE_BUTTON_WHEEL_UP:
-			camera_zoom = clampf(camera_zoom - 1.17, 7.4, 26.0)
-			return
-		if event.button_index == MOUSE_BUTTON_WHEEL_DOWN:
-			camera_zoom = clampf(camera_zoom + 1.17, 7.4, 26.0)
-			return
+	if event is InputEventMouseButton and event.pressed and event.button_index in [MOUSE_BUTTON_WHEEL_UP, MOUSE_BUTTON_WHEEL_DOWN]:
+		var step := -1.17 if event.button_index == MOUSE_BUTTON_WHEEL_UP else 1.17
+		if _partner_view:
+			_partner_orbit.z = clampf(_partner_orbit.z + step, 7.4, 26.0)
+		else:
+			camera_zoom = clampf(camera_zoom + step, 7.4, 26.0)
+		return
+	if _partner_view:
+		return
 	for action: String in ACTIONS:
 		if event.is_action_pressed(StringName("bb_" + action), false):
 			sample_counters[action] = int(sample_counters.get(action, 0)) + 1
@@ -2042,7 +2115,7 @@ func _sample_intent(delta: float) -> void:
 	_send_intent()
 
 func _local_movement() -> Vector2:
-	if not input_enabled or not InputMap.has_action("bb_left"):
+	if not input_enabled or _partner_view or not InputMap.has_action("bb_left"):
 		return Vector2.ZERO
 	var move: Vector2 = Input.get_vector("bb_left", "bb_right", "bb_back", "bb_forward")
 	var forward := Vector2(sin(camera_yaw), cos(camera_yaw))
@@ -2052,7 +2125,7 @@ func _local_movement() -> Vector2:
 func _send_intent() -> void:
 	sample_seq += 1
 	var held: int = 0
-	if input_enabled and Input.mouse_mode == Input.MOUSE_MODE_CAPTURED:
+	if input_enabled and not _partner_view and Input.mouse_mode == Input.MOUSE_MODE_CAPTURED:
 		if Input.is_action_pressed("bb_revive"):
 			held |= 1
 		if Input.is_action_pressed("bb_primary"):

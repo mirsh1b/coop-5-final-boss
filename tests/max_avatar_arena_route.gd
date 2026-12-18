@@ -3,6 +3,7 @@ const Citadel = preload("res://arena/stronghold.tscn")
 const Frostkeep = preload("res://arena/frostkeep.tscn")
 const SunPalace = preload("res://arena/sun_palace.tscn")
 const SkyTerrace = preload("res://arena/sky_terrace.tscn")
+const AstralBorough = preload("res://arena/astral_borough.tscn")
 const WORLD := "res://scripts/combat/combat_world.gd"
 const CATALOG := "res://scripts/progression/boss_catalog.gd"
 const SHOP := "res://scripts/citadel/workshop_view.gd"
@@ -49,6 +50,7 @@ func _run() -> void:
 	await _probe(Frostkeep, actors, shop_factory, widest, tallest)
 	await _probe(SunPalace, actors, shop_factory, widest, tallest)
 	await _probe(SkyTerrace, actors, shop_factory, widest, tallest)
+	await _probe(AstralBorough, actors, shop_factory, widest, tallest)
 	print("Grown boss paths: %d checks, %d failures" % [_checks, _fail])
 	quit(1 if _fail else 0)
 

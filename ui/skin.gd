@@ -130,6 +130,16 @@ static func highlight(node: Button) -> void:
 	node.add_theme_stylebox_override("normal", surface(Color("#e5b36f"), Color("#fff1bb"), 9, 12))
 	node.add_theme_stylebox_override("hover", surface(Color("#f8c886"), Color("#fff1bb"), 9, 12))
 	node.add_theme_stylebox_override("pressed", surface(Color("#c89860"), Color("#fff1bb"), 9, 12))
+	# The usual golden outline disappears on the primary button's golden face.
+	# An inset dark ring stays distinct in normal, hover and pressed states.
+	var contrast := focus_ring()
+	contrast.border_color = Color("#28192e")
+	contrast.set_border_width_all(3)
+	contrast.expand_margin_left = -2
+	contrast.expand_margin_top = -2
+	contrast.expand_margin_right = -2
+	contrast.expand_margin_bottom = -2
+	node.add_theme_stylebox_override("focus", contrast)
 	for c in ["font_color", "font_hover_color", "font_focus_color", "font_pressed_color"]:
 		node.add_theme_color_override(c, INK)
 

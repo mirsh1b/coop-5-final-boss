@@ -9,7 +9,7 @@ const Workshop = preload("res://scripts/citadel/workshop.gd")
 const WorkshopView = preload("res://scripts/citadel/workshop_view.gd")
 const COMBAT_PATH := "res://scripts/combat/combat_world.gd"
 const ENEMY_PATH := "res://enemies/enemy_agent.gd"
-const ARENAS := {"citadel":"res://arena/stronghold.tscn", "frostkeep":"res://arena/frostkeep.tscn", "sun_palace":"res://arena/sun_palace.tscn", "sky_terrace":"res://arena/sky_terrace.tscn"}
+const ARENAS := {"citadel":"res://arena/stronghold.tscn", "frostkeep":"res://arena/frostkeep.tscn", "sun_palace":"res://arena/sun_palace.tscn", "sky_terrace":"res://arena/sky_terrace.tscn", "astral_borough":"res://arena/astral_borough.tscn"}
 const HUD_PATH := "res://ui/hud.tscn"
 const SNAP_PERIOD := 1.0 / 16.0
 const REJOIN_GRACE_SECONDS := 3.0
@@ -267,6 +267,8 @@ func _add_hud() -> void:
 		if panel != null:
 			hud = panel.instantiate()
 			add_child(hud)
+			if combat.has_signal("partner_view_changed") and hud.has_method("set_partner_view"):
+				combat.connect("partner_view_changed", Callable(hud, "set_partner_view"))
 			if hud.has_signal("modal_changed"):
 				hud.connect("modal_changed", _input_modal_changed)
 			if hud.has_signal("local_preference_requested"):

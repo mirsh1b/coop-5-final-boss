@@ -30,7 +30,7 @@ BAD=re.compile(r'^ERROR:|^SCRIPT ERROR:|resources still in use|ObjectDB instance
 
 def main():
     p=argparse.ArgumentParser(description=__doc__)
-    p.add_argument('--arena',choices=('sun_palace','sky_terrace'),default='sun_palace')
+    p.add_argument('--arena',choices=('sun_palace','sky_terrace','astral_borough'),default='sun_palace')
     p.add_argument('--pack',type=Path);p.add_argument('--host-fps',type=int,default=23);p.add_argument('--guest-fps',type=int,default=65)
     opts=p.parse_args()
     if not sys.platform.startswith('linux') or not all(12<=v<=240 for v in (opts.host_fps,opts.guest_fps)):
@@ -67,6 +67,8 @@ def main():
             marker(host,'CONSENT');marker(guest,'CONSENT')
             match=marker(host,'MATCH');assert match==marker(guest,'MATCH') and match
             run=marker(host,'LIVE');assert run==marker(guest,'LIVE') and run
+            if opts.arena=='astral_borough':
+                marker(host,'SEALED');marker(guest,'SEALED')
             assert run==marker(host,'CLEAR',50)==marker(guest,'CLEAR')
             guest[0].kill();guest[0].wait(timeout=5);marker(host,'GAP',30)
             resumed=start('return');assert marker(resumed,'MATCH')==match

@@ -9,6 +9,7 @@ const PATH: String = "user://boss_profile.json"
 const META_PATH: String = "res://data/meta_unlocks.json"
 const Catalog = preload("res://scripts/progression/boss_catalog.gd")
 const Career = preload("res://scripts/progression/career_ledger.gd")
+const School = preload("res://scripts/progression/roster_school.gd")
 const MAX_LEVEL: int = 50
 const EQUIPPED_PACK_SLOTS: int = 2
 const MAX_WALLET: int = 100_000_000
@@ -223,21 +224,46 @@ static func _can_select_in(state: Dictionary, hero: String) -> bool:
 	var spec: Dictionary = Catalog.get_character(hero)
 	return bool(spec.get("enabled", false)) and (bool(spec.get("starter", false)) or state.unlocks.has("hero." + hero))
 
-static func _opening_allowed(state: Dictionary, hero: String, option: Dictionary) -> bool:
+static func _school_for(state: Dictionary) -> Dictionary:
+	var records := {}
+	for boss: Dictionary in Catalog.roster(false):
+		var id := str(boss.id)
+		if bool(boss.starter) or state.unlocks.has("hero." + id):
+			records[id] = state.mastery.get(id, {})
+	return School.evaluate(records)
+
+static func _opening_basis(state: Dictionary, hero: String, level: int, school: Dictionary) -> String:
+	var row: Dictionary = state.mastery.get(hero, {})
+	if int(row.get("xp", 0)) >= xp_for_level(level):
+		return "mastery"
+	return "school" if School.qualifies(school, level, row) else ""
+
+static func _opening_allowed(state: Dictionary, hero: String, option: Dictionary, school: Dictionary) -> bool:
 	if not _can_select_in(state, hero):
 		return false
 	var required_pack := str(option.get("requires_pack", ""))
-	return int(state.mastery.get(hero, {}).get("xp", 0)) >= xp_for_level(int(option.level)) and (required_pack.is_empty() or state.unlocks.has(required_pack))
+	return (required_pack.is_empty() or state.unlocks.has(required_pack)) and not _opening_basis(state, hero, int(option.level), school).is_empty()
+
+static func _available_openings(state: Dictionary, school: Dictionary) -> Dictionary:
+	var available := {}
+	for hero: Dictionary in Catalog.roster(false):
+		for option: Dictionary in Catalog.mastery_openings(str(hero.id)):
+			if _opening_allowed(state, str(hero.id), option, school):
+				available[str(hero.id) + ":" + str(option.id)] = str(option.name)
+	return available
 
 ## Only the explicitly selected, eligible openings leave this computer. The peer
-## never receives wallet, mastery totals, or unselected options.
+## never receives wallet, roster school, mastery totals, or unselected options.
 func opening_styles() -> Dictionary:
+	return _eligible_starts(_school_for(_state))
+
+func _eligible_starts(school: Dictionary) -> Dictionary:
 	var out: Dictionary = {}
 	if not _read_error.is_empty():
 		return out
 	for hero: String in _state.opening_styles:
 		for option: Dictionary in Catalog.mastery_openings(hero):
-			if str(option.id) == str(_state.opening_styles[hero]) and _opening_allowed(_state, hero, option):
+			if str(option.id) == str(_state.opening_styles[hero]) and _opening_allowed(_state, hero, option, school):
 				out[hero] = str(option.id)
 	return out
 
@@ -248,11 +274,13 @@ func summary() -> Dictionary:
 	for item: Dictionary in goods:
 		if item.category == "draft_pack":
 			pack_labels[str(item.id)] = str(item.name)
-	var starts: Dictionary = opening_styles()
+	var school := _school_for(_state) if _read_error.is_empty() else School.evaluate({})
+	var starts: Dictionary = _eligible_starts(school)
 	for hero: String in values:
 		var options := Catalog.mastery_openings(hero)
 		for option: Dictionary in options:
-			option["available"] = _read_error.is_empty() and _opening_allowed(_state, hero, option)
+			option["basis"] = _opening_basis(_state, hero, int(option.level), school) if _read_error.is_empty() else ""
+			option["available"] = _read_error.is_empty() and _opening_allowed(_state, hero, option, school)
 			option["pack_missing"] = str(pack_labels.get(option.requires_pack, "")) if not _state.unlocks.has(option.requires_pack) else ""
 		values[hero]["openings"] = options
 		values[hero]["opening_style"] = str(starts.get(hero, ""))
@@ -263,7 +291,7 @@ func summary() -> Dictionary:
 		item["requirement"] = str(item.get("requirement", ""))
 	var difficulty_unlocked: bool = is_unlocked("difficulty.nightmare")
 	return {
-		"version": VERSION, "crystals": int(_state.crystals), "mastery": values,
+		"version": VERSION, "crystals": int(_state.crystals), "mastery": values, "roster_school": school,
 		"unlocks": (_state.unlocks as Array).duplicate(), "equipped_packs": draft_unlocks(), "total_runs": int(_state.total_runs),
 		"wins": int(_state.wins), "catalog": goods, "read_error": _read_error,
 		"nightmare_unlocked": difficulty_unlocked,
@@ -389,12 +417,55 @@ func purchase(id: String, quoted_balance: int = -1) -> Dictionary:
 		return {"ok": false, "error": "write_failed"}
 	var starts: Array[String] = []
 	if str(item.category) == "draft_pack":
+		var school := _school_for(candidate)
 		# The pack can be the last missing condition for an already-trained hero.
 		for hero: Dictionary in Catalog.roster(false):
 			for option: Dictionary in Catalog.mastery_openings(str(hero.id)):
-				if str(option.requires_pack) == id and _opening_allowed(candidate, str(hero.id), option):
+				if str(option.requires_pack) == id and _opening_allowed(candidate, str(hero.id), option, school):
 					starts.append(str(option.name))
 	return _finish_success(candidate, {"ok": true, "id": id, "name": str(item.name), "cost": cost, "equipped": equipped, "new_openings": starts}, earned_before)
+
+## Replace just the slot the player explicitly chose, in a single disk commit.
+## The visible quote uses catalog order; the on-disk list can be in a different
+## order (e.g. purchased second pack first). Compare membership, not ordering.
+func replace_draft_pack(outgoing: String, incoming: String, shown: Array) -> Dictionary:
+	if outgoing == incoming or shown.size() != EQUIPPED_PACK_SLOTS or shown.count(outgoing) != 1 or shown.has(incoming):
+		return {"ok": false, "error": "loadout_changed"}
+	var known: Dictionary = {}
+	for item: Dictionary in read_meta_catalog(_draft_packs_enabled):
+		if item.category == "draft_pack" and bool(item.get("implemented", false)):
+			known[str(item.id)] = true
+	if not known.has(outgoing) or not known.has(incoming):
+		return {"ok": false, "error": "unavailable_unlock"}
+	var lock_path: String = _lock()
+	if lock_path.is_empty():
+		return {"ok": false, "error": "profile_busy"}
+	var disk: Dictionary = _read_disk()
+	if not disk.ok:
+		DirAccess.remove_absolute(lock_path)
+		_read_error = str(disk.error)
+		return disk
+	var candidate: Dictionary = disk.profile
+	var equipped: Array = candidate.equipped_packs
+	var problem := ""
+	if not candidate.unlocks.has(incoming):
+		problem = "not_unlocked"
+	elif equipped.size() != EQUIPPED_PACK_SLOTS or not equipped.has(outgoing) or equipped.has(incoming):
+		problem = "loadout_changed"
+	else:
+		for id: Variant in equipped:
+			if not known.has(id) or not shown.has(id):
+				problem = "loadout_changed"
+				break
+	if not problem.is_empty():
+		DirAccess.remove_absolute(lock_path)
+		return {"ok": false, "error": problem}
+	equipped[equipped.find(outgoing)] = incoming
+	var written: bool = _write_locked(candidate)
+	DirAccess.remove_absolute(lock_path)
+	if not written:
+		return {"ok": false, "error": "write_failed"}
+	return _finish_success(candidate, {"ok": true, "removed": outgoing, "equipped": incoming})
 
 func set_draft_pack(id: String, enabled: bool) -> Dictionary:
 	var known: bool = false
@@ -449,8 +520,9 @@ func set_opening_style(hero: String, requested: String) -> Dictionary:
 		return disk
 	var candidate: Dictionary = disk.profile
 	var allowed: bool = requested.is_empty() and _can_select_in(candidate, hero)
+	var school := _school_for(candidate)
 	for option: Dictionary in Catalog.mastery_openings(hero):
-		if requested == str(option.id) and _opening_allowed(candidate, hero, option):
+		if requested == str(option.id) and _opening_allowed(candidate, hero, option, school):
 			allowed = true
 	if not allowed:
 		DirAccess.remove_absolute(lock_path)
@@ -491,6 +563,8 @@ func award_run(receipt: Dictionary) -> Dictionary:
 		DirAccess.remove_absolute(lock_path)
 		return {"ok": false, "error": "receipt_history_full"}
 	var earned_before: Dictionary = _earned_ids(candidate)
+	var previous_school := _school_for(candidate)
+	var previous_openings := _available_openings(candidate, previous_school)
 	var id: String = str(reward.boss)
 	var progress: Dictionary = candidate.mastery.get(id, {"xp": 0, "runs": 0, "best_wave": 0})
 	var previous: int = int(progress.get("xp", 0))
@@ -520,9 +594,18 @@ func award_run(receipt: Dictionary) -> Dictionary:
 	reward["xp"] = int(progress.xp) - previous
 	reward["crystals"] = int(candidate.crystals) - previous_crystals
 	reward["mastery_level"] = mastery_level(int(progress.xp))
+	# A real threshold can qualify a different, previously played hero. Announce
+	# exactly the new moves, not every school-eligible move on every receipt.
+	var school := _school_for(candidate)
+	var opened := _available_openings(candidate, school)
 	var new_openings: Array[String] = []
-	for option: Dictionary in Catalog.mastery_openings(id):
-		if previous < xp_for_level(int(option.level)) and _opening_allowed(candidate, id, option):
-			new_openings.append(str(option.name))
+	for key: String in opened:
+		if not previous_openings.has(key):
+			new_openings.append(str(opened[key]))
+	var new_school: Array[String] = []
+	for level: int in school:
+		if bool(school[level].active) and not bool(previous_school[level].active):
+			new_school.append(str(school[level].title))
+	reward["new_school"] = new_school
 	reward["new_openings"] = new_openings
 	return _finish_success(candidate, reward, earned_before)

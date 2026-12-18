@@ -31,6 +31,8 @@ func _ready() -> void:
 	role=args[0]; port=int(args[1])
 	if OS.get_environment("BB_QA_REGION")=="sky_terrace":
 		region="sky_terrace"; region_title="Парящие сады"
+	elif OS.get_environment("BB_QA_REGION")=="astral_borough":
+		region="astral_borough"; region_title="Звёздный квартал"
 	game=MAIN.instantiate(); add_child(game)
 	Lan.match_started.connect(_started)
 	Lan.snapshot_received.connect(func(frame: Dictionary) -> void: last=frame)
@@ -93,6 +95,7 @@ func _started(config: Dictionary) -> void:
 	if not room_config.is_empty() or config.get("arena_id")!=region or not is_instance_valid(m) or not is_instance_valid(m.hud):
 		_fail("normal game root did not mount the agreed new arena and HUD");return
 	var landmark := "IslandHorizon/Island0" if region=="sky_terrace" else "PalaceHorizon/AudienceHall0"
+	if region=="astral_borough": landmark="DistrictSkyline/ClockNorth"
 	if m._arena.scene_file_path!="res://arena/%s.tscn"%region or m._arena.arena_id()!=region or not m._arena.has_node(landmark):
 		_fail("the selected arena fell back to the default scene");return
 	room_config=config.duplicate(true); mark("MATCH",str(config.match_id))
@@ -111,6 +114,10 @@ func _process(delta: float) -> void:
 	var map3d: Node3D=m._arena
 	var prop:=map3d.get_node("Breakables/Prop1") as Node3D
 	if not (last.get("enemies",[]) as Array).is_empty():mark("LIVE",str(last.wave.run_id))
+	if region=="astral_borough" and not seen.has("SEALED") and role in ["host","guest"]:
+		var gate:Node3D=map3d.get_node("CoveredMarket/Ward1")
+		if not bool(gate.get("opened")) and not map3d.call("is_clear_ground",gate.global_position):
+			mark("SEALED")
 	if role=="host" and not (state.get("broken_props",[]) as Array).has(1):
 		cadence+=delta
 		if cadence>=.09:
@@ -133,6 +140,9 @@ func _process(delta: float) -> void:
 			_fail("no actual player cast before cover opening");return
 		if region=="sky_terrace" and not (map3d.get_node("SpringFalls/OpenedSpring1") as MeshInstance3D).visible:
 			_fail("first sluice broke but this peer did not restore the waterfall");return
+		if region=="astral_borough":
+			var gate:Node3D=map3d.get_node("CoveredMarket/Ward1")
+			if not bool(gate.get("opened")) or not map3d.call("is_clear_ground",gate.global_position): return
 		mark("CLEAR",str(last.wave.run_id))
 		if role=="return" and seen.has("LIVE"):
 			if chosen_at==0: chosen_at=Time.get_ticks_msec()

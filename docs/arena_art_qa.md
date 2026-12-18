@@ -17,3 +17,13 @@ GODOT=godot python3 tests/test_sun_palace_entry.py --arena sky_terrace --pack /a
 ```
 
 The last test uses two independent native processes and a third returning guest via the actual main-menu UI, restores the physical opening on both displays, and checks the host's last choice survives a restart. It is not a two-PC Windows/Radmin test.
+
+## Astral Borough
+
+Original city architecture and the carriage are authored by `tools/blender/build_astral_borough.py`. The layout has two connected street shutters. Each brass ground line connects one lamp to one shutter. Hitting either end damages the same cover, and a single area attack touching both ends is never counted twice. On opening, the physical shutter disappears, but its flanking counters remain usable as cover. The wire protocol only carries the existing broken-prop id. The two overhead trams are non-interactive and park when reduced motion or low graphics disables ambient effects.
+
+```sh
+python3 tools/blender/check_props.py assets/models/arena/astral_borough/*.glb
+godot --headless --path . --script tests/astral_borough_smoke.gd
+GODOT=godot python3 tests/test_sun_palace_entry.py --arena astral_borough --pack /absolute/path/to/BossBrothers.pck
+```

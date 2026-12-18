@@ -25,10 +25,11 @@ const DAILY_RULE_SALT := "boss-brothers.daily.rules-1"
 const DAILY_ARENA := "citadel"
 const SERVER := 1
 const MODES := ["quick", "classic", "endless"]
-const ARENAS := ["citadel", "frostkeep", "sun_palace", "sky_terrace"]
+const ARENAS := ["citadel", "frostkeep", "sun_palace", "sky_terrace", "astral_borough"]
 const FROSTKEEP_RESOURCE := "res://arena/frostkeep.tscn"
 const SUN_PALACE_RESOURCE := "res://arena/sun_palace.tscn"
 const SKY_TERRACE_RESOURCE := "res://arena/sky_terrace.tscn"
+const ASTRAL_BOROUGH_RESOURCE := "res://arena/astral_borough.tscn"
 const BOSS_IDS := ["vulkan", "mortis", "gromm", "zevron", "drakar", "glups"]
 const INPUT_COUNTERS := ["primary", "special", "q", "e", "ultimate", "dash", "jump", "pair"]
 const ACTIONS := ["build", "endless", "reroll", "world_ready", "rally", "rally_reply", "frame_seen"]
@@ -319,6 +320,8 @@ static func available_arenas() -> Array[String]:
 		arenas.append("sun_palace")
 	if ResourceLoader.exists(SKY_TERRACE_RESOURCE, "PackedScene"):
 		arenas.append("sky_terrace")
+	if ResourceLoader.exists(ASTRAL_BOROUGH_RESOURCE, "PackedScene"):
+		arenas.append("astral_borough")
 	return arenas
 
 

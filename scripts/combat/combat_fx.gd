@@ -1,6 +1,7 @@
 extends Node3D
 ## Gameplay effects are disposable and only consume host events on a guest.
 
+const ImpactBearing = preload("res://scripts/combat/impact_bearing.gd")
 const ProjectileVisual = preload("res://scripts/combat/projectile_visual.gd")
 const COLORS := {"fire": Color("#ff873c"), "bone": Color("#75ffd2"), "stone": Color("#ffc272"),
 	"storm": Color("#6dbffd"), "acid": Color("#a4fd58"), "neutral": Color("#f0d6a8"), "pair": Color("#ffdc83")}
@@ -10,6 +11,7 @@ const NUMBER_COMFORT_DEPTH: float = 6.0
 const SPARK_POOL_LIMIT: int = 24
 const SPARK_PALETTE_LIMIT: int = 24
 var _projectile_visuals := ProjectileVisual.new()
+var _impact_bearing: ImpactBearing
 var _idle_sparks: Array[MeshInstance3D] = []
 var _spark_mesh: BoxMesh
 var _spark_palette: Dictionary = {}
@@ -25,6 +27,8 @@ var lifeline: MeshInstance3D
 var legend_pause: float = 0.0
 
 func clear() -> void:
+	if is_instance_valid(_impact_bearing):
+		_impact_bearing.reset_marks()
 	for item: Dictionary in items:
 		_discard_item(item)
 	items.clear()
@@ -58,9 +62,7 @@ func play_event(event: Dictionary, slot: int, local_position: Vector3, age: floa
 			var trajectory_age: float = minf(1.0, age * 7.0)
 			var current: Vector3 = visible.lerp(at, trajectory_age) + heading * speed * age
 			var orb: Node3D
-			if style == "fire_wave":
-				orb = _wave_shard(current, heading, tone, radius)
-			elif StringName(style) in ProjectileVisual.STYLES:
+			if StringName(style) in ProjectileVisual.STYLES:
 				orb = _projectile_visuals.make(StringName(style), tone, radius)
 				add_child(orb)
 				orb.position = current
@@ -74,11 +76,7 @@ func play_event(event: Dictionary, slot: int, local_position: Vector3, age: floa
 				"projectile": id, "style": style})
 			shots[id] = orb
 		"projectile_end":
-			var orb: Variant = shots.get(int(event.get("projectile", -1)))
-			if is_instance_valid(orb):
-				orb.hide()
-				orb.queue_free()
-			shots.erase(int(event.get("projectile", -1)))
+			_retire_projectile(int(event.get("projectile", -1)))
 		"slash":
 			_slash(at, heading, tone, radius, float(event.get("width", 1.85)), bool(event.get("reverse", false)))
 			_sparks(at + heading * radius * 0.60 + Vector3.UP * 1.8, tone, 9, 3.4)
@@ -117,14 +115,16 @@ func play_event(event: Dictionary, slot: int, local_position: Vector3, age: floa
 		"beam":
 			_beam(at, event.get("end", at), tone, float(event.get("width", 0.33)))
 		"hit", "player_hit":
+			if kind == "player_hit":
+				_notice_player_impact(event, slot, age)
 			var critical: bool = bool(event.get("critical", false))
 			if critical:
 				tone = Color("#ffe492")
 			if not bool(event.get("periodic",false)):
 				_sparks(at + Vector3.UP * 1.0, tone, 8 if critical else 4, 2.8)
-			if damage_numbers and (kind == "hit" or source == slot) and local_position.distance_to(at) < 32.0:
-				_number(at, float(event.get("amount", 0.0)), tone if critical else Color("#fff7dc"), critical,
-					int(event.get("target", -1 if kind == "hit" else -9 - source)))
+			if damage_numbers and age < 0.72 and (kind == "hit" or source == slot) and local_position.distance_to(at) < 32.0:
+				_number(at, float(event.get("amount", 0.0)), tone if critical else (Color("#ffb19a") if kind == "player_hit" else Color("#fff7dc")), critical,
+					int(event.get("target", -1 if kind == "hit" else -9 - source)), false, kind == "player_hit")
 		"down":
 			_ring(at, Color("#f2869f"), 3.6, 0.66, false)
 			_glyph_beacon(at, Color("#ea7892"), 1.4, 0.76)
@@ -153,6 +153,23 @@ func play_event(event: Dictionary, slot: int, local_position: Vector3, age: floa
 			if source == slot:
 				shake = maxf(shake, minf(radius * 0.024, 0.42))
 
+func _notice_player_impact(event: Dictionary, slot: int, age: float) -> void:
+	if str(event.get("kind", "")) != "player_hit" or int(event.get("seat", -1)) != slot:
+		return
+	var damage := float(event.get("amount", 0.0))
+	if not is_finite(age) or age >= ImpactBearing.LIFETIME or not is_finite(damage) or damage <= 0.0:
+		return
+	var at: Variant = event.get("position")
+	var origin: Variant = event.get("end")
+	if not at is Vector3 or not origin is Vector3 or not at.is_finite() or not origin.is_finite():
+		return
+	if not is_instance_valid(_impact_bearing):
+		_impact_bearing = ImpactBearing.new()
+		_impact_bearing.name = "LocalImpactBearing"
+		add_child(_impact_bearing)
+	_impact_bearing.still = reduced_motion
+	_impact_bearing.notice(at, origin, age)
+
 func camera_cadence() -> float:
 	# Purely presentation: input, timers, hit windows and ENet clocks continue normally.
 	return 0.62 + (1.0 - minf(1.0, legend_pause * 2.56)) * 0.38 if legend_pause > 0.0 and not reduced_motion else 1.0
@@ -169,10 +186,12 @@ func _process(delta: float) -> void:
 	var view: Camera3D = get_viewport().get_camera_3d()
 	for index: int in range(items.size() - 1, -1, -1):
 		var item: Dictionary = items[index]
-		var node: Node3D = item.node
-		if not is_instance_valid(node):
+		if not is_instance_valid(item.node):
+			if item.has("projectile"):
+				shots.erase(item.projectile)
 			items.remove_at(index)
 			continue
+		var node: Node3D = item.node
 		var tick: float = delta * (camera_cadence() if str(item.kind) in ["ring", "beacon", "fracture", "spark"] else 1.0)
 		item.age += tick
 		var progress: float = float(item.age) / float(item.life)
@@ -264,10 +283,25 @@ func _track(node: Node3D, lifetime: float, kind: String, data: Dictionary = {}) 
 	data.merge({"node": node, "kind": kind, "life": maxf(lifetime, 0.04), "age": 0.0})
 	items.append(data)
 
-func _discard_item(item: Dictionary) -> void:
-	var node: Node3D = item.node
-	if not is_instance_valid(node):
+func _retire_projectile(id: int) -> void:
+	if not shots.has(id):
 		return
+	shots.erase(id)
+	# Remove the lifetime record in the same event, before deferred frees.
+	# A duplicate ending cannot retire another shot or poison the next tick.
+	for i in range(items.size()-1, -1, -1):
+		var item := items[i]
+		if item.get("projectile") == id:
+			items.remove_at(i)
+			if is_instance_valid(item.node):
+				item.node.hide()
+			_discard_item(item)
+			return
+
+func _discard_item(item: Dictionary) -> void:
+	if not is_instance_valid(item.node):
+		return
+	var node: Node3D = item.node
 	if item.kind == "spark" and node is MeshInstance3D and node.get_parent() == self and _idle_sparks.size() < SPARK_POOL_LIMIT:
 		node.hide()
 		_idle_sparks.append(node as MeshInstance3D)
@@ -386,7 +420,7 @@ func _number_size(world_position: Vector3, critical: bool, view: Camera3D) -> fl
 		return normal_size
 	return normal_size * minf(1.0, maxf(view.near, depth) / NUMBER_COMFORT_DEPTH)
 
-func _number(at: Vector3, value: float, tint: Color, critical: bool, key: int, healing: bool = false) -> void:
+func _number(at: Vector3, value: float, tint: Color, critical: bool, key: int, healing: bool = false, incoming: bool = false) -> void:
 	if value <= 0.0:
 		return
 	var count: int = 0
@@ -403,7 +437,7 @@ func _number(at: Vector3, value: float, tint: Color, critical: bool, key: int, h
 		if key != -1 and int(entry.get("target", -1)) == key and float(entry.age) < 0.23 and bool(entry.get("critical", false)) == critical:
 			entry.value = float(entry.value) + value
 			var previous: Label3D = entry.node
-			previous.text = ("+" if healing else "") + str(roundi(float(entry.value)))
+			previous.text = ("+" if healing else ("−" if incoming else "")) + str(roundi(float(entry.value)))
 			return
 	if count >= OVERLAY_BUDGET:
 		if not critical:
@@ -415,7 +449,7 @@ func _number(at: Vector3, value: float, tint: Color, critical: bool, key: int, h
 		retired.node.hide()
 		_discard_item(retired)
 	var label := Label3D.new()
-	label.text = ("+" if healing else "") + str(roundi(value))
+	label.text = ("+" if healing else ("−" if incoming else "")) + str(roundi(value))
 	label.billboard = BaseMaterial3D.BILLBOARD_ENABLED
 	label.font_size = 82 if critical else 64
 	label.outline_size = 12
@@ -426,27 +460,6 @@ func _number(at: Vector3, value: float, tint: Color, critical: bool, key: int, h
 	label.position = at + Vector3(0.32 * sin(at.z), 2.22, 0.28 * cos(at.x))
 	label.pixel_size = _number_size(label.global_position, critical, get_viewport().get_camera_3d())
 	_track(label, 0.72, "number", {"target": key, "value": value, "critical": critical})
-
-func _wave_shard(at: Vector3, direction: Vector3, tint: Color, radius: float) -> Node3D:
-	var form := Node3D.new()
-	add_child(form)
-	form.position = at
-	form.rotation.y = atan2(direction.x, direction.z)
-	var width: float = clampf(radius, 1.2, 5.9)
-	var m := _material(tint, 0.82, 2.1)
-	for strand: int in range(2):
-		var surf := ImmediateMesh.new()
-		surf.surface_begin(Mesh.PRIMITIVE_TRIANGLE_STRIP)
-		for i: int in range(19):
-			var n: float = float(i) / 18.0
-			var x: float = sin((n - 0.5) * PI) * width
-			var shape: float = sin(n * PI)
-			var z: float = shape * (0.93 if strand == 0 else 0.47) - 0.28 * strand
-			surf.surface_add_vertex(Vector3(x, -0.66 + shape * 0.20, z))
-			surf.surface_add_vertex(Vector3(x, -0.46 + (0.61 if strand == 0 else 0.91) * shape, z - 0.54))
-		surf.surface_end()
-		_mesh(Vector3.ZERO, surf, m if strand == 0 else _material(tint.lightened(0.52), 0.71, 2.2), form)
-	return form
 
 func _zone(at: Vector3, tint: Color, radius: float, lifetime: float, style: String) -> void:
 	var r: float = clampf(radius, 0.24, 39.0)
