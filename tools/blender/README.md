@@ -212,3 +212,11 @@ python3 tools/blender/check_legion.py assets/models/enemies/banner.glb assets/mo
 godot4 --headless --path . --script tools/blender/check_legion.gd -- banner engineer
 godot4 --headless --path . --script tests/enemy_rig_playback.gd -- --require-imported
 ```
+
+### Celestial duet
+The two encounter slots have separate sunburst and crescent silhouettes.
+Both keep the shared host timing; when one is down but can still return,
+its eighth clip settles on one knee instead of playing its death. Paired
+defeat switches to a separate, final pose. Rebuild them with
+`build_legion.py -- --enemies twins,twins_moon`. The two sculpted props,
+costumes, masks and performances are original geometry and animation.

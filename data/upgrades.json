@@ -104,7 +104,9 @@
     "relic.apocalypse",
     "relic.berserker",
     "storm_mason.lodestone_mill",
-    "storm_mason.heart_storm"
+    "storm_mason.heart_storm",
+    "ember_ledger.wing_ward",
+    "bone_registry.slime_gift"
   ],
   "upgrades": {
     "iron_heart": {
@@ -1567,6 +1569,8 @@
         "area",
         "mutation"
       ]
-    }
+    },
+    "ember_ledger.wing_ward": {"id":"ember_ledger.wing_ward","name":"Крыло напарника","description":"Q переносит защиту к напарнику: два огненных удара у его позиции вместо взмаха хвостом возле Дракара. До 14 м, без автоматического подъёма.","rarity":"rare","family":"guard","icon":"ДУЭТ","max_stacks":1,"min_wave":2,"characters":["drakar"],"unlock":"draft.ember_ledger","variant":"wing_ward","tags":["team","guard","mutation"]},
+    "bone_registry.slime_gift": {"id":"bone_registry.slime_gift","name":"Доля сердца","description":"ПКМ передаёт часть собственного здоровья напарнику в пределах 9 м вместо добивания и роста. Общий запас HP не увеличивается. Лежащему по-прежнему нужен F.","rarity":"rare","family":"guard","icon":"ДУЭТ","max_stacks":1,"min_wave":2,"characters":["glups"],"unlock":"draft.bone_registry","variant":"slime_gift","tags":["team","guard","mutation"]}
   }
 }

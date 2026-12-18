@@ -51,10 +51,12 @@ func _until(condition: Callable, what: String, limit := 15000) -> bool:
 		await get_tree().process_frame
 	return true
 
-func _press_card(index: int) -> void:
+func _press_card(index: int, keypad := false, control := false) -> void:
 	for down: bool in [true, false]:
 		var key := InputEventKey.new()
-		key.physical_keycode = KEY_1 + index
+		key.physical_keycode = (KEY_KP_1 if keypad else KEY_1) + index
+		key.keycode = key.physical_keycode
+		key.ctrl_pressed = control
 		key.pressed = down
 		get_viewport().push_input(key, true)
 
@@ -160,7 +162,10 @@ func _guest() -> void:
 	_mark("guest-restored")
 	if not await _until(func() -> bool: return _marked("may-pick"), "authority still has the original offer"):
 		return
-	_press_card(2)
+	_press_card(0, true, true)
+	if not _check(hud._pending_pick == "" and hud._last_pick == "", "a modified keypad shortcut cannot take a card"):
+		return
+	_press_card(2, true)
 	if not await _until(func() -> bool: return int(hud._waves.get("wave", 0)) == 2, "both separate choices reach wave two"):
 		return
 	if not _check(int(hud._model.get("builds", {}).get(1, {}).get("picks", 0)) == 1, "guest sees one confirmed upgrade"):

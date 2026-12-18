@@ -24,6 +24,30 @@ func _initialize() -> void:
 	_check(watch.observe(15010, 52, 99) and watch.hold_seq == 0, "one actual post-hold receipt unfreezes")
 	watch.reset()
 	_check(watch.last_ms < 0 and watch.copies == 0 and not watch.needs_copy(20000, 191), "fresh room carries no previous watch")
+	# A steady flow of monotonically increasing receipts can be stale. Let
+	# the display drift back gradually so there is never a 3.5s silence.
+	var drift := Watch.new()
+	var froze_at := -1
+	var post_hold_late := false
+	for wall: int in range(0, 16001, 100):
+		var pub := 1 + floori(wall * 0.016)
+		if drift.tick(wall, pub):
+			froze_at = wall
+		if wall > 0 and wall % 600 == 0:
+			var age := mini(4800, roundi(wall * .60))
+			var delivered := 1 + floori((wall - age) * 0.016)
+			var resumed := drift.observe(wall, delivered, pub)
+			if drift.hold_seq > 0 and delivered >= drift.hold_seq:
+				post_hold_late = true
+			_check(not resumed, "advancing delayed receipt cannot resume a backlog")
+	_check(froze_at >= Watch.GAP_MS and froze_at < 12000 and post_hold_late and drift.hold_seq > 0, "host paused a continuous old stream, even after old frozen samples arrived")
+	_check(drift.observe(16001, 256, 257) and drift.hold_seq == 0, "the newest complete field restores the pair")
+	var slow := Watch.new()
+	for wall: int in range(0, 14001, 200):
+		var pub := 1 + floori(wall * .001)
+		_check(not slow.tick(wall, pub), "do not penalize a 1fps authority")
+		if wall > 5000 and wall % 1000 == 0:
+			slow.observe(wall, maxi(1, pub - 4), pub)
 	var link := Transport.new()
 	link._admitted = true
 	link._match = {"match_id": "test"}

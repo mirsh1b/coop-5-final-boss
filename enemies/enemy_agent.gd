@@ -62,6 +62,13 @@ var _has_deployed := false
 var _intent: Dictionary = {}
 var _intent_time := 0.0
 var _target: Dictionary = {}
+# Allocated only after a real collision with optional wide, authored cover.
+# Chase targets, sight checks, attacks and positions still use real physics.
+var _walkaround := PackedVector3Array()
+var _walkaround_body: Node
+var _walkaround_goal := Vector3.ZERO
+var _walkaround_stamp := -1
+var _walkaround_left := 0.0
 var _support: Node3D
 var _screening: Node3D
 var _retreat_healer: Node3D
@@ -87,10 +94,15 @@ var _proxy_released := false
 var _proxy_frame_age := 0.0
 var _proxy_last_host_left := -1.0
 var _proxy_windup_held := false
+var _replica_held := false
+var _last_held_sample: Dictionary = {}
 
 
 func configure(spec: Dictionary, targets: Callable = Callable(), hurt_player: Callable = Callable()) -> void:
 	_configured = true
+	_walkaround.clear()
+	_walkaround_body = null
+	_walkaround_left = 0.0
 	_provider = targets
 	_damage_player = hurt_player
 	_authority = bool(spec.get("authority", true))
@@ -578,6 +590,17 @@ func _travel(delta: float, toward: Vector3, speed: float) -> float:
 	var direction := toward.slide(Vector3.UP)
 	if direction.length_squared() > 1:
 		direction = direction.normalized()
+	if not _walkaround.is_empty():
+		_walkaround_left -= delta
+		var goal: Vector3 = _target.get("position",start)
+		if _walkaround_left <= 0.0 or goal.distance_squared_to(_walkaround_goal)>12.25 or not is_instance_valid(_walkaround_body) or int(_walkaround_body.call("arena_detour_revision"))!=_walkaround_stamp:
+			_walkaround.clear()
+		else:
+			while not _walkaround.is_empty() and (start-_walkaround[0]).slide(Vector3.UP).length_squared()<.10:
+				_walkaround.remove_at(0)
+			# Don't move an actor deliberately holding its ground (or idle in its cast).
+			if not _walkaround.is_empty() and direction.length_squared()>.09:
+				direction = (_walkaround[0] - start).slide(Vector3.UP).normalized() * direction.length()
 	var desired: Vector3 = direction * speed + _push
 	if Vector2(start.x, start.z).length() > 30.6:
 		desired += Pattern.direction(start, Vector3.ZERO) * 3.0
@@ -586,6 +609,16 @@ func _travel(delta: float, toward: Vector3, speed: float) -> float:
 		if is_inside_tree():
 			var slide := move_and_collide(desired * delta)
 			if slide:
+				var barrier := slide.get_collider() as Node
+				if _walkaround.is_empty() and is_instance_valid(barrier) and barrier.has_method(&"arena_chase_detour") and _target.has("position"):
+					var target_pos: Vector3 = _target.position
+					if direction.dot((target_pos-start).slide(Vector3.UP).normalized())>.45:
+						_walkaround = barrier.call(&"arena_chase_detour",start,target_pos,float(_profile.get("radius",.60)),entity_id)
+						if not _walkaround.is_empty():
+							_walkaround_body=barrier
+							_walkaround_stamp=int(barrier.call(&"arena_detour_revision"))
+							_walkaround_goal=target_pos
+							_walkaround_left=7.5
 				var remainder: Vector3 = slide.get_remainder().slide(slide.get_normal())
 				if remainder.length_squared() > 0.0004:
 					move_and_collide(remainder)
@@ -837,7 +870,30 @@ func snapshot() -> Dictionary:
 	return state
 
 
+func set_replica_hold(held: bool) -> void:
+	if _authority or _replica_held == held:
+		return
+	_replica_held = held
+	_last_held_sample = {}
+	if held:
+		_sample_held_pose()
+
+
+func _sample_held_pose() -> void:
+	if not _received or not is_inside_tree():
+		return
+	# Do not hide a genuine warning or keep interpolating the weapon after
+	# the two players have been shown a frozen countdown. Sample confirmed
+	# positions/cast progress, never advance an attack to contact locally.
+	global_position = _remote_goal
+	rotation.y = _remote_yaw
+	_present(0.0, 0.0, _proxy_released)
+	_proxy_released = false
+
+
 func apply_snapshot(data: Dictionary) -> void:
+	if _replica_held and not _last_held_sample.is_empty() and _last_held_sample == data:
+		return
 	var target: Variant = data.get("pos", null)
 	if not target is Vector3 or not target.is_finite():
 		return
@@ -892,10 +948,13 @@ func apply_snapshot(data: Dictionary) -> void:
 			_ward_pos = Pattern.ground(anchor)
 			_ward_radius = clampf(radius, 0.0, 7.0)
 			_ward_left = clampf(left, 0.0, 4.6)
+	if _replica_held:
+		_last_held_sample = data.duplicate(true)
+		_sample_held_pose()
 
 
 func _process(delta: float) -> void:
-	if _authority or not _received:
+	if _authority or not _received or _replica_held:
 		return
 	var before := _pos()
 	var blend: float = 1.0 - exp(-14.0 * delta)

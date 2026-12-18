@@ -1107,6 +1107,7 @@
         }
       },
       "alternates": {
+        "wing_ward": {"slot":"q","enabled":true,"description":"Вместо кругового удара от себя: две огненные вспышки там, где стоял напарник в пределах 14 м и в прямой видимости. Можно прикрыть упавшего, но не поднять. Не следуют за игроком.","ability":{"style":"wing_ward","label":"Крыло напарника","damage":45,"cooldown":11.4,"radius":5.2,"range":14.0,"element":"fire","status":"burn","duration":0.98,"motion":0,"count":2,"speed":0,"windup":0.24,"knockback":6}},
         "embers_nest": {
           "slot": "e",
           "enabled": true,
@@ -1182,7 +1183,7 @@
       "passive": {
         "id": "soft_body",
         "name": "Густой обед",
-        "description": "Поглощённые существа уплотняют слизь и усиливают тело."
+        "description": "Глоток добивает ослабленных врагов и укрепляет тело. На высокой и кошмарной сложности укус по раненой легенде зависит от силы атаки, а не от её максимального здоровья."
       },
       "model": "res://assets/actors/glups.glb",
       "evolved_model": "res://assets/actors/glups_evo.glb",
@@ -1328,6 +1329,7 @@
         }
       },
       "alternates": {
+        "slime_gift": {"slot":"special","enabled":true,"description":"Вместо пожирания: передайте раненому напарнику в прямой видимости до 18% его максимума HP из своего здоровья. Дальность 9 м. За раз отдаётся не больше 20% вашего максимума; у вас останется как минимум 40%. Добивания и роста от ПКМ больше нет.","ability":{"style":"slime_gift","label":"Доля сердца","damage":0,"cooldown":9.2,"radius":2.1,"range":9.0,"element":"acid","status":"","duration":0,"motion":0,"count":1,"speed":0,"windup":0.18,"knockback":0}},
         "silt_field": {
           "slot": "q",
           "enabled": true,

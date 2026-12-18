@@ -31,11 +31,13 @@ BAD=re.compile(r'^ERROR:|^SCRIPT ERROR:|resources still in use|ObjectDB instance
 def main():
     p=argparse.ArgumentParser(description=__doc__)
     p.add_argument('--arena',choices=('sun_palace','sky_terrace','astral_borough'),default='sun_palace')
+    p.add_argument('--shutter',action='store_true',help='City only: break the paired shutter from the far side using primary melee only')
     p.add_argument('--pack',type=Path);p.add_argument('--host-fps',type=int,default=23);p.add_argument('--guest-fps',type=int,default=65)
     opts=p.parse_args()
     if not sys.platform.startswith('linux') or not all(12<=v<=240 for v in (opts.host_fps,opts.guest_fps)):
         p.error('Linux/WSL and FPS caps from 12 to 240 required (isolated XDG saves).')
     if opts.pack and not opts.pack.is_file():p.error('PCK not found')
+    if opts.shutter and opts.arena!='astral_borough':p.error('--shutter requires --arena astral_borough')
     with tempfile.TemporaryDirectory(prefix='Boss Brothers — Дворец полудня ') as directory:
         scratch=Path(directory);boot=scratch/'entry.gd';boot.write_text(BOOT)
         with socket.socket(socket.AF_INET,socket.SOCK_DGRAM) as probe:
@@ -49,7 +51,7 @@ def main():
             with log.open('wb') as out:
                 proc=subprocess.Popen(args,cwd=scratch,stdout=out,stderr=subprocess.STDOUT,stdin=subprocess.DEVNULL,
                     env={**os.environ,'XDG_DATA_HOME':str(home),'XDG_CONFIG_HOME':str(home/'config'),'XDG_CACHE_HOME':str(home/'cache'),
-                         'BB_QA_REGION':opts.arena,'BB_PALACE_FIXTURE':str(ROOT/'tests/sun_palace_entry.gd'),'GODOT_SILENCE_ROOT_WARNING':'1'})
+                         'BB_QA_REGION':opts.arena,'BB_QA_SHUTTER':'1' if opts.shutter else '0','BB_PALACE_FIXTURE':str(ROOT/'tests/sun_palace_entry.gd'),'GODOT_SILENCE_ROOT_WARNING':'1'})
             unit=proc,log;units.append(unit);return unit
         def marker(unit,key,duration=22):
             proc,path=unit;deadline=time.monotonic()+duration
@@ -69,6 +71,7 @@ def main():
             run=marker(host,'LIVE');assert run==marker(guest,'LIVE') and run
             if opts.arena=='astral_borough':
                 marker(host,'SEALED');marker(guest,'SEALED')
+            if opts.shutter:marker(host,'SHUTTER_AIM',35)
             assert run==marker(host,'CLEAR',50)==marker(guest,'CLEAR')
             guest[0].kill();guest[0].wait(timeout=5);marker(host,'GAP',30)
             resumed=start('return');assert marker(resumed,'MATCH')==match

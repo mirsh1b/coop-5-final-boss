@@ -6,7 +6,7 @@ import sys
 from check_glb import load, vals
 
 TRACKS = {'idle','walk','run','attack_1','cast','hurt','death'}
-EXPECTED = {'banner': (1.92,.91), 'engineer': (1.69,1.12), 'swordsman': (1.78,.64), 'shieldbearer': (1.9,.78), 'archer': (1.72,.91),
+EXPECTED = {'twins':(2.45,1.05), 'twins_moon':(2.45,1.05), 'banner': (1.92,.91), 'engineer': (1.69,1.12), 'swordsman': (1.78,.64), 'shieldbearer': (1.9,.78), 'archer': (1.72,.91),
             'captain': (2.46,1.10), 'king': (3.68,1.42), 'archmage': (2.36,1.22),
             'paladin': (2.74,1.25), 'golem': (2.78,1.14), 'frost_mage': (1.87,1.09), 'fire_mage': (1.87,1.12), 'healer': (1.81,1.08)}
 
@@ -34,7 +34,8 @@ def check(path):
     expected,windup=EXPECTED[path.stem]
     assert 0<=floor<.02,path
     assert expected*.90<height<expected*1.22,(path,height,expected)
-    assert {a['name'] for a in d['animations']}==TRACKS,path
+    tracks = TRACKS | ({'kneel'} if path.stem in ('twins','twins_moon') else set())
+    assert {a['name'] for a in d['animations']}==tracks,path
     for a in d['animations']:
         name=a['name']
         if name in ('attack_1','cast'):
@@ -56,7 +57,7 @@ def check(path):
         if name in ('run','walk'):
             assert {'Thigh.L','Shin.L','Thigh.R','Shin.R'}<=changed,(path,name)
     assert path.stat().st_size<500_000,path
-    return {'model':path.stem,'triangles':tri,'joints':len(joints),'clips':len(TRACKS),
+    return {'model':path.stem,'triangles':tri,'joints':len(joints),'clips':len(tracks),
             'height':round(height,3),'floor':round(floor,3),'bytes':path.stat().st_size}
 
 

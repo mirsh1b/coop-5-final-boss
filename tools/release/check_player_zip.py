@@ -93,9 +93,12 @@ def run():
         cases = [('wire', 'test_release_version_gate', ['--godot', godot, '--new', pack] + (['--old', previous] if previous else []), False),
                  ('entry', 'test_entry_battle', [], True), ('choice', 'test_lan_resume_choice', [], True),
                  ('rally', 'test_rally_entry', [], True), ('stall', 'test_frame_stall_entry', [], True),
-                 ('rescue', 'test_rescue_guidance_entry', [], True),
+                 ('backlog', 'test_frame_backlog_entry', [], True), ('rescue', 'test_rescue_guidance_entry', [], True),
+                 ('pose', 'test_frame_stall_pose_entry', [], True),
+                 ('duo', 'test_duo_stance_entry', ['--pack', pack, '--godot', godot], False),
                  ('school', 'test_mastery_opening_entry', ['--pack', pack, '--godot', godot, '--school-only', '--opening-difficulty', 4], False), ('endless', 'test_endless_entry', [], True),
                  ('late', 'test_late_result_entry', [], True), ('menu', 'test_ui_navigation', ['--pack', pack, '--godot', godot], False),
+                 ('ready', 'test_ui_ready_room', ['--pack', pack], False),
                  ('mastery', 'test_mastery_opening_entry', ['--pack', pack, '--godot', godot, '--teamwork', '--lobby-rematch',
                                     '--roster-rematch', '--opening-difficulty', 4], False)]
         arena_source = (TESTS / 'test_sun_palace_entry.py').read_text(encoding='utf-8')

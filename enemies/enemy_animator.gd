@@ -1,6 +1,7 @@
 extends RefCounted
 ## Presentation only. Contact coordinates and gait speeds are from the baked Blender clips.
 const TIMINGS := {
+	"twins": [1.066667, 1.972, 4.879],
 	"banner": [0.900, 1.818, 3.796],
 	"engineer": [1.133333, 1.600, 3.678],
 	"swordsman": [0.633, 1.685, 4.254],
@@ -33,10 +34,10 @@ func configure(player: AnimationPlayer, kind: String) -> void:
 	for clip: StringName in [&"idle", &"walk", &"run"]:
 		if _player.has_animation(clip):
 			_player.get_animation(clip).loop_mode = Animation.LOOP_LINEAR
-	for clip: StringName in [&"death", &"hurt", &"cast", &"attack_1"]:
+	for clip: StringName in [&"death", &"hurt", &"cast", &"attack_1", &"kneel"]:
 		if _player.has_animation(clip):
 			_player.get_animation(clip).loop_mode = Animation.LOOP_NONE
-	_attack = &"cast" if kind in ["archer", "archmage", "paladin", "king", "fire_mage", "frost_mage", "healer", "banner", "engineer"] else &"attack_1"
+	_attack = &"cast" if kind in ["archer", "archmage", "paladin", "king", "fire_mage", "frost_mage", "healer", "banner", "engineer", "twins"] else &"attack_1"
 	if not _player.has_animation(_attack):
 		_attack = &"attack_1" if _attack == &"cast" else &"cast"
 
@@ -55,17 +56,25 @@ func _play(clip: StringName, blend: float) -> bool:
 func pose(delta: float, measured_speed: float, windup: float, winding: bool, hurt: float, kneeling: bool, dead: bool, released: bool = false) -> void:
 	var dt: float = clampf(delta, 0, 0.15)
 	_speed = lerpf(_speed, clampf(measured_speed, 0, 9.0), 1.0 - exp(-13.5 * dt))
-	if (dead or kneeling) and _play(&"death", 0.10):
-		_follow = 0
-		if not _frozen:
-			var animation := _player.get_animation(&"death")
-			_fall_time = minf(0.64, _fall_time + dt)
-			_player.advance(dt)
-			_player.seek(minf(animation.length - 0.001, animation.length * _fall_time / 0.64), true)
-			if _fall_time >= 0.64:
-				_frozen = true
-				_player.pause()
-		return
+	if dead or kneeling:
+		# A twin can recover from a kneel, but a true defeat commits the
+		# pair. Never leave a frozen kneel in place when its death arrives.
+		var drop: StringName = &"kneel" if kneeling and not dead and _player.has_animation(&"kneel") else &"death"
+		if _active != drop:
+			_fall_time = 0.0
+			_frozen = false
+		if _play(drop, 0.10):
+			_follow = 0
+			if not _frozen:
+				var animation := _player.get_animation(drop)
+				var settle := 0.46 if drop == &"kneel" else 0.64
+				_fall_time = minf(settle, _fall_time + dt)
+				_player.advance(dt)
+				_player.seek(minf(animation.length - 0.001, animation.length * _fall_time / settle), true)
+				if _fall_time >= settle:
+					_frozen = true
+					_player.pause()
+			return
 	_fall_time = 0.0
 	_frozen = false
 

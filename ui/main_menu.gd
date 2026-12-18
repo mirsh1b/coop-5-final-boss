@@ -11,6 +11,7 @@ const NAV_ANCHOR := &"menu_anchor"
 const PREF_PATH := "user://boss_menu.cfg"
 const CATALOG_PATH := "res://scripts/progression/boss_catalog.gd"
 const PROFILE_PATH := "res://scripts/progression/profile_store.gd"
+const ROOM_PACK_SHOP_PATH := "res://ui/lobby_pack_purchase.gd"
 const FALLBACK := [
 	{"id":"vulkan","name":"Вулкан","role":"Повелитель огня","description":"Раскалённый меч, лавовое кольцо и огненная волна.","element":"fire","color":"#ef936c","enabled":true,"starter":true},
 	{"id":"mortis","name":"Мортис","role":"Король нежити","description":"Костяные снаряды, похищение жизни и армия прислужников.","element":"death","color":"#9cceaa","enabled":true,"starter":true},
@@ -52,6 +53,7 @@ var _leader_lobby: Button
 var _check_ready: Button
 var _release_seat: Button
 var _lobby_caption: Label
+var _room_guard: Dictionary = {}
 var _seat_widgets: Array[Dictionary] = []
 var _lobby_shop: Dictionary = {}
 var _lobby_roster_version := 0
@@ -67,10 +69,14 @@ var _difficulty_value := 2
 var _lobby_data: Dictionary = {}
 var _ready_feedback: Dictionary = {}
 var _catalog: Script
+var _room_pack_shop: Script
 var _profile: Variant
 var _profile_info: Dictionary = {}
 var _career_filter := "all"
 var _swap_pack: Dictionary = {}
+var _pack_room := ""
+var _room_pack_link: Dictionary = {}
+var _room_receipt: Dictionary = {}
 var _profile_feedback: Label
 var _opening_hero := ""
 var _settings: Dictionary = {"camera_sensitivity": 1.0, "master_volume": 0.8, "music_volume": 0.65, "effects_volume": 0.8,
@@ -86,13 +92,18 @@ func _ready() -> void:
 	process_mode = Node.PROCESS_MODE_ALWAYS
 	theme = UiSkin.palette()
 	_catalog = load(CATALOG_PATH) if ResourceLoader.exists(CATALOG_PATH) else null
+	_room_pack_shop = load(ROOM_PACK_SHOP_PATH) if ResourceLoader.exists(ROOM_PACK_SHOP_PATH) else null
 	if not _profile and ResourceLoader.exists(PROFILE_PATH):
 		_profile = load(PROFILE_PATH).new()
 	_link_profile()
 	_load_preferences()
 	Lan.connection_status_changed.connect(_on_status)
 	Lan.lobby_updated.connect(_on_lobby)
-	Lan.match_started.connect(func(_config: Dictionary) -> void: set_menu_visible(false))
+	Lan.match_started.connect(func(_config: Dictionary) -> void:
+		_pack_room = ""
+		_swap_pack.clear()
+		_room_receipt.clear()
+		set_menu_visible(false))
 	Lan.room_closed.connect(_on_room_closed)
 	Lan.lobby_returned.connect(func() -> void:
 		set_menu_visible(true)
@@ -142,6 +153,12 @@ func _link_profile() -> void:
 
 func _sync_lobby_profile() -> void:
 	var readable := str(_profile_info.get("read_error", "")).is_empty()
+	if _profile and _profile.has_method("storage_readable"):
+		readable = readable and bool(_profile.storage_readable())
+	# A temporarily unreadable/future profile is not proof that an earned room
+	# loadout or difficulty was revoked. Keep the last accepted room state.
+	if not readable and Lan.local_seat() >= 0:
+		return
 	if _profile and _profile.has_method("draft_unlocks"):
 		var packs: Array[String] = []
 		if readable:
@@ -207,6 +224,11 @@ func _show_page(page: String, restore_key := "") -> void:
 		_page = page
 		return
 	_page = page
+	if page not in ["packs", "swap"]:
+		_pack_room = ""
+	if page not in ["lobby", "packs", "swap"]:
+		_room_receipt.clear()
+	_room_pack_link.clear()
 	_note = ""
 	_focus = null
 	_restored_focus = false
@@ -231,6 +253,7 @@ func _show_page(page: String, restore_key := "") -> void:
 	_leader_lobby = null
 	_check_ready = null
 	_release_seat = null
+	_room_guard.clear()
 	for existing in _body.get_children():
 		_body.remove_child(existing)
 		existing.queue_free()
@@ -259,11 +282,16 @@ func _show_page(page: String, restore_key := "") -> void:
 		"openings": _openings_page()
 		"settings": _settings_page()
 		"help": _help_page()
+	if _page == "lobby" and not _room_receipt.is_empty():
+		if _room_receipt.room == str(_lobby_data.get("room_id", "")):
+			show_recovered_reward(_room_receipt.reward, _room_receipt.retry)
+		else:
+			_room_receipt.clear()
 	if not restore_key.is_empty():
 		# Controls are rebuilt, so native NodePaths/old instances would be stale.
 		# Look up a semantic target, never a button index or a translated caption.
 		for node in _content.find_children("*", "Control", true, false):
-			if node is Control and str(node.get_meta(NAV_ANCHOR, "")) == restore_key and node.visible and node.focus_mode != Control.FOCUS_NONE:
+			if node is Control and str(node.get_meta(NAV_ANCHOR, "")) == restore_key and node.is_visible_in_tree() and node.focus_mode != Control.FOCUS_NONE:
 				if not node is BaseButton or not node.disabled:
 					_focus = node
 					_restored_focus = true
@@ -651,13 +679,22 @@ func _lobby_page() -> void:
 	if _lobby_data.is_empty():
 		_lobby_data = Lan.lobby()
 	_heading("Клятва у трона", "Оба игрока отмечают готовность. Забег запускает ведущий.")
+	# Keep the existing actions, not duplicates: in a compact window neither
+	# player should have to pass two character cards and the rules to say Ready.
+	var foyer := UiSkin.column(6)
+	var invitation_panel := UiSkin.card(foyer, Color("#171325f6"), Color("#8b705c"), 12, 4)
+	invitation_panel.name = "LobbyActions"
+	_content.add_child(invitation_panel)
 	var seats := _split()
 	for seat in [0, 1]:
 		var card := _make_seat(seat)
 		seats.add_child(card)
+		if seat == Lan.local_seat() and _profile and _profile.has_method("replace_draft_pack"):
+			_attach_room_packs(card.get_child(0) as VBoxContainer)
 	var form := UiSkin.column(7)
 	var panel := UiSkin.card(form, Color("#171325f6"), Color("#7c6067"), 13)
 	_content.add_child(panel)
+	form.add_child(UiSkin.label("ПРАВИЛА КОМНАТЫ · МЕНЯЕТ ВЕДУЩИЙ", 14, UiSkin.GOLD))
 	var choices := UiSkin.row(12)
 	form.add_child(choices)
 	_match_mode = _mode_picker(str(_lobby_data.get("mode", _mode_value)), Lan.is_host())
@@ -699,38 +736,71 @@ func _lobby_page() -> void:
 	_daily_hint.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
 	daily_row.add_child(_daily_hint)
 	var address_row := UiSkin.row(10)
-	form.add_child(address_row)
+	foyer.add_child(address_row)
 	var invitation := LineEdit.new()
+	invitation.accessibility_name = "Адрес комнаты: IP и порт ведущего"
 	invitation.text = str(_lobby_data.get("invite", ""))
 	invitation.editable = false
 	invitation.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	invitation.custom_minimum_size.y = 39
 	invitation.tooltip_text = "IP и порт ведущего"
 	address_row.add_child(invitation)
+	var copied := UiSkin.label("", 14, UiSkin.TEAL, true)
+	copied.name = "CopyFeedback"
+	copied.accessibility_live = AccessibilityServer.LIVE_POLITE
+	copied.hide()
+	foyer.add_child(copied)
+	var clear_copy := Timer.new()
+	clear_copy.one_shot = true
+	clear_copy.wait_time = 4.0
+	clear_copy.timeout.connect(copied.hide)
+	foyer.add_child(clear_copy)
 	var copy := UiSkin.button("Скопировать адрес" if Lan.is_host() else "Копировать IP", func() -> void:
-		DisplayServer.clipboard_set(invitation.text)
-		_set_note("Адрес скопирован: " + invitation.text))
+		if DisplayServer.has_feature(DisplayServer.FEATURE_CLIPBOARD):
+			DisplayServer.clipboard_set(invitation.text)
+			copied.text = "Адрес скопирован: " + invitation.text
+		else:
+			invitation.grab_focus()
+			invitation.select_all()
+			copied.text = "Буфер обмена недоступен. Передайте этот адрес: " + invitation.text
+		copied.show()
+		clear_copy.start())
 	copy.size_flags_horizontal = Control.SIZE_SHRINK_END
 	address_row.add_child(copy)
 	_lobby_caption = UiSkin.label("", 15, UiSkin.DIM, true)
-	form.add_child(_lobby_caption)
+	_lobby_caption.accessibility_live = AccessibilityServer.LIVE_POLITE
+	foyer.add_child(_lobby_caption)
 	var actions := UiSkin.row()
-	form.add_child(actions)
+	foyer.add_child(actions)
 	_check_ready = UiSkin.button("Я готов", _toggle_ready, true)
 	actions.add_child(_check_ready)
 	if Lan.is_host():
 		_leader_lobby = UiSkin.button("Начать забег", _start, true)
 		actions.add_child(_leader_lobby)
-		_release_seat = UiSkin.button("Освободить место", func() -> void: Lan.release_disconnected_guest())
+		_release_seat = UiSkin.button("Освободить место", _arm_room_action.bind("release"))
 		_release_seat.tooltip_text = "Сбросить бронь отключившегося напарника до начала забега."
-		form.add_child(_release_seat)
+		foyer.add_child(_release_seat)
 	var leave := UiSkin.button("Выйти из комнаты", _leave_room)
 	leave.size_flags_horizontal = Control.SIZE_SHRINK_END
 	actions.add_child(leave)
+	if Lan.is_host():
+		_create_room_guard(foyer, actions, leave)
 	_update_lobby()
 
 
 func show_recovered_reward(reward: Dictionary, retry: Callable) -> void:
+	var room := str(_lobby_data.get("room_id", ""))
+	if room.is_empty() or (_page != "lobby" and (_pack_room != room or _page not in ["packs", "swap"])):
+		return
+	var issue := str(reward.get("error", ""))
+	var credited := bool(reward.get("ok", false))
+	var retryable := issue in ["profile_busy", "profile_unreadable", "write_failed"]
+	# Browsing local packs doesn't discard a missed/unsaved end-of-run notice.
+	# Cache display fields only, never the wallet history or full profile view.
+	if credited or retryable or issue in ["unsupported_profile", "receipt_history_full"]:
+		_room_receipt = {"room":room, "reward":{"ok":credited, "error":issue, "crystals":int(reward.get("crystals",0)), "xp":int(reward.get("xp",0))}, "retry":retry if retryable else Callable()}
+	else:
+		_room_receipt.clear()
 	if _page != "lobby" or not is_instance_valid(_content):
 		return
 	var old := _content.get_node_or_null("RecoveredRunReward")
@@ -739,9 +809,6 @@ func show_recovered_reward(reward: Dictionary, retry: Callable) -> void:
 	if old:
 		_content.remove_child(old)
 		old.queue_free()
-	var credited := bool(reward.get("ok", false))
-	var issue := str(reward.get("error", ""))
-	var retryable := issue in ["profile_busy", "profile_unreadable", "write_failed"]
 	if not credited and not retryable and issue not in ["unsupported_profile", "receipt_history_full"]:
 		return # A previously banked run or a zero-wave loss is not a new award.
 	var band := UiSkin.column(4)
@@ -943,8 +1010,12 @@ func _confirm_lobby_hero() -> void:
 		var receipt: Dictionary = _profile.purchase(id, balance)
 		if not receipt.get("ok",false):
 			# Another running copy may have changed the wallet since the quote.
-			_profile_changed(_profile.load_from_disk())
-			_lobby_shop.feedback.text = "Баланс изменился. Откройте предложение ещё раз; кристаллы не списаны." if receipt.get("error") == "stale_quote" else "Покупка не состоялась. Ваш босс не изменён."
+			var refreshed: Dictionary = _profile.load_from_disk()
+			if str(refreshed.get("read_error", "")).is_empty():
+				_profile_changed(refreshed)
+				_lobby_shop.feedback.text = "Баланс изменился. Откройте предложение ещё раз; кристаллы не списаны." if receipt.get("error") == "stale_quote" else "Покупка не состоялась. Ваш босс не изменён."
+			else:
+				_lobby_shop.feedback.text = "Не удалось прочитать профиль. Покупки не было; босс и настройки комнаты не изменены."
 			_lobby_shop.feedback.show()
 			return
 		_lobby_boss(str(item.target))
@@ -1059,13 +1130,23 @@ func _update_lobby() -> void:
 		_leader_lobby.disabled = not paired or ready_count < 2
 	if is_instance_valid(_release_seat):
 		_release_seat.visible = not paired and not guest.is_empty()
-	if not paired:
+	# Cached rows still describe the previous handshake while a guest recovers.
+	# Never tell them to Ready on that disconnected seat or invite a stranger
+	# into a host seat that is actually reserved for the original participant.
+	if not Lan.is_host() and Lan.status() == "recovering":
+		_lobby_caption.text = "Связь потеряна. Возвращаем вас в прежнюю комнату. Отметьте готовность после подключения."
+	elif not paired and not guest.is_empty():
+		_lobby_caption.text = "Место сохранено за «%s». Дождитесь переподключения. Для другого игрока сначала нажмите «Освободить место»." % str(guest.get("nickname", "напарником"))
+	elif not paired:
 		var loop := str(_lobby_data.get("invite", "")).begins_with("127.")
-		_lobby_caption.text = "Пришлите адрес напарнику. Этот IP доступен только на этом компьютере." if loop else "Пришлите адрес напарнику. Оба должны быть в одной локальной сети или сети Radmin VPN."
+		_lobby_caption.text = "Комната открыта только на этом компьютере. Для другого ПК переоткройте её с адресом Radmin или локальной сети." if loop else "Пришлите адрес напарнику. Оба должны быть в одной локальной сети или сети Radmin VPN."
 	elif ready_count < 2:
-		_lobby_caption.text = "Готовность: %d из 2. Смена правил или босса сбрасывает готовность." % ready_count
+		var step := "Вы готовы. Ждём отметку второго игрока." if bool(me.get("ready", false)) else ("Второй игрок готов. Нажмите «Я готов»." if ready_count == 1 else "Выберите босса и нажмите «Я готов».")
+		_lobby_caption.text = "Готовность: %d из 2. %s" % [ready_count, step]
 	else:
-		_lobby_caption.text = "Готовность: 2 из 2. " + ("Можно начать забег." if Lan.is_host() else "Ожидаем ведущего.")
+		_lobby_caption.text = "Готовность: 2 из 2. " + ("Нажмите «Начать забег»." if Lan.is_host() else "Ожидаем ведущего.")
+	_sync_room_guard()
+	_sync_room_pack_link()
 
 
 func _select_metadata(option: OptionButton, value: String) -> void:
@@ -1084,6 +1165,7 @@ func _toggle_ready() -> void:
 	if not Lan.set_ready(wanted):
 		_ready_feedback.clear()
 		_set_note("Пока нет соединения с комнатой.")
+	_sync_room_pack_link()
 
 
 func _ready_feedback_received(data: Dictionary, mine: Dictionary) -> void:
@@ -1104,9 +1186,104 @@ func _start() -> void:
 		_set_note("Нужны два игрока и две отметки готовности.")
 
 
+func _create_room_guard(foyer: VBoxContainer, actions: HBoxContainer, leave: Button) -> void:
+	var sheet := UiSkin.column(6)
+	sheet.name = "RoomConfirmation"
+	var notice := UiSkin.label("", 15, UiSkin.GOLD, true)
+	sheet.add_child(notice)
+	var row := UiSkin.row(8)
+	sheet.add_child(row)
+	var keep := UiSkin.button("Остаться в комнате", _cancel_room_action, true)
+	var confirm := UiSkin.button("Подтвердить", _confirm_room_action)
+	row.add_child(keep)
+	row.add_child(confirm)
+	foyer.add_child(sheet)
+	sheet.hide()
+	_room_guard = {"sheet":sheet, "notice":notice, "keep":keep, "confirm":confirm, "actions":actions, "leave":leave, "intent":{}}
+
+
+func _arm_room_action(kind: String) -> void:
+	if _page != "lobby" or _room_guard.is_empty() or not Lan.is_host() or not _room_guard.intent.is_empty():
+		return
+	var room := Lan.lobby()
+	var guest: Dictionary = room.get("players", {}).get(1, {})
+	var connected := bool(guest.get("connected", false))
+	if guest.is_empty() or room.get("running", false) or room.get("finished", false) or (kind == "release" and connected) or not kind in ["release", "leave"]:
+		return
+	_room_guard.intent = {"kind":kind, "room":str(room.get("room_id", "")), "guest":str(guest.get("nickname", "")), "connected":connected}
+	if kind == "release":
+		_room_guard.notice.text = "Освободить место игрока «%s»? Комната перестанет удерживать место за прежним напарником." % str(guest.get("nickname", ""))
+		_room_guard.keep.text = "Сохранить место"
+		_room_guard.confirm.text = "Сбросить бронь"
+	else:
+		_room_guard.notice.text = "Вы ведущий. Если закрыть комнату, напарнику понадобится новое приглашение."
+		_room_guard.keep.text = "Остаться в комнате"
+		_room_guard.confirm.text = "Закрыть комнату"
+	_room_guard.actions.hide()
+	_release_seat.hide()
+	_room_guard.sheet.show()
+	_room_guard.keep.grab_focus()
+
+
+func _room_intent_valid() -> bool:
+	if _page != "lobby" or _room_guard.is_empty() or _room_guard.intent.is_empty() or not Lan.is_host():
+		return false
+	var expected: Dictionary = _room_guard.intent
+	var room := Lan.lobby()
+	var guest: Dictionary = room.get("players", {}).get(1, {})
+	return not guest.is_empty() and not room.get("running", false) and not room.get("finished", false) and str(room.get("room_id", "")) == expected.room and str(guest.get("nickname", "")) == expected.guest and bool(guest.get("connected", false)) == expected.connected
+
+
+func _sync_room_guard() -> void:
+	if _room_guard.is_empty() or _room_guard.intent.is_empty():
+		return
+	if _room_intent_valid():
+		_release_seat.hide() # Periodic lobby updates must not unhide a second action.
+		return
+	var owner := get_viewport().gui_get_focus_owner()
+	_cancel_room_action(is_instance_valid(owner) and _room_guard.sheet.is_ancestor_of(owner))
+
+
+func _cancel_room_action(restore_focus := true) -> void:
+	if _room_guard.is_empty() or _room_guard.intent.is_empty():
+		return
+	var origin: Button = _release_seat if _room_guard.intent.kind == "release" else _room_guard.leave
+	_room_guard.intent = {}
+	_room_guard.sheet.hide()
+	_room_guard.actions.show()
+	var guest: Dictionary = Lan.lobby().get("players", {}).get(1, {})
+	_release_seat.visible = not guest.is_empty() and not bool(guest.get("connected", false))
+	if restore_focus:
+		if is_instance_valid(origin) and origin.is_visible_in_tree() and not origin.disabled:
+			origin.grab_focus()
+		elif is_instance_valid(_focus):
+			_focus.grab_focus() # The original reserve button vanished; never pick Start.
+
+
+func _confirm_room_action() -> void:
+	if not _room_intent_valid():
+		_cancel_room_action()
+		return
+	var kind := str(_room_guard.intent.kind)
+	_cancel_room_action(false)
+	if kind == "release":
+		if Lan.release_disconnected_guest() and _focus:
+			_focus.grab_focus()
+	else:
+		_leave_now()
+
+
 func _leave_room() -> void:
+	if Lan.is_host() and not (Lan.lobby().get("players", {}).get(1, {}) as Dictionary).is_empty():
+		_arm_room_action("leave")
+	else:
+		_leave_now()
+
+
+func _leave_now() -> void:
 	Lan.leave()
-	_show_page("home")
+	if _page == "lobby":
+		_show_page("home")
 
 
 func _on_lobby(data: Dictionary) -> void:
@@ -1118,6 +1295,8 @@ func _on_lobby(data: Dictionary) -> void:
 	if not me.is_empty():
 		_nick_value = str(me.get("nickname", _nick_value))
 		_boss_id = str(me.get("boss", _boss_id))
+	if not _pack_room.is_empty() and _page in ["packs", "swap"] and _pack_room == str(data.get("room_id", "")) and _room_packs_openable(data):
+		return # Ordinary ping/partner Ready updates do not dismiss a private loadout view.
 	if _page != "lobby":
 		_show_page("lobby")
 	else:
@@ -1127,6 +1306,8 @@ func _on_lobby(data: Dictionary) -> void:
 func _on_status(code: String, detail: String) -> void:
 	_status_code = code
 	_status_message = detail
+	if not _pack_room.is_empty() and _page in ["packs", "swap"] and code in ["recovering", "unreachable"]:
+		_show_page("lobby")
 	if code == "unreachable" and _page == "lobby":
 		_show_page("join")
 	if _page in ["host", "join"]:
@@ -1396,6 +1577,10 @@ func _purchase(id: String) -> void:
 	if not receipt.get("ok", false):
 		_profile_notice("Не удалось открыть награду. Проверьте кристаллы и доступность.", true)
 		return
+	_profile_notice(_purchase_result_text(id, receipt))
+
+
+func _purchase_result_text(id: String, receipt: Dictionary) -> String:
 	var message := "Открыто: %s." % str(receipt.get("name", id))
 	if id.begins_with("draft."):
 		message += " Набор уже взят на следующий забег." if bool(receipt.get("equipped", false)) else " Набор в запасе. Его можно выбрать в разделе «Мои наборы»."
@@ -1403,7 +1588,7 @@ func _purchase(id: String) -> void:
 		message += " Доступен стартовый приём: %s." % opening
 	for badge: Dictionary in receipt.get("new_achievements", []):
 		message += " Достижение: %s." % str(badge.name)
-	_profile_notice(message)
+	return message
 
 
 func _profile_notice(message: String, is_error := false) -> void:
@@ -1415,6 +1600,89 @@ func _profile_notice(message: String, is_error := false) -> void:
 		_profile_feedback.show()
 	else:
 		_set_note(message)
+
+
+func _room_packs_openable(room: Dictionary) -> bool:
+	if not _ready_feedback.is_empty() and bool(_ready_feedback.get("wanted", false)) and _ready_feedback.get("room_id") == room.get("room_id") and int(_ready_feedback.get("until",0)) > Time.get_ticks_msec():
+		return false # Guest Ready can still be in flight on the reliable channel.
+	var seat := Lan.local_seat()
+	var me: Dictionary = room.get("players", {}).get(seat, {})
+	return seat in [0,1] and Lan.seat_connected(seat) and bool(me.get("connected", false)) and not bool(me.get("ready", false)) and not bool(room.get("running", false)) and not bool(room.get("finished", false)) and not Lan.status() in ["connecting", "recovering", "unreachable"]
+
+
+func _attach_room_packs(body: VBoxContainer) -> void:
+	if not is_instance_valid(body):
+		return
+	var section := UiSkin.column(4)
+	var status := UiSkin.label("", 14, UiSkin.DIM, true)
+	section.add_child(status)
+	var button := UiSkin.button("Мои наборы", _open_room_packs)
+	button.custom_minimum_size.y = 36
+	button.set_meta(NAV_ANCHOR, "lobby:packs")
+	section.add_child(button)
+	body.add_child(section)
+	_room_pack_link = {"section":section, "status":status, "button":button}
+
+
+func _sync_room_pack_link() -> void:
+	if _room_pack_link.is_empty():
+		return
+	var owned := 0
+	var affordable := false
+	var active: Array[String] = []
+	for item: Dictionary in _profile_info.get("catalog", []):
+		if item.category != "draft_pack" or not bool(item.get("implemented", false)):
+			continue
+		if bool(item.get("unlocked", false)):
+			owned += 1
+			if bool(item.get("equipped", false)): active.append(str(item.name))
+		elif bool(item.get("can_purchase", false)) and _room_pack_shop:
+			affordable = true
+	_room_pack_link.section.visible = (owned > 0 or affordable) and str(_profile_info.get("read_error", "")).is_empty()
+	if not _room_pack_link.section.visible:
+		return
+	_room_pack_link.status.text = "Ваши наборы: " + (", ".join(active) if not active.is_empty() else "ничего не взято")
+	if owned == 0 and affordable:
+		_room_pack_link.status.text = "Уже можно открыть первый набор за свои кристаллы."
+	if bool(_room_pack_link.get("read_failed", false)):
+		_room_pack_link.status.text = "Не удалось прочитать профиль. Выбор не изменён. Нажмите «Мои наборы», чтобы повторить."
+	_room_pack_link.button.disabled = not _room_packs_openable(_lobby_data)
+	_room_pack_link.button.tooltip_text = "Снимите готовность, чтобы поменять свои наборы." if _room_pack_link.button.disabled else "Поменять уже открытые наборы, не покидая комнату."
+
+
+func _open_room_packs() -> void:
+	var room := Lan.lobby()
+	if _page != "lobby" or _room_pack_link.is_empty() or not _room_pack_link.section.is_visible_in_tree() or not _room_packs_openable(room):
+		return
+	var refreshed: Dictionary = _profile.load_from_disk()
+	if not str(refreshed.get("read_error", "")).is_empty():
+		# Do not broadcast an empty loadout on a transient/future-file read error.
+		_room_pack_link.read_failed = true
+		_sync_room_pack_link()
+		return
+	_profile_info = refreshed
+	_room_pack_link.read_failed = false
+	_sync_lobby_profile()
+	_pack_room = str(room.get("room_id", ""))
+	_show_page("packs")
+
+
+func _pack_edit_allowed() -> bool:
+	if _pack_room.is_empty():
+		return true
+	var room := Lan.lobby()
+	if _pack_room == str(room.get("room_id", "")) and _room_packs_openable(room):
+		return true
+	_swap_pack.clear()
+	_show_page("lobby" if Lan.local_seat() >= 0 else "home")
+	return false
+
+
+func _packs_back() -> void:
+	if _pack_room.is_empty():
+		_back_to("profile")
+	else:
+		_show_page("lobby", "lobby:packs")
 
 
 func _pack_item(id: String) -> Dictionary:
@@ -1431,6 +1699,9 @@ func _packs_page() -> void:
 	_profile_feedback.hide()
 	_content.add_child(_profile_feedback)
 	var slots: Array = _profile_info.get("equipped_packs", [])
+	var has_owned: bool = (_profile_info.get("catalog", []) as Array).any(func(item: Dictionary) -> bool: return item.get("category") == "draft_pack" and bool(item.get("implemented", false)) and bool(item.get("unlocked", false)))
+	if not has_owned:
+		_attach_room_pack_shop()
 	var columns := _split()
 	for active: bool in [true, false]:
 		var list := UiSkin.column(8)
@@ -1458,13 +1729,35 @@ func _packs_page() -> void:
 			list.add_child(button)
 		if count == 0:
 			list.add_child(UiSkin.label("Ничего не взято. Обычные карты по-прежнему доступны." if active else "Здесь будут открытые наборы, которые вы пока не взяли.", 15, UiSkin.DIM, true))
-	var back := UiSkin.button("К постоянной прокачке", _back_to.bind("profile"))
+	if has_owned:
+		_attach_room_pack_shop()
+	var back := UiSkin.button("К постоянной прокачке" if _pack_room.is_empty() else "Вернуться в комнату", _packs_back)
 	back.size_flags_horizontal = Control.SIZE_SHRINK_BEGIN
 	_content.add_child(back)
 
 
+func _attach_room_pack_shop() -> void:
+	if _pack_room.is_empty() or not _room_pack_shop or not _room_pack_shop.has_method("attach"):
+		return
+	var room := _pack_room
+	var seat := Lan.local_seat()
+	var page_id := _content.get_instance_id()
+	_room_pack_shop.call("attach", _content, _profile, _profile_info, _room_pack_quote_allowed.bind(room, seat, page_id), _room_pack_bought.bind(room, seat))
+
+
+func _room_pack_quote_allowed(room: String, seat: int, page_id: int) -> bool:
+	return _page == "packs" and _pack_room == room and not room.is_empty() and Lan.local_seat() == seat and is_instance_valid(_content) and _content.get_instance_id() == page_id and _pack_edit_allowed()
+
+
+func _room_pack_bought(receipt: Dictionary, room: String, seat: int) -> void:
+	if _page != "packs" or _pack_room != room or Lan.local_seat() != seat or not bool(receipt.get("ok", false)):
+		return
+	_show_page("packs")
+	_profile_notice(_purchase_result_text(str(receipt.get("id", "")), receipt))
+
+
 func _equip_pack(id: String, enabled: bool) -> void:
-	if not _profile:
+	if not _profile or _page not in ["profile", "packs"] or not _pack_edit_allowed():
 		return
 	var item := _pack_item(id)
 	var slots: Array = _profile_info.get("equipped_packs", [])
@@ -1514,7 +1807,7 @@ func _cancel_pack_swap(restore_action := true) -> void:
 
 
 func _confirm_pack_swap(outgoing: String) -> void:
-	if _page != "swap" or _swap_pack.is_empty() or not _profile:
+	if _page != "swap" or _swap_pack.is_empty() or not _profile or not _pack_edit_allowed():
 		return
 	var incoming := str(_swap_pack.incoming)
 	var name_in := str(_pack_item(incoming).get("name", incoming))
@@ -1533,11 +1826,14 @@ func _pack_problem(code: String) -> void:
 		"profile_busy": detail = "Профиль занят другим окном игры. Наборы не изменены; попробуйте ещё раз."
 		"write_failed": detail = "Не удалось записать профиль. Проверьте доступ к файлу и свободное место. Наборы не изменены."
 		"loadout_changed", "not_unlocked", "pack_slots_full":
-			_profile.load_from_disk()
-			_profile_info = _profile.summary()
-			_sync_lobby_profile()
-			_show_page(_page)
-			detail = "Состав наборов изменился. Проверьте обновлённый список и выберите снова."
+			var refreshed: Dictionary = _profile.load_from_disk()
+			if str(refreshed.get("read_error", "")).is_empty():
+				_profile_info = refreshed
+				_sync_lobby_profile()
+				_show_page(_page)
+				detail = "Состав наборов изменился. Проверьте обновлённый список и выберите снова."
+			else:
+				detail = "Не удалось перечитать профиль. Текущий состав наборов в комнате не изменён."
 		"unsupported_profile", "profile_unreadable": detail = "Версию профиля нельзя прочитать. Файл сохранения не изменён."
 	_profile_notice(detail, true)
 
@@ -1903,10 +2199,14 @@ func _unhandled_key_input(event: InputEvent) -> void:
 	if _page in ["host", "join"]:
 		_cancel_setup()
 	elif _page == "lobby":
-		return
+		if _room_guard.is_empty() or _room_guard.intent.is_empty():
+			return
+		_cancel_room_action()
 	elif _page == "swap":
 		_cancel_pack_swap()
-	elif _page in ["career", "openings", "packs"]:
+	elif _page == "packs":
+		_packs_back()
+	elif _page in ["career", "openings"]:
 		_back_to("profile")
 	elif _page != "home":
 		_back_to("home")

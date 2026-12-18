@@ -3,6 +3,7 @@ extends CanvasLayer
 signal modal_changed(blocks_input: bool)
 signal local_preference_requested(key: String, value: Variant)
 
+const DuoStanceHints = preload("res://scripts/combat/duo_stances.gd")
 const Recovery := preload("res://scripts/combat/recovery_rules.gd")
 const UiSkin := preload("res://ui/skin.gd")
 const Emblem := preload("res://ui/emblem.gd")
@@ -80,6 +81,8 @@ var _upgrade_labels: Dictionary = {}
 var _relic_labels: Dictionary = {}
 var _local_build: Dictionary = {}
 var _pending_pick := ""
+var _draft_cursor: Dictionary = {}
+var _drawn_offer_id := ""
 var _last_pick := ""
 var _used_default := false
 var _local_seat := 0
@@ -153,6 +156,8 @@ func start_match(config: Dictionary) -> void:
 	if _active and not str(config.get("match_id", "")).is_empty() and config.get("match_id") == _config.get("match_id"):
 		return
 	_config = config
+	_watching_partner = false
+	_reticle.visible = true
 	var day := str(config.get("challenge_day", ""))
 	_wave_kicker.text = "ИСПЫТАНИЕ ДНЯ" if not day.is_empty() else "КОРОЛЕВСКАЯ ОСАДА"
 	_wave_kicker.tooltip_text = day + " UTC" if not day.is_empty() else ""
@@ -165,6 +170,7 @@ func start_match(config: Dictionary) -> void:
 	_shop_pending = {}
 	_stats_widgets.clear()
 	_model = {}
+	_draft_cursor.clear()
 	_waves = {}
 	_economy = {}
 	_combat = {}
@@ -230,7 +236,9 @@ func _draft_expired(offer: Dictionary) -> bool:
 func show_offer(offer: Dictionary) -> void:
 	if not _active or not _result.is_empty() or _draft_expired(offer):
 		return
-	if offer.get("offer_id") != _draft.get("offer_id") or offer.is_empty():
+	var different_offer: bool = offer.get("offer_id") != _draft.get("offer_id")
+	if different_offer or offer.is_empty():
+		_draft_cursor.clear()
 		_pending_pick = ""
 		_last_pick = ""
 		_used_default = false
@@ -241,7 +249,10 @@ func show_offer(offer: Dictionary) -> void:
 		_pending_pick = ""
 		_last_pick = selected
 	if not _draft.is_empty() and not _chosen_panel.is_empty() and _chosen_panel != "leave":
-		_chosen_panel = ""
+		# A genuinely new private choice takes priority. A retransmission of the
+		# same choice must not tear down the shop the player deliberately opened.
+		if _chosen_panel != "build" or different_offer:
+			_chosen_panel = ""
 	_refresh_modal()
 
 
@@ -555,6 +566,8 @@ func _state(seat: int) -> Dictionary:
 
 func set_partner_view(watching: bool) -> void:
 	_watching_partner = watching
+	if is_instance_valid(_reticle):
+		_reticle.visible = _showing_modal.is_empty() and not watching
 	if _active:
 		_draw_readings()
 
@@ -605,7 +618,11 @@ func _draw_readings() -> void:
 		skill.target = frac
 		var t := float(left.get(id, .0))
 		skill.time.text = "%.1f с" % t if t >= .045 else ("…" if frac > .02 else "Готово")
-		skill.time.add_theme_color_override("font_color", UiSkin.DIM if frac > .02 else UiSkin.TEAL)
+		var hint: Dictionary = player.get("stance_hint", {})
+		var why := str(DuoStanceHints.HINTS.get(str(hint.get("reason", "")), "")) if hint.get("slot", "") == id else ""
+		if not why.is_empty():
+			skill.time.text = why
+		skill.time.add_theme_color_override("font_color", UiSkin.GOLD if not why.is_empty() else (UiSkin.DIM if frac > .02 else UiSkin.TEAL))
 		if _boot_targets or frac > float(skill.bar.value) + .45:
 			skill.bar.value = frac
 	_boot_targets = false
@@ -711,7 +728,7 @@ func _rescue_hint(helper: Dictionary, fallen: Dictionary, request: Dictionary) -
 		Recovery.Aid.OTHER_LEVEL:
 			return "Вы на разной высоте · подойдите к напарнику на его уровне"
 		Recovery.Aid.HIT:
-			return "Удар прервал помощь · снова удерживайте F"
+			return "После удара · держите F, чтобы продолжить помощь"
 		Recovery.Aid.DASH:
 			return "Дождитесь конца рывка, затем держите F"
 		Recovery.Aid.READY:
@@ -814,8 +831,14 @@ func _refresh_modal() -> void:
 	if identity == _modal_id:
 		return
 	var previous := _showing_modal
+	var new_visible_offer := next == "draft" and _drawn_offer_id != str(_draft.get("offer_id", ""))
+	_drawn_offer_id = str(_draft.get("offer_id", "")) if next == "draft" else ""
 	var rebuild_focus := previous == next and next in ["build", "result"]
 	var focus_key := ""
+	if previous == "build" and next == "draft" and not _draft_cursor.is_empty() and _draft_cursor.get("offer") == _draft.get("offer_id") and _pending_pick.is_empty() and _last_pick.is_empty():
+		# B visits the shared shop, but it does not consume your own offer. Restore
+		# only a card from this exact private offer, never a lookalike in a new draft.
+		focus_key = "draft:" + str(_draft_cursor.card)
 	if rebuild_focus:
 		var focused := get_viewport().gui_get_focus_owner()
 		if is_instance_valid(focused) and _panel.is_ancestor_of(focused):
@@ -826,7 +849,7 @@ func _refresh_modal() -> void:
 	_modal_id = identity
 	var blocks := not next.is_empty()
 	_overlay.visible = blocks
-	_reticle.visible = not blocks
+	_reticle.visible = not blocks and not _watching_partner
 	_network.visible = not _network.text.is_empty() and not blocks
 	if blocks and not was_open:
 		_held_pointer = Input.mouse_mode == Input.MOUSE_MODE_CAPTURED
@@ -856,7 +879,7 @@ func _refresh_modal() -> void:
 		"controls": _control_panel()
 		"comfort": _comfort_panel()
 		_: _pause_panel()
-	if previous != next or rebuild_focus:
+	if previous != next or rebuild_focus or new_visible_offer:
 		_focus_dialog.call_deferred(focus_key)
 
 
@@ -895,7 +918,7 @@ func _panel_heading(kicker: String, title: String, subtitle: String) -> void:
 
 
 func _draft_panel() -> void:
-	_panel_heading("ДАР ПОСЛЕ ВОЛНЫ", "Выберите одно улучшение", "Выбор личный. Если время истечёт, игра назначит карту по умолчанию.")
+	_panel_heading("ДАР ПОСЛЕ ВОЛНЫ", "Выберите одно улучшение", "Выбор личный: нажмите 1–3, в том числе на цифровом блоке, или выберите мышью. Если время истечёт, игра назначит карту по умолчанию.")
 	if not _last_pick.is_empty():
 		var selected := str(_last_pick)
 		for card: Dictionary in _draft.get("cards", []):
@@ -923,6 +946,9 @@ func _upgrade_card(card: Dictionary, index: int) -> Button:
 	var rarity := str(card.get("rarity", "common"))
 	var ink := Color.from_string(str(card.get("color", "")), UiSkin.rarity_color(rarity))
 	var button := UiSkin.button("", _choose_card.bind(index))
+	var card_id := str(card.get("id", ""))
+	button.set_meta(FOCUS_KEY, "draft:" + card_id)
+	button.focus_entered.connect(_remember_card.bind(str(_draft.get("offer_id", "")), card_id))
 	var width := clampf(_dialog.custom_minimum_size.x, 390, 830)
 	button.custom_minimum_size = Vector2(maxf(165, (width - 70) / 3.0), 198)
 	button.disabled = not _pending_pick.is_empty()
@@ -958,7 +984,20 @@ func _upgrade_card(card: Dictionary, index: int) -> Button:
 		if button.is_inside_tree():
 			button.custom_minimum_size.y = maxf(198.0, margins.get_combined_minimum_size().y + 8.0))
 	button.tooltip_text = "%s · %s" % [name.text, str(card.get("description", ""))]
+	# The graphical card is built from child controls and Button.text is empty.
+	# Give keyboard/screen-reader users the same rank, effect and combo preview.
+	button.accessibility_name = "%d. %s. %s" % [index + 1, name.text, str(card.get("rarity_label", RARITIES.get(rarity, "Обычное")))]
+	var spoken: Array[String] = []
+	for detail: String in [str(card.get("description", "")), effect]:
+		if not detail.is_empty(): spoken.append(detail)
+	if not res.is_empty(): spoken.append("Связка: " + str(res[0].get("name", "")))
+	button.accessibility_description = ". ".join(spoken)
 	return button
+
+
+func _remember_card(offer_id: String, card_id: String) -> void:
+	if not offer_id.is_empty() and not card_id.is_empty() and _showing_modal == "draft" and _draft.get("offer_id") == offer_id:
+		_draft_cursor = {"offer": offer_id, "card": card_id}
 
 
 func _choose_card(index: int) -> void:
@@ -1080,6 +1119,7 @@ func _comfort_slider(parent: VBoxContainer, caption: String, key: String, low: f
 	slider.value = initial
 	slider.custom_minimum_size.y = 23
 	slider.tooltip_text = caption
+	slider.accessibility_name = caption
 	slider.value_changed.connect(func(next: float) -> void:
 		amount.text = "%d%%" % roundi(next * 100.0)
 		local_preference_requested.emit(key, next))
@@ -1318,6 +1358,8 @@ func _build_panel() -> void:
 		var purchase := UiSkin.button(label, _buy_building.bind(id, level, cost), false)
 		purchase.set_meta(FOCUS_KEY, "shop:buy:" + id)
 		purchase.tooltip_text = reason if not reason.is_empty() else "Потратить %d из общей казны" % cost
+		purchase.accessibility_name = "%s. %s" % [str(item.get("name", id)), label]
+		purchase.accessibility_description = purchase.tooltip_text
 		purchase.disabled = waiting or not can_buy or not _shop_pending.is_empty()
 		purchase.size_flags_horizontal = Control.SIZE_SHRINK_END
 		row.add_child(purchase)
@@ -1357,8 +1399,12 @@ func _input(event: InputEvent) -> void:
 	if not _active or not event is InputEventKey or not event.pressed or event.echo:
 		return
 	var code: int = event.physical_keycode if event.physical_keycode != 0 else event.keycode
-	if _showing_modal == "draft" and code in [KEY_1, KEY_2, KEY_3]:
-		_choose_card(code - KEY_1)
+	if _showing_modal == "draft" and (code in [KEY_1, KEY_2, KEY_3] or code in [KEY_KP_1, KEY_KP_2, KEY_KP_3]):
+		if event.alt_pressed or event.ctrl_pressed or event.meta_pressed or event.shift_pressed:
+			return # OS/accessibility chords are never a purchase or personal pick.
+		if code in [KEY_KP_1, KEY_KP_2, KEY_KP_3] and event.keycode not in [0, KEY_KP_1, KEY_KP_2, KEY_KP_3, KEY_1, KEY_2, KEY_3]:
+			return # With Num Lock off the keypad can be a navigation key.
+		_choose_card(code - KEY_KP_1 if code >= KEY_KP_1 else code - KEY_1)
 	elif code == KEY_ESCAPE:
 		if _showing_modal in ["lost", "result", "draft"]:
 			return

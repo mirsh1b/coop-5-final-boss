@@ -15,6 +15,14 @@ func _ready() -> void:
 	_commit("EdgeAndTollArches", true)
 
 func _pave() -> void:
+	# Use the same linear vertex-color material for the undercoat and paving.
+	# A mismatch with the physical cylinder's albedo made the seams glare white
+	# in the real Compatibility renderer, competing with fine combat telegraphs.
+	var base := Vector3.UP * .005
+	for i in 80:
+		var a := float(i)*TAU/80.0
+		var b := float(i+1)*TAU/80.0
+		_tri(base,base+Vector3(sin(a),0,cos(a))*32.57,base+Vector3(sin(b),0,cos(b))*32.57,Vector3.UP,Color("757080"))
 	for iz in range(-23, 24):
 		for ix in range(-16, 17):
 			var z := iz * 1.43

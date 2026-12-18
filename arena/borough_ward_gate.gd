@@ -3,6 +3,16 @@ extends Node3D
 ## entities: a single existing breakable id owns the entire arcade opening.
 const Ironwork := preload("res://arena/borough_ironwork.gd")
 const COUNTER := preload("res://assets/models/arena/astral_borough/book_counter.glb")
+# Only these wide linear bodies have authored exterior corners. Other maps and
+# ordinary narrow props keep their existing steering/refuge behavior.
+class StreetBody extends StaticBody3D:
+	var owner_gate: Node3D
+	func arena_chase_detour(from: Vector3, to: Vector3, radius: float, key: int) -> PackedVector3Array:
+		# Ignore the last deferred physics callback from a shutter which just opened.
+		if name == &"ShutterBody" and bool(owner_gate.get("opened")): return PackedVector3Array()
+		return owner_gate.call("street_corners", from, to, radius, key)
+	func arena_detour_revision() -> int: return 1 if bool(owner_gate.get("opened")) else 0
+
 const HALF_WIDTH := 1.94
 const DEPTH := .36
 var opened := false
@@ -27,7 +37,8 @@ func _ready() -> void:
 	add_child(_panel)
 
 func _box_body(title: String, base: Vector3, dimensions: Vector3) -> StaticBody3D:
-	var body := StaticBody3D.new()
+	var body := StreetBody.new()
+	body.owner_gate = self
 	body.name = title
 	body.collision_layer = 1
 	body.collision_mask = 0
@@ -51,9 +62,41 @@ func set_open(value: bool) -> void:
 	_barrier.set_deferred("collision_layer", 0 if opened else 1)
 	_panel.visible = not opened
 
+func street_corners(from: Vector3, to: Vector3, radius: float, key: int) -> PackedVector3Array:
+	var answer := PackedVector3Array()
+	var a := to_local(from)
+	var b := to_local(to)
+	if not a.is_finite() or not b.is_finite(): return answer
+	# A player on the same side needs no prescribed detour. The fallback stays purely
+	# local: fixed, physically clear corner pairs outside this pair of counters.
+	var sign_z := -1.0 if a.z < 0.0 else 1.0
+	if b.z*sign_z >= -.50: return answer
+	var margin := clampf(radius,.20,1.35) + .36
+	var width := 3.40 + margin
+	var depth := .81 + margin
+	var options := PackedFloat32Array([-width,width]) if key%2==0 else PackedFloat32Array([width,-width])
+	if opened: options.append(0.0)
+	var best := INF
+	var best_x := width
+	for x in options:
+		var near := Vector3(x,0,sign_z*depth)
+		var far := Vector3(x,0,-sign_z*depth)
+		var cost := a.distance_to(near)+b.distance_to(far)
+		if cost < best-.0001:
+			best = cost
+			best_x = x
+	# Back away from the protruding book-stall corners before moving sideways.
+	# This avoids grazing their enlarged footprint with the golem capsule.
+	if absf(a.z) < depth-.14:
+		answer.append(to_global(Vector3(a.x,0,sign_z*depth)))
+	answer.append(to_global(Vector3(best_x,0,sign_z*depth)))
+	answer.append(to_global(Vector3(best_x,0,-sign_z*depth)))
+	return answer
+
 func touches(point: Vector3, radius: float) -> bool:
 	# Only the actual shutter counts, not its surrounding fixed shop counters.
 	var local := to_local(point)
 	var dx := maxf(0.0, absf(local.x) - HALF_WIDTH)
 	var dz := maxf(0.0, absf(local.z) - DEPTH * .5)
-	return dx * dx + dz * dz <= radius * radius
+	var dy := maxf(-local.y, maxf(0.0, local.y - 1.45))
+	return dx * dx + dy * dy + dz * dz <= radius * radius

@@ -24,6 +24,11 @@
     {"id":"twelve_minutes","name":"До последнего удара часов","description":"Выиграйте короткий поход за 15 минут боевого времени на Нормальной сложности или выше. Перерывы не считаются.","metric":"speed_clear","target":1,"group":"challenge"},
     {"id":"craft","name":"Хозяин своего ремесла","description":"Доведите мастерство любого босса до 20-го уровня.","metric":"top_mastery","target":20,"group":"mastery"},
     {"id":"last_mastery","name":"Легенда своего трона","description":"Достигните 50-го уровня мастерства одним боссом.","metric":"top_mastery","target":50,"group":"mastery"},
-    {"id":"three_disciplines","name":"Три школы власти","description":"Доведите до 10-го уровня мастерства трёх разных боссов.","metric":"studied_heroes","target":3,"group":"mastery"}
+    {"id":"three_disciplines","name":"Три школы власти","description":"Доведите до 10-го уровня мастерства трёх разных боссов.","metric":"studied_heroes","target":3,"group":"mastery"},
+    {"id":"same_throne","name":"Одно лицо на двоих","description":"Победите в дуэте, выбрав одного и того же босса на обоих местах.","metric":"same_hero_duet","target":1,"group":"team"},
+    {"id":"closed_triangle","name":"По кругу","description":"Выберите трёх разных боссов и победите каждой из трёх пар между ними. Перестановка мест не создаёт новую пару.","metric":"triangle_duets","target":3,"group":"team"},
+    {"id":"six_seats","name":"Все распределены","description":"Победите тремя непересекающимися парами: каждый из шести боссов должен входить только в одну из этих трёх пар. Другие победы не мешают.","metric":"disjoint_duets","target":3,"group":"variety"},
+    {"id":"three_fronts","name":"Три фронта","description":"Победите в коротком и полном походах, а в бесконечном пройдите 15 волн. Каждый режим засчитывается отдельно.","metric":"three_fronts","target":3,"group":"journey"},
+    {"id":"double_nightfall","name":"От сумерек до сумерек","description":"Победите на Кошмарной сложности в обоих походах: коротком и полном. Две победы в одном формате не заменяют другой.","metric":"nightmare_formats","target":2,"group":"challenge"}
   ]
 }

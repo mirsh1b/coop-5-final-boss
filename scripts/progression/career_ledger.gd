@@ -4,6 +4,7 @@ extends RefCounted
 ## from monotone records, so a replay, settings toggle or offline restart can't double-credit them.
 
 const Catalog = preload("res://scripts/progression/boss_catalog.gd")
+const Duets = preload("res://scripts/progression/duet_challenges.gd")
 const DATA := "res://data/achievements.json"
 const MODES := ["quick", "classic", "endless"]
 const STAT_KEYS := ["kills", "damage", "healing", "revives", "downs"]
@@ -222,6 +223,7 @@ static func summarize(state: Dictionary, mastery: Dictionary) -> Dictionary:
 		"heroes_bought": unlocked_bosses, "winning_heroes": records.winning_heroes.size(), "winning_pairs": records.winning_pairs.size(),
 		"speed_clear": 1 if fastest_normal > 0 and fastest_normal <= SPEED_TARGET else 0, "top_mastery": top_mastery, "studied_heroes": trained_count,
 	}
+	all_metrics.merge(Duets.metrics(TITLES.keys(), records.winning_pairs, modes))
 	var goals: Array[Dictionary] = []
 	var finished: int = 0
 	for entry: Dictionary in _read_definitions():

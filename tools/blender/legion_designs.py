@@ -7,11 +7,13 @@ from mathutils import Vector
 
 from forge_geometry import mat, mix, weight
 from forge_rig import Humanoid
+from celestial_duet import DUET, DYES, costume as duet_costume
 from field_specialists import SPECIALISTS, FIELD_PAINT, add_pennon_bones, costume as specialist_costume
 from field_adepts import FIELD_ADEPTS, costume as field_costume
 
 # Exact model size, locomotion and cue timings copied from the gameplay catalogue.
 PROFILES = {
+    'twins': (2.45,4.88,1.05), 'twins_moon': (2.45,4.88,1.05),
     'banner': (1.92, 3.82, .91), 'engineer': (1.69, 3.66, 1.12),
     'swordsman': (1.78, 4.40, .64),
     'shieldbearer': (1.90, 3.46, .78),
@@ -25,7 +27,7 @@ PROFILES = {
 }
 
 SCHEMES = {
-    **FIELD_PAINT,
+    **FIELD_PAINT, **DYES,
     # Dark fabric, cloth facets, metal, crest, shadow on crest, trim, ornament.
     'swordsman': ('322937', '655368', 'aaa6ad', 'b04039', '652c35', 'ceac76', 'f2ab69'),
     'shieldbearer': ('1c2b40', '344a60', '90abc4', '365986', '273d69', 'c1c2ae', '70cfff'),
@@ -283,6 +285,9 @@ def equipment(f,h,key):
 
 
 def forge_actor(f,h,key):
+    if key in DUET:
+        duet_costume(f,h)
+        return
     if key in SPECIALISTS:
         specialist_costume(f,h)
         return

@@ -1,7 +1,7 @@
 ## Real Godot GLTFDocument import and sampled animation check for the Citadel models.
 extends SceneTree
 
-const MODELS := {"banner": 0.91, "engineer": 1.12, "swordsman": 0.64, "shieldbearer": 0.78, "archer": 0.91, "captain": 1.10, "king": 1.42, "archmage": 1.22, "paladin": 1.25, "golem": 1.14, "frost_mage": 1.09, "fire_mage": 1.12, "healer": 1.08}
+const MODELS := {"twins":1.05,"twins_moon":1.05, "banner": 0.91, "engineer": 1.12, "swordsman": 0.64, "shieldbearer": 0.78, "archer": 0.91, "captain": 1.10, "king": 1.42, "archmage": 1.22, "paladin": 1.25, "golem": 1.14, "frost_mage": 1.09, "fire_mage": 1.12, "healer": 1.08}
 const CLIPS := [&"idle", &"walk", &"run", &"attack_1", &"cast", &"hurt", &"death"]
 
 func _initialize() -> void:
@@ -60,7 +60,8 @@ func _check() -> void:
 			if not player.has_animation(clip):
 				printerr("LEGION missing ",model," ",clip)
 				failed=true
-		if player.get_animation_list().size()!=CLIPS.size():
+		var extra := 1 if model in ["twins","twins_moon"] else 0
+		if player.get_animation_list().size()!=CLIPS.size()+extra or (extra>0 and not player.has_animation(&"kneel")):
 			failed=true
 		var foot := skeleton.find_bone("Foot.L")
 		var hand := skeleton.find_bone("Hand.L" if model=="archer" else "Hand.R")

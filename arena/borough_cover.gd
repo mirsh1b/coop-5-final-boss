@@ -4,6 +4,11 @@ const LAMP := preload("res://assets/models/arena/astral_borough/ward_lamp.glb")
 const COUNTER := preload("res://assets/models/arena/astral_borough/book_counter.glb")
 const CHIPS := preload("res://assets/models/arena/astral_borough/ink_rubble.glb")
 
+var linked_shutter: Node3D
+
+func extra_terrain_hit_region(center: Vector3, radius: float) -> bool:
+	return not broken and is_instance_valid(linked_shutter) and bool(linked_shutter.call("touches", center, radius))
+
 func setup(id: int, kind: String, at: Vector3, authority: bool = true) -> void:
 	super.setup(id, kind, at, authority)
 	max_hp = 124.0 if kind == "ward_lamp" else 80.0

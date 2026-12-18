@@ -5,6 +5,7 @@ import bpy
 from forge_actions import blend, p, sampled_cycle_end, soft_step, stage
 from forge_rig import PoseRig
 from legion_designs import PROFILES
+from celestial_duet import DUET, performance as duet_performance, kneel
 from field_specialists import SPECIALISTS, pose_pennon, performance as specialist_performance
 from field_adepts import FIELD_ADEPTS, performance
 
@@ -16,9 +17,9 @@ CYCLE = {'walk': (.76, .565, .730, .134),
 def stride_scale(key,kind):
     # A royal model's torso is taller, not proportionally faster. Shorten its
     # local stride so pose playback does not race against the authored timing.
-    return ({'captain': .85,'king': .67,'archmage': .85,'paladin': .81,'golem': .69} if kind=='walk' else
+    return ({'twins':.85,'twins_moon':.85,'captain': .85,'king': .67,'archmage': .85,'paladin': .81,'golem': .69} if kind=='walk' else
             {'shieldbearer': .779,'archer': .968,'captain': .716,'king': .473,
-             'archmage': .646,'paladin': .629,'golem': .438,'banner': .824, 'engineer':.907,'healer': .842,'frost_mage': .787,'fire_mage': .804}).get(key,1.)
+             'archmage': .646,'paladin': .629,'golem': .438,'twins':.83,'twins_moon':.83,'banner': .824, 'engineer':.907,'healer': .842,'frost_mage': .787,'fire_mage': .804}).get(key,1.)
 
 
 def nominal_gaits(key):
@@ -42,7 +43,9 @@ def attack(h, t, c):
     is_bow=h.key=='archer'
     shield=h.key=='shieldbearer'
     king=h.key=='king'
-    if h.key in SPECIALISTS:
+    if h.key in DUET:
+        load,aiming,release=duet_performance(h)
+    elif h.key in SPECIALISTS:
         load,aiming,release=specialist_performance(h)
     elif h.key in FIELD_ADEPTS:
         load,aiming,release=performance(h)
@@ -124,6 +127,8 @@ def evaluate(r,clip,t,contact_fraction=0.0,sample_stride=1.0):
         state['la']=blend(rest['la'],(-17,12,-12),.35+.35*w if factor==1 else .19+.19*w)
     elif clip in ('attack_1','cast'):
         state=attack(h,t,contact_fraction)
+    elif clip=='kneel':
+        state=kneel(h,t)
     elif clip=='hurt':
         state=stage([(0,p()),(.28,p(hip=(.032,.073,-.078),chest=(-25,-7,22),head=(14,4,-20),
              r=(-.415,-.049,1.009),l=(.37,-.182,1.116),ra=(-14,-42,28),cape=-21)),
@@ -158,8 +163,11 @@ def evaluate(r,clip,t,contact_fraction=0.0,sample_stride=1.0):
         loc,pitch=ground[side]
         r.foot(side,loc,(pitch,0,-sign*4))
         r.local('Toe.'+side,(-pitch*.34,0,0))
-        r.local('Flap.'+side,(-state[hand+'f'][1]*88,sign*4,ang[2]*-.19))
-        c=state['cape']
+        # A downed counterpart's tabard spills forward and long mantle
+        # fans back over the floor instead of cutting through the stone.
+        spill = max(0,min(1,(t-.15)/.60)) if clip=='death' and h.key in DUET else 0
+        r.local('Flap.'+side,(-state[hand+'f'][1]*88-78*spill,sign*(4+16*spill),ang[2]*-.19))
+        c=state['cape'] + 110*spill
         r.local('Cape.'+side,(-c,sign*c*.23,sign*c*.09))
         r.hand(side,h.v(state[hand]),state[hand+'a'])
     pose_pennon(r,clip,t,contact_fraction)
@@ -169,6 +177,8 @@ def bake_legion(h):
     windup=PROFILES[h.key][2]
     durations = {'idle':2.10,'walk':CYCLE['walk'][0],'run':CYCLE['run'][0],
                  'attack_1':windup+.43,'cast':windup+.43,'hurt':.46,'death':1.27}
+    if h.key in DUET:
+        durations['kneel']=.80
     rig=h.rig
     rig.animation_data_create()
     poses=PoseRig(h)

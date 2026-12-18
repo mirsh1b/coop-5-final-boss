@@ -11,6 +11,8 @@ const Avatar = preload("res://scripts/combat/boss_avatar.gd")
 const FX = preload("res://scripts/combat/combat_fx.gd")
 const Recovery = preload("res://scripts/combat/recovery_rules.gd")
 const CameraClearance = preload("res://scripts/combat/camera_clearance.gd")
+const DuoStances = preload("res://scripts/combat/duo_stances.gd")
+const Devour = preload("res://scripts/combat/devour_rules.gd")
 const Kits = preload("res://scripts/combat/combat_kits.gd")
 const Synergy = preload("res://scripts/combat/combat_synergy.gd")
 const SummonArt = preload("res://scripts/combat/summon_visual.gd")
@@ -37,6 +39,7 @@ var input_enabled: bool = true
 var my_seat: int = 0
 var clock: float = 0.0
 var wave: int = 1
+var difficulty_tier: int = 2
 var destruction: float = 0.0
 var pair_armed: int = -1
 var pair_deadline: float = 0.0
@@ -99,8 +102,9 @@ func _ready() -> void:
 		if recipe_script != null:
 			battle_relics = recipe_script.new() as RefCounted
 
-func setup(roster: Dictionary, authority: bool, local_seat: int) -> void:
+func setup(roster: Dictionary, authority: bool, local_seat: int, selected_difficulty: int = 2) -> void:
 	_reset()
+	difficulty_tier = clampi(selected_difficulty, 1, 4)
 	authoritative = authority
 	my_seat = clampi(local_seat, 0, 1)
 	if catalog == null and ResourceLoader.exists(CATALOG_PATH):
@@ -217,7 +221,13 @@ func _reset() -> void:
 func configure_seed(seed_value: int) -> void:
 	rune.seed = seed_value + 467
 
-func set_active(active: bool) -> void:
+func discard_timed_visuals() -> void:
+	if is_instance_valid(effects):
+		effects.set_timeline(false, false)
+
+func set_active(active: bool, same_wave: bool = true) -> void:
+	if is_instance_valid(effects) and (not active or not enabled):
+		effects.set_timeline(active, same_wave)
 	if enabled == active:
 		return
 	enabled = active
@@ -230,6 +240,13 @@ func set_active(active: bool) -> void:
 		for p: Dictionary in players.values():
 			p.speed = 0.0
 			if p.pose in ["run", "walk"]:
+				# No stale walk may carry a player into danger after a long hold.
+				# An already-committed airborne move or dash still has its clock.
+				var body: CharacterBody3D = p.body
+				if float(p.dash_until) <= clock and float(p.flight_until) <= clock and (body.is_on_floor() or body.global_position.y <= 0.08):
+					p.horizontal = Vector3.ZERO
+					body.velocity.x = 0.0
+					body.velocity.z = 0.0
 				p.pose = "idle"
 	else:
 		_set_mouse(input_enabled)
@@ -919,6 +936,13 @@ func _cast(seat: int, slot: String) -> bool:
 	var force: float = [1.0, 1.30, 1.70][phase - 1]
 	var wind: float = clampf(float(spec.get("windup", 0.14)), 0.0, 1.0)
 	var style: String = str(spec.get("style", slot))
+	if DuoStances.handles(style):
+		var reason := DuoStances.blocked(self, seat, style)
+		if not reason.is_empty():
+			DuoStances.hint(p, slot, reason, clock)
+			p.buffer.erase(slot)
+			return false # No cast, pose, cooldown or repeat raycast for this input.
+		p.erase("stance_hint")
 	var cd: float = maxf(0.13, float(spec.get("cooldown", 0.5)) * _mod(p, "cooldown") * rate)
 	p.cooldowns[slot] = cd
 	p.lengths[slot] = cd
@@ -1023,6 +1047,9 @@ func _resolve_ability(cast: Dictionary) -> void:
 	var heading: Vector3 = cast.direction
 	var element: String = cast.element
 	var style: String = cast.style
+	if DuoStances.handles(style):
+		DuoStances.resolve(self, cast)
+		return # Never duplicate a partner HP debit or a rescue ward via echo.
 	var status: String = _status(str(cast.status))
 	var radius: float = cast.radius
 	var reach: float = cast.range
@@ -1185,9 +1212,11 @@ func _resolve_ability(cast: Dictionary) -> void:
 				var enemy: Node3D = chosen[0]
 				var alive_before: bool = _enemy_alive(enemy)
 				var hp: float = _enemy_health(enemy)
-				var finisher: bool = hp <= 39.0 + 20.0 * (phase - 1) or hp / maxf(1.0, float(enemy.get("max_hp"))) <= 0.24
+				var finisher: bool = Devour.in_finish_window(hp, float(enemy.get("max_hp")), phase)
 				_emit("beam", seat, center + Vector3.UP * 1.9, {"end": enemy.global_position + Vector3.UP * 0.95, "element": element, "width": 0.76})
-				var eaten: float = _hit_enemy(enemy, seat, center, maxf(hp + 3, power) if finisher else power * 0.57, knock, "acid", element)
+				var tag: Variant = enemy.get("legend")
+				var bite: float = Devour.bite_power(hp, power, phase, finisher, typeof(tag) == TYPE_BOOL and bool(tag), difficulty_tier)
+				var eaten: float = _hit_enemy(enemy, seat, center, bite, knock, "acid", element)
 				heal_player(seat, eaten * (0.46 if finisher else 0.18))
 				if alive_before and not _enemy_alive(enemy) and finisher:
 					if float(p.growth) < 20.0:
@@ -1294,7 +1323,11 @@ func _burst(seat: int, center: Vector3, radius: float, strength: float, status: 
 
 func _damage_terrain(seat: int, center: Vector3, radius: float, strength: float) -> void:
 	for near: Node in get_tree().get_nodes_in_group("arena_breakable"):
-		if near is Node3D and _belongs(near) and Vector3(near.global_position).distance_to(center) <= radius and near.has_method("receive_terrain_hit"):
+		if not (near is Node3D and _belongs(near) and near.has_method("receive_terrain_hit")):
+			continue
+		# A linked piece of scenery may expose a second physical hit region. It is
+		# still ONE target, so even a cast reaching both ends only applies one hit.
+		if Vector3(near.global_position).distance_to(center) <= radius or (near.has_method(&"extra_terrain_hit_region") and bool(near.call(&"extra_terrain_hit_region", center, radius))):
 			near.call("receive_terrain_hit", strength, center)
 	for near: Node in get_tree().get_nodes_in_group("combat_breakable"):
 		if near is Node3D and _belongs(near) and not near.is_in_group("arena_breakable") and Vector3(near.global_position).distance_to(center) <= radius and near.has_method("receive_blast"):
@@ -1635,6 +1668,7 @@ func settle_break(difficulty: int = 2) -> void:
 	if not authoritative or wipe:
 		return
 	_aid_gate = Recovery.Aid.NONE
+	discard_timed_visuals()
 	schedule.clear()
 	for shot: Dictionary in projectiles:
 		_emit("projectile_end", shot.seat, shot.position, {"projectile": shot.id})
@@ -1717,7 +1751,7 @@ func _export_player(p: Dictionary) -> Dictionary:
 	if not authoritative:
 		cooldowns = p.get("replica_normalized", {}).duplicate()
 		seconds = p.get("replica_seconds", {}).duplicate()
-	return {"boss": p.boss, "hero": p.boss, "nick": p.nickname, "nickname": p.nickname,
+	var public_view := {"boss": p.boss, "hero": p.boss, "nick": p.nickname, "nickname": p.nickname,
 		"pos": p.pos, "yaw": p.yaw, "hp": p.hp, "max_hp": p.max_hp, "phase": p.phase,
 		"scale": p.scale, "evolution": p.evolution, "awakened": p.awakened, "down": p.down, "dead": p.down,
 		"connected": p.connected, "cooldowns": cooldowns, "cooldown_seconds": seconds, "revive_progress": p.revive_progress,
@@ -1725,6 +1759,10 @@ func _export_player(p: Dictionary) -> Dictionary:
 		"speed": p.speed, "pose": p.pose, "pose_token": p.pose_token, "pose_age": maxf(0.0, clock - float(p.pose_clock)),
 		"pose_duration": p.pose_duration, "pose_impact": p.pose_impact, "motion": p.motion_serial, "input_seq": p.input_seq,
 		"pace": float(p.get("pace", p.base.get("move_speed", 8.0)))}
+	var hint: Dictionary = p.get("stance_hint", {})
+	if not hint.is_empty() and float(hint.get("until",0.0)) > clock:
+		public_view["stance_hint"] = {"slot":str(hint.slot), "reason":str(hint.reason)}
+	return public_view
 
 func snapshot() -> Dictionary:
 	var all: Dictionary = {}
@@ -1844,7 +1882,7 @@ func _render_bosses(delta: float) -> void:
 			p.pose_age = maxf(0.0, clock - float(p.pose_clock))
 			p.invulnerable = float(p.inv_until) > clock
 		render_state.show_rescue = seat != my_seat and bool(p.down) and bool(p.connected)
-		rig.paint(delta, render_state, minf(velocity, 17.0))
+		rig.paint(delta, render_state, minf(velocity, 17.0), enabled)
 		_render_steps(p, render_state, body, rig, velocity)
 
 func _render_steps(p: Dictionary, visual: Dictionary, body: CharacterBody3D, rig: Node3D, speed: float) -> void:
@@ -2011,7 +2049,7 @@ func _toggle_partner_view() -> bool:
 	return true
 
 func _update_camera(delta: float) -> void:
-	if not is_instance_valid(camera) or not players.has(my_seat):
+	if not is_inside_tree() or not is_instance_valid(camera) or not players.has(my_seat) or get_world_3d() == null:
 		return
 	if _partner_view and not _can_watch_partner():
 		_end_partner_view()

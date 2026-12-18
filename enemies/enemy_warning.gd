@@ -1,12 +1,13 @@
 extends MeshInstance3D
 ## World-space floor marker with separate high-contrast border and filled shape.
+const Floor = preload("res://scripts/combat/floor_layers.gd")
 const Draw = preload("res://enemies/warning_geometry.gd")
 const FOOTPRINT_FIELDS := [&"shape", &"pos", &"end", &"radius", &"angle", &"width", &"forward", &"support", &"flavor"]
 # Draw every translucent fill before any border. Danger rims keep their
 # original default layer (other world-space UI is not demoted or bypassed).
-const FILL_LAYER := -4
-const AID_RIM_LAYER := -2
-const DANGER_RIM_LAYER := 0
+const FILL_LAYER := Floor.INTENT_FILL
+const AID_RIM_LAYER := Floor.SUPPORT_RIM
+const DANGER_RIM_LAYER := Floor.DANGER_RIM
 var _fill := StandardMaterial3D.new()
 var _edge := StandardMaterial3D.new()
 var _last_intent: Dictionary = {}

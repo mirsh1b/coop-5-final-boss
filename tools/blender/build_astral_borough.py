@@ -148,7 +148,65 @@ def carriage(f):
     f.gem((0,0,2.35),(.11,.15,.13),('rim','brass','wax'),5)
 
 
-ASSETS={'bindery_row':book_row,'clocktower':clocktower,'ward_lamp':relay,'book_counter':book_counter,'ink_rubble':fragments,'sky_tram':carriage}
+
+def exchange(f):
+    """Copper-vaulted public exchange with glazed roof, a side loggia and sextant crest."""
+    box(f,0,0,0,8.52,4.35,.35,'ash');box(f,0,0,.32,8.33,4.13,.37,('cut','brick'),'lime')
+    box(f,-.17,.06,.65,7.94,3.98,3.30,('plaster','ash','brick'),'cut')
+    # Four clearly separated windows with a heavy base sill.
+    for i,x in enumerate([-3.05,-1.30,.44,2.18]):
+        facade_panel(f,x,-1.94,.99,.96,2.14,'glass' if i%2 else 'wick')
+    box(f,-.16,-1.98,.83,7.91,.24,.21,'cut','lime')
+    box(f,-.10,.04,3.66,8.30,4.13,.32,'cut','brass')
+    box(f,-.05,.05,3.98,8.55,4.26,.19,'verdigris','copper')
+    # Lengthwise barrel of opaque jewel-glass. The cross framing is real
+    # geometry behind a legible faceted roof silhouette, not alpha windows.
+    x0,x1=-3.93,2.86;cy=.12;z0=4.12; span=1.94; rise=2.12
+    def roof(x,j):
+        a=pi*j/6
+        return (x,cy-cos(a)*span,z0+sin(a)*rise)
+    for j in range(6):
+        for k in range(4):
+            xa=x0+(x1-x0)*k/4;xb=x0+(x1-x0)*(k+1)/4
+            f.poly([roof(xa,j),roof(xb,j),roof(xb,j+1),roof(xa,j+1)],('jade','verdigris','tile','verdigris')[(j+k)%4],'Stone')
+    for n in range(5):
+        x=x0+(x1-x0)*n/4
+        f.curve([roof(x,j) for j in range(7)],.079,('brass','copper'),5)
+    for n in (1,3,5):f.curve([roof(x0,n),roof(x1,n)],.061,'copper',4)
+    for x in (x0,x1):
+        f.poly([roof(x,j) for j in range(7)],'jade','Stone')
+        f.curve([(x,cy-span,z0),(x,cy,z0+rise*.82),(x,cy+span,z0)],.069,'brass',5)
+    # Roof-side receiving chamber: a capped structure, not a hollow cavity.
+    body(f,3.14,.28,[(3.93,.91,1.66,0,0),(4.20,1.04,1.60,0,0),(5.65,.91,1.46,0,0),
+                      (5.88,1.02,1.62,0,0),(6.16,1.12,1.68,0,0),(6.40,.75,1.18,0,0)],6,('brick','ash','plum'),pi/6)
+    f.gem((3.13,-1.04,5.30),(.29,.12,.43),('glass','jade','brass'),6)
+    for x in (-3.82,3.73):
+        f.curve([(x,-1.93,1.10),(x,-2.14,3.59),(x,-2.36,3.89)],[.085,.10,.079],'copper',5)
+    # Crescent on the public-facing eaves, nested with a book/eye medallion.
+    z=4.27;x=-.50;y=-2.13
+    pts=[(x+.75*cos(-1.85+3.68*i/12),y,z+.75*sin(-1.85+3.68*i/12)) for i in range(13)]
+    f.curve(pts,[.045+.085*sin(pi*i/12) for i in range(13)],('brass','rim'),5)
+    f.gem((x-.03,y,z),(.23,.11,.31),('wick','wax','brass'),6)
+
+
+def orrery(f):
+    """Free-standing bronze roof observatory: side bearings, sloped orbital rings, three worlds."""
+    body(f,0,0,[(0,.88,.79,0,0),(.21,.90,.80,0,0),(.39,.62,.56,0,0),(.57,.44,.40,0,0)],8,('cut','ash','copper'),pi/8)
+    f.curve([(0,0,.50),(0,.03,1.27),(0,.04,2.15)],[.17,.14,.10],('copper','brass'),6)
+    for side in (-1,1):
+        f.curve([(side*.54,0,.24),(side*.93,.005,1.04),(side*1.49,.02,1.70),(side*1.55,.02,2.24)],[.13,.113,.087,.07],('copper','brass','rim'),6)
+        f.gem((side*1.54,.02,2.22),(.17,.16,.17),('brass','rim','wax'),5)
+    # Closed circles carry different planets. Keep the hubs hollow and wires
+    # thin enough that the bright central nucleus reads from the plaza.
+    def ring(a,tilt,r):return (cos(a)*r,sin(a)*r*sin(tilt),2.22+sin(a)*r*cos(tilt))
+    for i,(rad,tilt,phase) in enumerate([(1.46,.39,-.65),(1.54,1.23,.71),(1.06,-.88,2.34)]):
+        pts=[ring(tau*j/24,tilt,rad) for j in range(25)]
+        f.curve(pts,.055 if i<2 else .043,('rim','brass','copper'),5)
+        f.gem(ring(phase,tilt,rad),(.21,.19,.24),('glass','jade','wick') if i%2 else ('wick','wax','brass'),7)
+    f.gem((0,0,2.22),(.49,.48,.56),('glass','jade','glass','wick'),8,pi/8)
+
+
+ASSETS={'meridian_exchange':exchange,'orrery':orrery,'bindery_row':book_row,'clocktower':clocktower,'ward_lamp':relay,'book_counter':book_counter,'ink_rubble':fragments,'sky_tram':carriage}
 
 def main():
     p=argparse.ArgumentParser(description=__doc__)
@@ -157,7 +215,17 @@ def main():
     opt.output.mkdir(parents=True,exist_ok=True)
     for key,build in ASSETS.items():
         bpy.ops.wm.read_factory_settings(use_empty=True)
-        f=PropForge(P);build(f);o=f.asset_mesh(key,('painted masonry','window light'),'e4b979')
+        palette=P
+        if key in ('bindery_row','clocktower','meridian_exchange'):
+            # Back walls viewed against the dusk sky lost all stone/wood separation
+            # under Godot Compatibility. Preserve dark outlines and emissive windows;
+            # raise the value of the masonry, slate and plaster faces alone.
+            palette=dict(P)
+            for k in ('brick','ash','plum','plaster','tile','verdigris','cut','oak'):
+                color,glow=P[k]
+                rgb=[int(color[i:i+2],16) for i in (0,2,4)]
+                palette[k]=(''.join(f'{round(v*.79+210*.21):02x}' for v in rgb),glow)
+        f=PropForge(palette);build(f);o=f.asset_mesh(key,('painted masonry','window light'),'e4b979')
         o['role']='Original clockmakers-quarter scenery; collision supplied by the arena.'
         op=bpy.ops.export_scene.gltf
         assert 'FINISHED' in op(**allowed(op,dict(filepath=str(opt.output/(key+'.glb')),export_format='GLB',export_yup=True,export_animations=False,export_skins=False,export_materials='EXPORT',export_vertex_color='ACTIVE',export_normals=True,export_attributes=False,export_texcoords=False,export_extras=True,export_cameras=False,export_lights=False)))

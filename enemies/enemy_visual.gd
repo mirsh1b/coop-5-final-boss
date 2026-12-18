@@ -108,7 +108,8 @@ func build(kind: String, profile: Dictionary, elite: bool, gold: bool, slot: int
 	_gait = 0.0
 	_recovery = 0.0
 	_body = _joint(self, Vector3.ZERO)
-	var override_path := "res://assets/models/enemies/" + kind + ".glb"
+	var appearance := "twins_moon" if kind == "twins" and slot == 1 else kind
+	var override_path := "res://assets/models/enemies/" + appearance + ".glb"
 	if ResourceLoader.exists(override_path, "PackedScene"):
 		var model := load(override_path) as PackedScene
 		if model != null:

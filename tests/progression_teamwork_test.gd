@@ -31,7 +31,7 @@ func _initialize() -> void:
 	f.close()
 	var p: Profile = Profile.new(path)
 	var old := p.load_from_disk()
-	check(old.career.total == 24 and not goal(old,"in_unison").unlocked and not goal(old,"won_after_rescue").unlocked, "no invented team history during migration")
+	check(old.career.total == 29 and not goal(old,"in_unison").unlocked and not goal(old,"won_after_rescue").unlocked, "no invented team history during migration")
 	check(goal(old,"offer_a_hand").unlocked and FileAccess.get_file_as_string(path) == legacy, "previous personal achievements and exact bytes survive a read")
 	check(str(goal(old,"twelve_minutes").detail).contains("15:25") and str(goal(old,"twelve_minutes").detail).contains("15:00"), "real qualifying speed record compared to the actual threshold")
 	var first := receipt("loss", false, {"pair_casts":4,"manual_rescue":true})

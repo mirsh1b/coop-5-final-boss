@@ -12,6 +12,7 @@ HERE=Path(__file__).resolve().parent
 if str(HERE) not in sys.path: sys.path.insert(0,str(HERE))
 from build_bosses import allowed, look, setup_studio
 from forge_geometry import Forge
+from celestial_duet import DUET
 from field_specialists import SPECIALISTS
 from field_adepts import FIELD_ADEPTS, bake_two_surfaces
 from legion_designs import Legionnaire, PROFILES, forge_actor, palette
@@ -26,7 +27,7 @@ def build(key,args):
     rig=h.build(key.title())
     f=Forge(palette(key));forge_actor(f,h,key)
     ob=f.mesh(key.title()+' / original legion costume',rig)
-    if key in (*FIELD_ADEPTS, *SPECIALISTS):
+    if key in (*FIELD_ADEPTS, *SPECIALISTS, *DUET):
         bake_two_surfaces(ob)
     actions=bake_legion(h)
     args.output.mkdir(parents=True,exist_ok=True)
@@ -53,8 +54,10 @@ def build(key,args):
     if args.preview:
         setup_studio(args.preview,key,False,args.samples)
         s.render.resolution_x=380;s.render.resolution_y=446
-        camera=s.camera;camera.data.ortho_scale=2.52*h.size
-        for name,frame in [('idle',15),('cast',round(PROFILES[key][2]*30)+1)]:
+        camera=s.camera;camera.data.ortho_scale=(2.84 if key in (*DUET,*SPECIALISTS) else 2.52)*h.size
+        samples=[('idle',15),('cast',round(PROFILES[key][2]*30)+1)]
+        if key in DUET: samples.extend([('kneel',24),('death',36)])
+        for name,frame in samples:
             rig.animation_data.action=next(a for a in actions if a.name==name)
             s.frame_set(frame)
             camera.location=(3.2,-8,3.4)

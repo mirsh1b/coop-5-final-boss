@@ -53,6 +53,8 @@ func _go() -> void:
 		_check(rig.anim != null, id + ": actual imported Blender AnimationPlayer")
 		if rig.anim == null:
 			continue
+		if id == "vulkan":
+			_check_frozen_correction(rig)
 		for anim: String in ["idle", "walk", "run", "attack_1", "attack_2", "attack_3", "special", "cast", "dash", "hurt", "jump", "land", "ultimate", "transform", "death", "revive"]:
 			_check(rig.anim.has_animation(anim), id + ": clip " + anim)
 		for anim: String in ["idle", "walk", "run"]:
@@ -92,6 +94,17 @@ func _go() -> void:
 	await _check_preview()
 	print("Rig smoke: %d/%d passed, real imported models %s, permanent apex %s." % [checked - failures, checked, imported, apex])
 	quit(1 if failures > 0 else 0)
+
+func _check_frozen_correction(rig: Node3D) -> void:
+	var shown := {"pose":"ultimate", "pose_token":27, "pose_age":0.09, "pose_impact":0.58, "pose_duration":0.9}
+	rig.paint(0.02, shown, 0.0, false)
+	var stale := float(rig.anim.current_animation_position)
+	shown.pose_age = 0.29 # newer frozen field, same actual action and token
+	rig.paint(0.02, shown, 0.0, false)
+	var corrected := float(rig.anim.current_animation_position)
+	_check(is_equal_approx(rig.pose_age, 0.29) and corrected > stale + 0.06, "the latest frozen field corrects an earlier local timeout within the same imported windup")
+	rig.paint(0.35, shown, 0.0, false)
+	_check(is_zero_approx(rig.anim.speed_scale) and is_equal_approx(rig.anim.current_animation_position, corrected), "repeating the corrected frozen field neither spends nor restarts its clip")
 
 func _test_a_mount(rig: Node3D, id: String) -> void:
 	var skeleton: Skeleton3D = _skeleton(rig.skin)

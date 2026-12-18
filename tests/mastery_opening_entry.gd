@@ -455,6 +455,25 @@ func _roster_lobby(menu: Variant, records: Dictionary, delta: float) -> void:
 			return
 		if not _click(menu, "Отмена") or not check(not box.details.visible and FileAccess.get_file_as_string(file_id) == unspent, "cancel keeps the original file byte for byte"):
 			return
+		if role == "host" and tier == 4:
+			# This process runs in the wrapper's isolated temporary HOME. A newer
+			# writer replacing its test slot after the quote must not downgrade its
+			# already accepted Nightmare room, write over that slot, or change hero.
+			if not _select_item(picker, "hero.gromm"): return
+			var future := '{"version":777,"crystals":1234}'
+			var write := FileAccess.open(file_id, FileAccess.WRITE)
+			if not check(write != null,"isolated future-wallet fixture available"): return
+			write.store_string(future); write.close()
+			var attempted := _click(menu,"Открыть и выбрать")
+			menu._sync_lobby_profile() # A later lobby refresh also must keep the agreed rules.
+			var unmodified: bool = FileAccess.get_file_as_string(file_id) == future and not menu._profile.storage_readable()
+			var preserved: bool = int(lan.lobby().difficulty) == 4 and str(lan.lobby().players[0].boss) == "vulkan" and str(box.feedback.text).contains("не изменены")
+			write = FileAccess.open(file_id,FileAccess.WRITE)
+			if not check(write != null,"restore isolated legitimate receipt"): return
+			write.store_string(unspent); write.close()
+			menu._profile.load_from_disk()
+			if not check(attempted and unmodified and preserved and menu._profile.storage_readable() and FileAccess.get_file_as_string(file_id)==unspent,"failed quote cannot rewrite a newer wallet, change hero or revoke live Nightmare"): return
+			print("ROSTER READ GUARD host: future fixture unmodified, accepted Nightmare and hero retained")
 		if role == "guest":
 			# An innocuous, immediately preceding reliable lobby request consumes
 			# the host's 70 ms input throttle. The purchase must not repeat; only

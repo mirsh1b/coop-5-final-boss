@@ -13,6 +13,19 @@ var local := -1
 var seat_drops := 0
 var saw_hold := false
 var saw_countdown := false
+var _check_pose := OS.get_environment("BB_STALL_POSE") == "1"
+var _walk_before_hold := false
+var _walk_peak := 0.0
+var _walk_seq := 110
+var _buffering := false
+var _waiting_frames: Array[Dictionary] = []
+var _present_world := Callable()
+var _present_hud := Callable()
+var _buffer_started := 0
+var _last_display := -1
+var _longest_gap := 0
+var _old_frames := 0
+var _first_old_hold := -1
 
 func _ready() -> void:
 	var args := OS.get_cmdline_user_args()
@@ -88,7 +101,12 @@ func _run() -> void:
 	var net := multiplayer.multiplayer_peer as ENetMultiplayerPeer
 	var before_id := multiplayer.get_unique_id()
 	net.get_peer(Lan._guest_peer if role == "host" else 1).set_timeout(32, 8000, 17000)
-	if role == "host":
+	if OS.get_environment("BB_FRAME_BACKLOG") == "1":
+		if role == "host":
+			await _backlog_host()
+		else:
+			await _backlog_guest()
+	elif role == "host":
 		await _host()
 	else:
 		await _guest()
@@ -112,7 +130,23 @@ func _host() -> void:
 			"a local guide is not a two-player pause, no reliable recovery on healthy link"):
 		return
 	_mark("may-suspend")
+	if _check_pose:
+		# Trigger one normal host cast immediately before the passive ENet
+		# receipt deadline. Its queued impact cannot happen during the hold.
+		if not await _until(func() -> bool: return Time.get_ticks_msec() - int(room._frame_watch.last_ms) >= 3280 and room._battle_active,
+				"real cast fits just before battlefield freezes"):
+			return
+		Lan.submit_input({"seq": 190, "move": Vector2.ZERO, "held": 0, "yaw": 0.0, "ultimate": 1})
+	else:
+		if not await _until(func() -> bool: return Time.get_ticks_msec() - int(room._frame_watch.last_ms) >= 2860 and room._battle_active,
+				"room still in control just before soft wait"):
+			return
+		_walk_before_hold = true
 	if not await _until(func() -> bool: return saw_hold, "continued socket without complete frames safely freezes wave"):
+		return
+	_walk_before_hold = false # user releases the original movement key while waiting
+	var standing: Vector3 = room.combat.players[0].pos
+	if not _check_pose and not _check(_walk_peak > 4.0, "approached real hold at sprint speed"):
 		return
 	var clock_before := float(room.combat.clock)
 	var wave_before := float(room.run.director.active_elapsed)
@@ -123,6 +157,8 @@ func _host() -> void:
 			and room._frame_watch.hold_seq == sequence_required and "Сверяем" in str(hud._network.text), "UI, input and late ordinary confirmation while frozen"):
 		return
 	_mark("host-holding")
+	if _check_pose and not await _frozen_windup():
+		return
 	if not await _until(func() -> bool: return _marked("local-stale"), "guest shows local stale-frame notice too"):
 		return
 	var extended := OS.get_environment("BB_FRAME_STALL_EXTENDED") == "1"
@@ -141,6 +177,30 @@ func _host() -> void:
 	if not await _until(func() -> bool: return bool(room._last_input_enabled) and room.run.director.active_elapsed > wave_before + .2,
 			"same active wave resumed"):
 		return
+	if not _check_pose and not _check(standing.distance_to(room.combat.players[0].pos) < 0.08, "no movement from a pre-hold key after countdown"):
+		return
+	if _check_pose:
+		if not await _until(func() -> bool: return room.combat.major_events.any(func(e: Dictionary) -> bool: return e.get("kind") == "meteor_visual" and int(e.get("seat", -1)) == 0), "queued cast really releases after returned pair has control"):
+			return
+
+func _frozen_windup() -> bool:
+	if not await _until(func() -> bool: return str(room.combat.players[0].rig.pose) == "ultimate" and not room._battle_active,
+			"original hero's actual windup is visible on the frozen battlefield"):
+		return false
+	await get_tree().physics_frame
+	await get_tree().physics_frame
+	var fighter: Dictionary = room.combat.players[0]
+	var rig: Node3D = fighter.rig
+	var player: AnimationPlayer = rig.anim
+	if not _check(player != null and not str(player.current_animation).is_empty(), "actual imported actor clip, not just a state label"):
+		return false
+	var cursor := player.current_animation_position
+	var age := float(rig.pose_age)
+	var battle_time := float(room.combat.clock)
+	await get_tree().create_timer(0.52).timeout
+	return _check(not str(player.current_animation).is_empty() and absf(player.current_animation_position - cursor) < .003
+			and absf(float(rig.pose_age) - age) < .003 and absf(float(room.combat.clock) - battle_time) < .003
+			and age < float(fighter.pose_impact), "authored pre-impact animation cursor, fallback pose age and real combat clock all stay frozen")
 
 func _guest() -> void:
 	_key(KEY_F1)
@@ -173,5 +233,105 @@ func _guest() -> void:
 		return
 	if not _check(saw_hold and not room._local_sync_wait and not room._battle_active and not room._last_input_enabled, "guest saw complete hold frame, then protected countdown"):
 		return
+	if _check_pose and not await _frozen_windup():
+		return
 	if not await _until(func() -> bool: return bool(room._last_input_enabled) and room._battle_active and str(hud._network.text).is_empty(), "normal control and status restored"):
 		return
+
+
+func _backlog_host() -> void:
+	if not await _until(func() -> bool: return _marked("buffer-start"), "guest began its bounded presentation queue"):
+		return
+	if not await _until(func() -> bool: return _marked("buffer-old"), "guest is still presenting advancing, but old, real frames"):
+		return
+	if not await _until(func() -> bool: return room._frame_watch.hold_seq > 0 and not room._battle_active,
+			"advancing several-seconds-old receipts must not keep an unseen battle running", 8500):
+		return
+	var combat_clock := float(room.combat.clock)
+	var wave_clock := float(room.run.director.active_elapsed)
+	if not await _until(func() -> bool: return _marked("buffer-old-hold"), "old frozen frames presented on real guest"):
+		return
+	# The guest has sent at least one receipt for an old post-hold snapshot.
+	# A current view, not just a sequence number newer than the hold, is required.
+	await get_tree().create_timer(0.25).timeout
+	if not _check(room._frame_watch.hold_seq > 0 and not saw_countdown and not room._last_input_enabled
+			and absf(float(room.combat.clock) - combat_clock) < .001 and absf(float(room.run.director.active_elapsed) - wave_clock) < .001,
+			"no false resume or damage while a growing replay continues"):
+		return
+	_mark("buffer-flush")
+	if not await _until(func() -> bool: return saw_countdown and "Бой через" in str(hud._network.text), "current frame acknowledged, normal countdown"):
+		return
+	if not await _until(func() -> bool: return room._last_input_enabled and room.run.director.active_elapsed > wave_clock + .1, "combat resumes on original seats"):
+		return
+
+func _backlog_guest() -> void:
+	_present_world = Callable(room, "_receive_snapshot")
+	_present_hud = Callable(hud, "apply_snapshot")
+	if not _check(Lan.snapshot_received.is_connected(_present_world) and Lan.snapshot_received.is_connected(_present_hud), "real user-facing data paths"):
+		return
+	Lan.snapshot_received.disconnect(_present_world)
+	Lan.snapshot_received.disconnect(_present_hud)
+	Lan.snapshot_received.connect(_queue_received_frame)
+	_buffer_started = Time.get_ticks_msec()
+	_buffering = true
+	_mark("buffer-start")
+	if not await _until(func() -> bool: return _old_frames >= 3, "delayed complete updates continue instead of a silent gap"):
+		return
+	_mark("buffer-old")
+	if not await _until(func() -> bool: return _first_old_hold >= 0 and Time.get_ticks_msec() - _first_old_hold >= 1300,
+			"fallen-behind guest sees hold on its still-delayed stream", 15500):
+		return
+	if not _check(not room._local_sync_wait and not room._last_input_enabled and _longest_gap < 1600 and "Сверяем" in str(hud._network.text),
+			"always-receiving guest sees an authoritative hold, not a local no-frames timer"):
+		return
+	_mark("buffer-old-hold")
+	if not await _until(func() -> bool: return _marked("buffer-flush"), "host ruled out false resume from late frozen view"):
+		return
+	_buffering = false
+	Lan.snapshot_received.disconnect(_queue_received_frame)
+	Lan.snapshot_received.connect(_present_world)
+	Lan.snapshot_received.connect(_present_hud)
+	if not _waiting_frames.is_empty():
+		var newest: Dictionary = _waiting_frames.back().frame
+		_present_world.call(newest)
+		_present_hud.call(newest)
+	_waiting_frames.clear()
+	if not await _until(func() -> bool: return saw_countdown and "Бой через" in str(hud._network.text), "latest live packet restores guest countdown"):
+		return
+	if not await _until(func() -> bool: return room._last_input_enabled and room._battle_active, "live original guest can play again"):
+		return
+
+func _queue_received_frame(frame: Dictionary) -> void:
+	if _buffering:
+		if not _check(_waiting_frames.size() < 150, "fixture presentation backlog remains bounded"):
+			return
+		_waiting_frames.append({"time": Time.get_ticks_msec(), "frame": frame})
+
+func _process(_delta: float) -> void:
+	if not _buffering:
+		return
+	var now := Time.get_ticks_msec()
+	var lag := mini(4800, roundi(float(now - _buffer_started) * 0.65))
+	var show: Dictionary = {}
+	while not _waiting_frames.is_empty() and now - int(_waiting_frames.front().time) >= lag:
+		show = _waiting_frames.pop_front()
+	if show.is_empty():
+		return
+	if _last_display >= 0:
+		_longest_gap = maxi(_longest_gap, now - _last_display)
+	_last_display = now
+	var frame: Dictionary = show.frame
+	_present_world.call(frame)
+	_present_hud.call(frame)
+	if now - int(show.time) >= 3800:
+		_old_frames += 1
+		if bool(frame.get("state_sync_wait", false)) and _first_old_hold < 0:
+			_first_old_hold = now
+
+
+func _physics_process(_delta: float) -> void:
+	if not _walk_before_hold or room == null or not room._battle_active:
+		return
+	_walk_seq += 1
+	Lan.submit_input({"seq": _walk_seq, "move": Vector2(0, 1), "held": 0, "yaw": 0.0})
+	_walk_peak = maxf(_walk_peak, Vector3(room.combat.players[0].horizontal).length())

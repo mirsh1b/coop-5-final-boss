@@ -16,7 +16,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 TESTS = ROOT / 'tests'
-EXPLICIT = {'enemy_rig_playback', 'enemy_warning_geometry', 'max_avatar_arena_route'}
+EXPLICIT = {'enemy_rig_playback', 'enemy_warning_geometry', 'max_avatar_arena_route', 'local_impact_bearing', 'sky_terrace_world', 'sun_palace_world'}
 STRICT = {
     'arena_smoke': ['--require-ship-art'], 'combat_arena_contract': ['--require-maps'],
     'combat_enemy_contract': ['--require-enemy'], 'combat_rig_smoke': ['--require-assets', '--all-heroes', '--require-apex'],
@@ -24,7 +24,7 @@ STRICT = {
 }
 PEERS = ['test_lan_enet', 'test_daily_enet', 'test_ui_shell', 'test_entry_battle', 'test_endless_entry',
          'test_profile_receipt_entry', 'test_lan_resume_choice', 'test_rally_entry', 'test_coop_checkpoints',
-         'test_mastery_opening_entry', 'test_late_result_entry', 'test_sun_palace_entry', 'test_frame_stall_entry', 'test_rescue_guidance_entry']
+         'test_mastery_opening_entry', 'test_late_result_entry', 'test_sun_palace_entry', 'test_frame_stall_entry', 'test_rescue_guidance_entry', 'test_frame_backlog_entry', 'test_frame_stall_pose_entry']
 ERROR = re.compile(r'^\s*ERROR:|^SCRIPT ERROR|\bParse Error\b|\bSMOKE FAIL\b|Traceback \(most recent call last\)|ObjectDB instances.*leaked|resources still in use', re.M)
 
 

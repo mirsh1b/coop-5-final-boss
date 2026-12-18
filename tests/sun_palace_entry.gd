@@ -126,12 +126,23 @@ func _process(delta: float) -> void:
 			var aim:=prop.global_position-position
 			aim.y=0
 			var movement:=Vector2(aim.x,aim.z).normalized() if aim.length()>2.35 else Vector2.ZERO
+			var far_end := region=="astral_borough" and OS.get_environment("BB_QA_SHUTTER")=="1"
+			if far_end:
+				var door:Node3D=map3d.get_node("CoveredMarket/Ward1")
+				var approach:=door.global_position-door.global_basis.z*3.1-position
+				approach.y=0
+				movement=Vector2(approach.x,approach.z).normalized() if approach.length()>.45 else Vector2.ZERO
+				aim=door.global_position-position;aim.y=0
+				# Never attack from the lamp end, never use an area spell to clip it.
+				if approach.length()<.8 and position.distance_to(prop.global_position)>6.25:
+					mark("SHUTTER_AIM")
+					if sequence%3==1: inputs.primary=int(inputs.primary)+1
 			sequence+=1
-			if aim.length()<5.7:
+			if not far_end and aim.length()<5.7:
 				for k: String in ["primary","special","e"]:
 					if sequence%int({"primary":3,"special":9,"e":19}[k])==1:
 						inputs[k]=int(inputs[k])+1
-			var packet:={"seq":sequence,"move":movement,"yaw":atan2(aim.x,aim.z),"pitch":0.0,"held":2 if aim.length()<5.7 else 0}
+			var packet:={"seq":sequence,"move":movement,"yaw":atan2(aim.x,aim.z),"pitch":0.0,"held":2 if not far_end and aim.length()<5.7 else 0}
 			packet.merge(inputs);Lan.submit_input(packet)
 	# Confirm both the authoritative broken ID and the *local* disabled collision.
 	# The check waits one physics step rather than trusting a wire flag alone.

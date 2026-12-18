@@ -1,6 +1,9 @@
 extends SceneTree
 const Attack = preload("res://enemies/attack_pattern.gd")
 const Draw = preload("res://enemies/warning_geometry.gd")
+const Ward = preload("res://enemies/enemy_ward.gd")
+const FX = preload("res://scripts/combat/combat_fx.gd")
+const WaveCue = preload("res://scripts/wave_cues.gd")
 const Marker = preload("res://enemies/enemy_warning.gd")
 const Catalog = preload("res://enemies/enemy_catalog.gd")
 var _checks := 0
@@ -46,6 +49,7 @@ func _run() -> void:
 	_check_projection(circle, blast["rim"])
 	_check_cache(cone)
 	_check_overlap_layers(cone, aid)
+	_check_lingering_layers(circle, aid)
 	_check_full_catalog()
 	print("Telegraph geometry: %d checks, %d failures" % [_checks, _fails])
 	quit(0 if _fails == 0 else 1)
@@ -141,6 +145,45 @@ func _check_overlap_layers(harm: Dictionary, aid: Dictionary) -> void:
 	_check(colors.size() > 0 and colors[-1].get_luminance() - colors[0].get_luminance() > 0.16, "guides use a separate light value on the original rim surface")
 	danger.free()
 	support.free()
+
+
+func _check_lingering_layers(strike: Dictionary, order: Dictionary) -> void:
+	var danger := Marker.new()
+	var aid := Marker.new()
+	root.add_child(danger)
+	root.add_child(aid)
+	danger.update_marker(strike,.98)
+	aid.update_marker(order,.97)
+	var ward := Ward.new()
+	root.add_child(ward)
+	ward.update_ward(Vector3.ZERO,5.4,2.0)
+	var fx:=FX.new()
+	root.add_child(fx)
+	fx.set_process(false)
+	fx._zone(Vector3.ZERO,Color("#9beccd"),4.5,1.2,"tornado")
+	fx._fractures(Vector3.ZERO,Color("#fc984e"),5.9,1.0)
+	fx._ring(Vector3.ZERO,Color("#ffe28d"),5.3,1.1,false)
+	var safe_priority: int = aid._edge.render_priority
+	var effect_layers_ok := fx.items.size()==5
+	for part: Dictionary in fx.items:
+		var surf: StandardMaterial3D = part.material
+		effect_layers_ok = effect_layers_ok and surf.render_priority < danger._fill.render_priority and not surf.no_depth_test
+	_check(effect_layers_ok, "actual persistent player rings, field ornaments, cone and cracks are drawn before hostile intent fills")
+	_check(ward.visible and ward._shell.render_priority < danger._fill.render_priority and ward._rim.render_priority > danger._fill.render_priority
+		and ward._rim.render_priority < safe_priority and not ward._rim.no_depth_test and not ward._shell.no_depth_test,
+		"a real persistent golden ward cannot cover either an active hostile rim or support order")
+	var doors:=WaveCue.new()
+	root.add_child(doors)
+	doors.display({"type":"spawn_warning","positions":[Vector3.ZERO],"duration":1.0})
+	var rim := doors.get_child(0) as MeshInstance3D
+	var surface := rim.material_override as StandardMaterial3D
+	_check(surface.render_priority>safe_priority and surface.render_priority<danger._edge.render_priority and not surface.no_depth_test,
+		"a gate marker remains visible below immediate danger and above persistent floor marks")
+	doors.free()
+	fx.free()
+	ward.free()
+	aid.free()
+	danger.free()
 
 
 func _check_full_catalog() -> void:

@@ -58,9 +58,40 @@ func _check_shared_template(kind: String, path: String) -> void:
 	_check(not ResourceLoader.has_cached(path), kind + " last despawn releases the template without a global cache")
 
 
+func _check_duet(strict: bool) -> void:
+	var pair: Array[Node3D] = []
+	for slot in 2:
+		var self_same := VisualRig.new()
+		root.add_child(self_same)
+		self_same.build("twins", Catalog.get_profile("twins"), false, false, slot)
+		pair.append(self_same)
+	if pair[0]._outsourced == null or pair[1]._outsourced == null:
+		if strict:
+			_check(false,"both opposite cast slots must own imported costumes")
+		for sibling in pair: sibling.free()
+		return
+	_check(pair[0]._rig_scene != pair[1]._rig_scene and str(pair[1]._rig_scene.resource_path).ends_with("twins_moon.glb"),
+		"two real slots select different costume templates, not a local random dye")
+	for actor in pair:
+		var player: AnimationPlayer = actor._outsourced
+		var bones := _skeleton(actor)
+		for _i in 13: actor.pose(.05, 0, 0, 1, 0, true, false)
+		var held := _joint_rotations(bones)
+		_check(player.assigned_animation == &"kneel" and not player.is_playing(), "co-op down window settles on a non-death pose")
+		for _i in 8: actor.pose(.05, 0, 0, 1, 0, true, false)
+		_check(_delta_movement(held,_joint_rotations(bones))<0.009, "held kneel does not flicker")
+		for _i in 15: actor.pose(.05, .23, 0, 1, 0, false, false)
+		_check(player.is_playing() and player.current_animation==&"run", "a recovered twin stands and moves normally")
+		for _i in 13: actor.pose(.05, 0, 0, 1, 0, true, false)
+		for _i in 17: actor.pose(.05, 0, 0, 1, 0, false, true)
+		_check(player.assigned_animation==&"death" and not player.is_playing()
+			and _delta_movement(held,_joint_rotations(bones))>.4,"real paired defeat replaces even a frozen kneel with a different final silhouette")
+		actor.free()
+
 func _run() -> void:
 	var strict := "--require-imported" in OS.get_cmdline_user_args()
 	var loaded := 0
+	_check_duet(strict)
 	for name: String in Animator.TIMINGS:
 		var path := "res://assets/models/enemies/" + name + ".glb"
 		if not ResourceLoader.exists(path, "PackedScene"):
@@ -84,7 +115,7 @@ func _run() -> void:
 			_check(anim.has_animation(clip) and anim.get_animation(clip).loop_mode == Animation.LOOP_LINEAR, name + " loop " + clip)
 		for clip: StringName in [&"attack_1", &"cast", &"death"]:
 			_check(anim.has_animation(clip) and anim.get_animation(clip).loop_mode == Animation.LOOP_NONE, name + " one-shot " + clip)
-		if name in ["fire_mage", "frost_mage", "healer", "banner", "engineer"]:
+		if name in ["fire_mage", "frost_mage", "healer", "banner", "engineer", "twins"]:
 			var pieces := body.find_children("*", "MeshInstance3D", true, false)
 			var painted: MeshInstance3D = pieces[0] if pieces.size() == 1 else null
 			_check(painted != null and painted.mesh.get_surface_count() == 2, name + " field infantry stays within two draw surfaces")
@@ -99,7 +130,7 @@ func _run() -> void:
 		for frame in 78:
 			body.pose(0.05, float(timing[2]) * 0.05, 0.0, 1, 0.0, false, false)
 		_check(anim.is_playing() and anim.current_animation == &"run", name + " sustained run, not replayed as walk")
-		var attack: StringName = &"cast" if name in ["archer", "archmage", "paladin", "king", "fire_mage", "frost_mage", "healer", "banner", "engineer"] else &"attack_1"
+		var attack: StringName = &"cast" if name in ["archer", "archmage", "paladin", "king", "fire_mage", "frost_mage", "healer", "banner", "engineer", "twins"] else &"attack_1"
 		body.pose(0.05, 0, 0.58, 1, 0.0, false, false, true)
 		_check(anim.current_animation == attack and absf(anim.current_animation_position - 0.58 * float(timing[0])) < 0.008, name + " exact normalized attack sample")
 		body.pose(0.05, 0, 0.58, 1, 0.0, false, false, true)

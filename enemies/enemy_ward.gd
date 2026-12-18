@@ -1,5 +1,6 @@
 extends Node3D
 ## A persistent protective field is gold and bounded; hostile strikes remain red floor warnings.
+const Floor = preload("res://scripts/combat/floor_layers.gd")
 static var _shell_geometry: SphereMesh
 static var _rim_geometry: TorusMesh
 var _shell := StandardMaterial3D.new()
@@ -28,6 +29,7 @@ func _ready() -> void:
 
 
 func _make_layer(geometry: Mesh, surface: StandardMaterial3D, flat: bool = false) -> void:
+	surface.render_priority = Floor.PERSISTENT_RIM if flat else Floor.ZONE_FILL
 	surface.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
 	surface.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
 	surface.cull_mode = BaseMaterial3D.CULL_DISABLED

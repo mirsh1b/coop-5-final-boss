@@ -2,17 +2,19 @@ extends Node3D
 ## Gameplay effects are disposable and only consume host events on a guest.
 
 const ImpactBearing = preload("res://scripts/combat/impact_bearing.gd")
+const Floor = preload("res://scripts/combat/floor_layers.gd")
+const SparkBatches = preload("res://scripts/combat/spark_batches.gd")
 const ProjectileVisual = preload("res://scripts/combat/projectile_visual.gd")
 const COLORS := {"fire": Color("#ff873c"), "bone": Color("#75ffd2"), "stone": Color("#ffc272"),
 	"storm": Color("#6dbffd"), "acid": Color("#a4fd58"), "neutral": Color("#f0d6a8"), "pair": Color("#ffdc83")}
 const FX_BUDGET: int = 108
+const TIMED := [&"projectile", &"warning", &"meteor", &"field", &"field_ornament"]
 const OVERLAY_BUDGET: int = 17
 const NUMBER_COMFORT_DEPTH: float = 6.0
-const SPARK_POOL_LIMIT: int = 24
 const SPARK_PALETTE_LIMIT: int = 24
 var _projectile_visuals := ProjectileVisual.new()
 var _impact_bearing: ImpactBearing
-var _idle_sparks: Array[MeshInstance3D] = []
+var _spark_batches := SparkBatches.new()
 var _spark_mesh: BoxMesh
 var _spark_palette: Dictionary = {}
 var items: Array[Dictionary] = []
@@ -25,8 +27,28 @@ var shake: float = 0.0
 var shake_clock: float = 0.0
 var lifeline: MeshInstance3D
 var legend_pause: float = 0.0
+var _timed_held := false
+
+func set_timeline(active: bool, same_wave: bool) -> void:
+	_timed_held = not active and same_wave
+	if active or same_wave:
+		return
+	# A genuine break cancels scheduled attacks. A stalled connection does
+	# not. Discard only the state tied to those attacks, not heal/score/clear
+	# receipts. Repeated break snapshots can still carry late visual events.
+	for i in range(items.size()-1, -1, -1):
+		var item := items[i]
+		if not bool(item.get("world_timed", false)):
+			continue
+		if item.has("projectile"):
+			shots.erase(item.projectile)
+		if is_instance_valid(item.node):
+			item.node.hide()
+		items.remove_at(i)
+		_discard_item(item)
 
 func clear() -> void:
+	_timed_held = false
 	if is_instance_valid(_impact_bearing):
 		_impact_bearing.reset_marks()
 	for item: Dictionary in items:
@@ -72,9 +94,9 @@ func play_event(event: Dictionary, slot: int, local_position: Vector3, age: floa
 				orb.look_at(current + heading, Vector3.UP)
 				var streamer := _crystal(Vector3(0.0, 0.0, 0.62), tone.lightened(0.32), maxf(0.09, radius * 0.15), orb)
 				streamer.scale.z = 4.8
-			_track(orb, lifetime - age, "projectile", {"velocity": heading * speed, "steering": (at - visible) * (1.0 - trajectory_age),
-				"projectile": id, "style": style})
-			shots[id] = orb
+			if _track(orb, lifetime - age, "projectile", {"velocity": heading * speed, "steering": (at - visible) * (1.0 - trajectory_age),
+					"projectile": id, "style": style}):
+				shots[id] = orb
 		"projectile_end":
 			_retire_projectile(int(event.get("projectile", -1)))
 		"slash":
@@ -186,12 +208,14 @@ func _process(delta: float) -> void:
 	var view: Camera3D = get_viewport().get_camera_3d()
 	for index: int in range(items.size() - 1, -1, -1):
 		var item: Dictionary = items[index]
-		if not is_instance_valid(item.node):
+		var is_spark := str(item.kind) == "spark"
+		if not is_spark and not is_instance_valid(item.node):
 			if item.has("projectile"):
 				shots.erase(item.projectile)
 			items.remove_at(index)
 			continue
-		var node: Node3D = item.node
+		if _timed_held and bool(item.get("world_timed", false)):
+			continue
 		var tick: float = delta * (camera_cadence() if str(item.kind) in ["ring", "beacon", "fracture", "spark"] else 1.0)
 		item.age += tick
 		var progress: float = float(item.age) / float(item.life)
@@ -201,6 +225,10 @@ func _process(delta: float) -> void:
 			_discard_item(item)
 			items.remove_at(index)
 			continue
+		if is_spark:
+			_spark_batches.move_spark(item, tick, progress)
+			continue
+		var node: Node3D = item.node
 		match str(item.kind):
 			"ring":
 				var wave: float = lerpf(0.19, 1.0, ease(progress, 0.62))
@@ -209,10 +237,6 @@ func _process(delta: float) -> void:
 			"warning":
 				var pulse: float = 0.60 + 0.27 * sin(progress * TAU * 2.0)
 				_fade(item.material, pulse)
-			"spark":
-				node.position += Vector3(item.velocity) * tick
-				item.velocity += Vector3.DOWN * 11.0 * tick
-				node.scale = Vector3.ONE * (1.0 - progress * 0.8) * float(item.size)
 			"projectile":
 				var bend: Vector3 = Vector3(item.get("steering", Vector3.ZERO))
 				var correction: Vector3 = bend * minf(1.0, delta * 9.5)
@@ -268,20 +292,43 @@ func _fade(m: StandardMaterial3D, alpha: float) -> void:
 	c.a = alpha
 	m.albedo_color = c
 
-func _track(node: Node3D, lifetime: float, kind: String, data: Dictionary = {}) -> void:
+func _track(node: Node3D, lifetime: float, kind: String, data: Dictionary = {}) -> bool:
+	var timed := bool(data.get("world_timed", StringName(kind) in TIMED))
+	# Cache the tier on entry, not by inspecting materials in each busy frame.
+	# Filled areas and live travel matter more than their trim; a dust puff
+	# never erases a warning merely because no older dust happens to exist.
+	var priority := 1
+	if kind in ["projectile", "warning", "meteor", "field"]:
+		priority = 3
+	elif timed or bool(data.get("personal",false)) or bool(data.get("critical",false)):
+		priority = 2
+	elif kind in ["spark", "footprint"]:
+		priority = 0
 	if items.size() >= FX_BUDGET:
-		var remove: int = 0
-		for index: int in range(items.size()):
-			if str(items[index].kind) in ["spark", "number", "footprint"]:
+		var remove := 0
+		var lowest := int(items[0].priority)
+		for index in items.size():
+			var rank := int(items[index].priority)
+			if rank < lowest:
 				remove = index
+				lowest = rank
+			if lowest == 0:
 				break
-		var retired: Dictionary = items[remove]
+		if lowest > priority:
+			if is_instance_valid(node):
+				node.hide()
+				node.queue_free()
+			return false
+		var retired := items[remove]
 		items.remove_at(remove)
+		if is_instance_valid(retired.node):
+			retired.node.hide()
 		_discard_item(retired)
 		if retired.has("projectile"):
 			shots.erase(retired.projectile)
-	data.merge({"node": node, "kind": kind, "life": maxf(lifetime, 0.04), "age": 0.0})
+	data.merge({"world_timed": timed, "priority": priority, "node": node, "kind": kind, "life": maxf(lifetime, 0.04), "age": 0.0})
 	items.append(data)
+	return true
 
 func _retire_projectile(id: int) -> void:
 	if not shots.has(id):
@@ -299,14 +346,11 @@ func _retire_projectile(id: int) -> void:
 			return
 
 func _discard_item(item: Dictionary) -> void:
-	if not is_instance_valid(item.node):
+	if item.kind == "spark":
+		_spark_batches.retire(item)
 		return
-	var node: Node3D = item.node
-	if item.kind == "spark" and node is MeshInstance3D and node.get_parent() == self and _idle_sparks.size() < SPARK_POOL_LIMIT:
-		node.hide()
-		_idle_sparks.append(node as MeshInstance3D)
-	else:
-		node.queue_free()
+	if is_instance_valid(item.node):
+		item.node.queue_free()
 
 func _mesh(at: Vector3, geometry: Mesh, m: StandardMaterial3D, parent: Node3D = null) -> MeshInstance3D:
 	var node := MeshInstance3D.new()
@@ -319,6 +363,7 @@ func _mesh(at: Vector3, geometry: Mesh, m: StandardMaterial3D, parent: Node3D = 
 
 func _ring(center: Vector3, tint: Color, radius: float, lifetime: float, warning: bool) -> void:
 	var material := _material(tint, 0.76, 1.12)
+	material.render_priority = Floor.SPELL_RIM
 	var ring := ImmediateMesh.new()
 	var r: float = clampf(radius, 0.25, 36.0)
 	var width: float = clampf(r * (0.065 if warning else 0.090), 0.10, 0.63)
@@ -369,23 +414,20 @@ func _sparks(at: Vector3, tint: Color, count: int, speed: float) -> void:
 	if m == null:
 		# Sparks only shrink; this shared material is never faded like rings or warnings.
 		m = _material(tint, 0.93, 1.5)
+		# Foreground dust should not repaint the rims of overlapping warnings.
+		m.render_priority = Floor.PERSISTENT_RIM
 		if _spark_palette.size() < SPARK_PALETTE_LIMIT:
 			_spark_palette[tint] = m
 	for i: int in range(count):
 		var theta: float = (i * 2.39996 + at.x * 0.17)
 		var v := Vector3(cos(theta) * speed, 1.7 + float(i % 4) * 0.70, sin(theta) * speed)
 		var r: float = 0.62 + float(i % 5) * 0.17
-		var node: MeshInstance3D
-		if _idle_sparks.is_empty():
-			node = _mesh(at, _spark_mesh, m)
-		else:
-			node = _idle_sparks.pop_back()
-			node.position = at
-			node.material_override = m
-			node.show()
-		node.rotation = Vector3(float(i) * 0.71, theta, theta * 0.52)
-		node.scale = Vector3.ONE * r
-		_track(node, 0.25 + 0.08 * (i % 3), "spark", {"velocity": v * r, "size": r})
+		var axes := Basis.from_euler(Vector3(float(i)*0.71, theta, theta*0.52))
+		var glyph := Transform3D(axes.scaled(Vector3.ONE*r), at)
+		var part := {"velocity":v*r,"size":r,"axes":axes,"glyph":glyph}
+		if not _track(null, 0.25 + 0.08*(i%3), "spark", part):
+			return # The rest of this uniform burst would lose to the same live effects.
+		_spark_batches.add_spark(self, _spark_mesh, m, part, tint, _spark_palette.has(tint), FX_BUDGET)
 
 func _beam(from: Vector3, to: Vector3, tint: Color, width: float) -> void:
 	var length: float = from.distance_to(to)
@@ -401,15 +443,16 @@ func _beam(from: Vector3, to: Vector3, tint: Color, width: float) -> void:
 	line.quaternion = Quaternion(Vector3.UP, (to - from).normalized())
 	_track(line, 0.21, "beam", {"material": m})
 
-func _glyph_beacon(center: Vector3, tint: Color, radius: float, lifetime: float) -> void:
+func _glyph_beacon(center: Vector3, tint: Color, radius: float, lifetime: float, world_timed: bool = false) -> void:
 	var m := _material(tint, 0.64, 1.16)
+	m.render_priority = Floor.SPELL_RIM
 	var shape := CylinderMesh.new()
 	shape.height = 3.6
 	shape.top_radius = 0.0
 	shape.bottom_radius = radius
 	shape.radial_segments = 7
 	var node := _mesh(center + Vector3.UP * 1.8, shape, m)
-	_track(node, lifetime, "beacon", {"material": m})
+	_track(node, lifetime, "beacon", {"material": m, "world_timed": world_timed})
 
 func _number_size(world_position: Vector3, critical: bool, view: Camera3D) -> float:
 	var normal_size: float = 0.009 if critical else 0.008
@@ -424,26 +467,28 @@ func _number(at: Vector3, value: float, tint: Color, critical: bool, key: int, h
 	if value <= 0.0:
 		return
 	var count: int = 0
-	var oldest: int = -1
-	var oldest_regular: int = -1
+	var personal := healing or incoming
+	var replace := -1
+	var lowest := 3
 	for index: int in range(items.size() - 1, -1, -1):
 		var entry: Dictionary = items[index]
 		if str(entry.kind) != "number" or not is_instance_valid(entry.node):
 			continue
 		count += 1
-		oldest = index
-		if not bool(entry.critical):
-			oldest_regular = index
+		var rank := 2 if bool(entry.get("personal",false)) else (1 if bool(entry.critical) else 0)
+		if rank <= lowest:
+			lowest = rank
+			replace = index
 		if key != -1 and int(entry.get("target", -1)) == key and float(entry.age) < 0.23 and bool(entry.get("critical", false)) == critical:
 			entry.value = float(entry.value) + value
 			var previous: Label3D = entry.node
 			previous.text = ("+" if healing else ("−" if incoming else "")) + str(roundi(float(entry.value)))
 			return
 	if count >= OVERLAY_BUDGET:
-		if not critical:
+		# You must still see your own HP loss and recovery during a flurry of
+		# outgoing numbers. The budget and the actual damage remain unchanged.
+		if not personal and (not critical or lowest > 1):
 			return
-		# Keep the newest critical feedback without displacing any floor or rescue cue.
-		var replace: int = oldest_regular if oldest_regular >= 0 else oldest
 		var retired: Dictionary = items[replace]
 		items.remove_at(replace)
 		retired.node.hide()
@@ -459,7 +504,7 @@ func _number(at: Vector3, value: float, tint: Color, critical: bool, key: int, h
 	add_child(label)
 	label.position = at + Vector3(0.32 * sin(at.z), 2.22, 0.28 * cos(at.x))
 	label.pixel_size = _number_size(label.global_position, critical, get_viewport().get_camera_3d())
-	_track(label, 0.72, "number", {"target": key, "value": value, "critical": critical})
+	_track(label, 0.72, "number", {"target": key, "value": value, "critical": critical, "personal": personal})
 
 func _zone(at: Vector3, tint: Color, radius: float, lifetime: float, style: String) -> void:
 	var r: float = clampf(radius, 0.24, 39.0)
@@ -472,6 +517,7 @@ func _zone(at: Vector3, tint: Color, radius: float, lifetime: float, style: Stri
 		outer.surface_add_vertex(spoke * r * (0.73 + 0.037 * sin(angle * 12.0)))
 	outer.surface_end()
 	var deep := _material(tint, 0.37, 0.83)
+	deep.render_priority = Floor.ZONE_FILL
 	var center := Vector3(at.x, 0.074, at.z)
 	_track(_mesh(center, outer, deep), lifetime, "field", {"material": deep})
 	var shapes := ImmediateMesh.new()
@@ -486,9 +532,10 @@ func _zone(at: Vector3, tint: Color, radius: float, lifetime: float, style: Stri
 		shapes.surface_add_vertex(spoke * r * 0.98 - side * r * 0.017)
 	shapes.surface_end()
 	var hot := _material(tint.lightened(0.41), 0.55, 1.58)
+	hot.render_priority = Floor.SPELL_RIM
 	_track(_mesh(center + Vector3.UP * 0.018, shapes, hot), lifetime, "field_ornament", {"material": hot})
 	if style == "tornado":
-		_glyph_beacon(center, tint, r * 0.74, minf(1.3, lifetime))
+		_glyph_beacon(center, tint, r * 0.74, minf(1.3, lifetime), true)
 
 func _meteor(at: Vector3, tint: Color, radius: float, duration: float, age: float) -> void:
 	var incoming := Vector3(-2.3, 12.1 + minf(1.9, radius * 0.4), 1.6)
@@ -521,6 +568,7 @@ func footfall(at: Vector3, yaw: float, scale_value: float, hero: String, phase: 
 		footprint.surface_add_vertex(Vector3(b.x*width,0.0,b.y*length))
 	footprint.surface_end()
 	var tint := _material(color_value, 0.43, 0.28)
+	tint.render_priority = Floor.TRACES
 	var trail := _mesh(Vector3(at.x, maxf(0.057, at.y + 0.038), at.z), footprint, tint)
 	trail.rotation.y = yaw
 	_track(trail, life, "footprint", {"material": tint, "intensity": 0.54 if phase >= 3 else 0.38})
@@ -550,6 +598,7 @@ func _fractures(at: Vector3, tint: Color, radius: float, life: float) -> void:
 			frontier = tip
 	surf.surface_end()
 	var hot := _material(tint.lightened(0.11), 0.56, 1.56)
+	hot.render_priority = Floor.TRACES
 	_track(_mesh(Vector3(at.x,0.083,at.z),surf,hot),life,"fracture",{"material":hot,"intensity":0.51})
 
 func rescue_link(start: Vector3, finish: Vector3, fraction: float) -> void:

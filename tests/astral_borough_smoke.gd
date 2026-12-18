@@ -2,6 +2,7 @@ extends SceneTree
 ## Physical and visual contract for the quarter. Door checks use the real 3D
 ## physics world and the largest production hero capsule; no pathfinding mock.
 const SCENE := preload("res://arena/astral_borough.tscn")
+const Combat := preload("res://scripts/combat/combat_world.gd")
 const Skyline := preload("res://arena/borough_skyline.gd")
 const WORKSHOP := preload("res://scripts/citadel/workshop.gd")
 var checks := 0
@@ -97,6 +98,20 @@ func _run() -> void:
 	expect(ray_at(gate1,2.67).get("collider")==gate1.get_node("StallEast") and grown_blocked(gate2),"neighbor's cover survives; second street stays closed")
 	expect(realm.damage_at(gate1.global_position,.7,800).is_empty(),"an open street cannot spend another id")
 	var packet: Dictionary = realm.snapshot().duplicate(true)
+	# Exercise the SAME scalar terrain-damage path used by real player combos,
+	# separately from the arena damage_at() path used by enemy impact events.
+	var combat := Combat.new()
+	realm.add_child(combat)
+	var bridge_center := (lamp2.global_position+gate2.global_position)*.5
+	var old_hp: float = lamp2.get("hp")
+	combat.call("_damage_terrain",0,bridge_center,4.0,11.0)
+	expect(is_equal_approx(lamp2.get("hp"),old_hp-11.0),"player AOE applies exactly once across both ends")
+	combat.call("_damage_terrain",0,gate2.global_position+Vector3.UP*11.5,.75,375.0)
+	expect(not lamp2.get("broken"),"an attack over the rooftop does not hit the gate")
+	combat.call("_damage_terrain",0,gate2.global_position+Vector3.UP*.76,.50,150.0)
+	await settle()
+	expect(lamp2.get("broken") and not grown_blocked(gate2),"player terrain blows can open the paired physical shutter at the far end")
+	realm.remove_child(combat);combat.free()
 	realm.reset_props();await settle()
 	expect(grown_blocked(gate1) and grown_blocked(gate2),"new run restores both streets")
 	var lamp_open: Array = realm.damage_at(lamp2.global_position,.35,150)
@@ -108,21 +123,31 @@ func _run() -> void:
 	realm.apply_snapshot(packet);await settle()
 	expect(realm.broken_prop_ids()==[1] and not grown_blocked(gate1) and grown_blocked(gate2),"guest reconstructs the exact two physical doors from ordinary prop ids")
 	expect(realm.damage_at(gate2.global_position,2,900).is_empty() and grown_blocked(gate2),"guest cannot open the other route")
+	realm.apply_broken_props([2]);await settle()
+	expect(grown_blocked(gate1) and not grown_blocked(gate2),"applying a standalone authoritative prop list restores both doors")
 	var skyline := realm.get_node("DistrictSkyline") as Node3D
 	expect(skyline.find_children("*","CollisionObject3D",true,false).is_empty(),"the skyline never contributes invisible collision")
+	var outer: MeshInstance3D = skyline.get_node("OuterStreetsAndRooflines")
+	expect(outer.mesh.get_surface_count()==1 and outer.mesh.get_aabb().size.x>215 and outer.mesh.get_aabb().size.z>215, "one visual batch roots the city blocks in actual receding streets")
 	var house_rows := 0
+	var exchanges := 0
 	for batch in skyline.get_children():
 		if batch is MultiMeshInstance3D and str(batch.name).begins_with("Housefronts"):
-			expect(batch.multimesh.mesh.get_surface_count()==2 and batch.multimesh.instance_count==6,"sector batch preserves painted and lit house surfaces")
+			expect(batch.multimesh.mesh.get_surface_count()==2 and batch.multimesh.instance_count==4,"sector batch preserves painted and lit house surfaces")
 			house_rows += batch.multimesh.instance_count
-	expect(house_rows==24 and skyline.has_node("ClockNorth") and skyline.has_node("ClockEast") and skyline.has_node("ClockSouthwest"),"24 two-house rows and all three geographic clock landmarks")
+		elif batch is MultiMeshInstance3D and str(batch.name).begins_with("Arcades"):
+			expect(batch.multimesh.mesh.get_surface_count()==2 and batch.multimesh.instance_count==2,"each sector has a distinct arcaded glass exchange")
+			exchanges += batch.multimesh.instance_count
+	expect(house_rows==16 and exchanges==8 and skyline.has_node("ClockNorth") and skyline.has_node("ClockEast") and skyline.has_node("ClockSouthwest"),"16 house pairs, 8 arcades and all three geographic clock landmarks")
 	var tram: Node3D = skyline.get_node("NightTram1")
 	var parked := tram.position
+	var instrument := skyline.get_node("MeridianHall/AstronomersWheel") as Node3D
+	var bearing := instrument.rotation.y
 	for n in 4: skyline.call("_process",.25)
-	expect(not skyline.is_processing() and tram.position.is_equal_approx(parked),"motion setting parks carriages even when applied before scene mounting")
+	expect(not skyline.is_processing() and tram.position.is_equal_approx(parked) and is_equal_approx(bearing,instrument.rotation.y),"motion setting parks carriages even when applied before scene mounting")
 	realm.set_ambient_effects(true)
 	for n in 16: skyline.call("_process",.25)
-	expect(skyline.is_processing() and tram.position.distance_to(parked)>.4,"trams actually travel, with the player-facing decorative motion control on")
+	expect(skyline.is_processing() and tram.position.distance_to(parked)>.4 and absf(instrument.rotation.y-bearing)>.1,"trams actually travel, with the player-facing decorative motion control on")
 	for spec: Array in Skyline.TRACKS:
 		for i in 31:
 			var at: Vector3 = skyline.call("_cable_at",spec,float(i)/30.0)

@@ -57,6 +57,9 @@ var _next_frame_ack_ms := 0
 var _local_sync_wait := false
 var _initialized := false
 var _last_phase := "idle"
+var _observed_visual_phase := "idle"
+var _observed_visual_wave := 0
+var _replica_actors_held := false
 var _last_audio_wave := 0
 var _last_music_stage := ""
 var _received_result := false
@@ -114,7 +117,7 @@ func _ready() -> void:
 	combat.name = "CombatWorld"
 	add_child(combat)
 	var profiles: Dictionary = config.get("players", {})
-	combat.call("setup", profiles, authority, seat_local)
+	combat.call("setup", profiles, authority, seat_local, int(config.get("difficulty", 2)))
 	_call_if(combat, &"configure_seed", [int(config.get("seed", 1))])
 	_set_combat_active(false)
 	if combat.has_signal("input_sample"):
@@ -290,9 +293,17 @@ func _relay_local_preference(key: String, value: Variant) -> void:
 	local_preference_requested.emit(key, value)
 
 func _set_combat_active(enabled: bool) -> void:
-	if enabled != _battle_active:
+	if enabled != _battle_active or not enabled:
 		_battle_active = enabled
-		_call_if(combat, &"set_active", [enabled])
+		var phase := str(run.director.phase) if authority and run != null else _observed_visual_phase
+		var same_wave := not _received_result and phase in ["wave", "endless"]
+		_call_if(combat, &"set_active", [enabled, same_wave])
+		_call_if(cues, &"set_timeline", [enabled, same_wave])
+		var hold := not enabled and same_wave
+		if not authority and hold != _replica_actors_held:
+			_replica_actors_held = hold
+			for actor: Node3D in ghosts.values():
+				_call_if(actor, &"set_replica_hold", [hold])
 	_update_local_input()
 
 func _update_local_input() -> void:
@@ -444,6 +455,15 @@ func _receive_snapshot(frame: Dictionary) -> void:
 	_received_snapshot = serial
 	var chart: Dictionary = frame.get("wave", {})
 	var phase := String(chart.get("phase", "idle"))
+	_observed_visual_phase = phase
+	var frame_wave := int(chart.get("wave", 0))
+	if not authority and frame_wave > _observed_visual_wave:
+		# Snapshots can skip the whole break. Drop the old wave's frozen
+		# attacks before presenting the new wave's already-arrived events.
+		if _observed_visual_wave > 0:
+			_call_if(combat, &"discard_timed_visuals")
+			_call_if(cues, &"set_timeline", [false, false])
+		_observed_visual_wave = frame_wave
 	var battle: Dictionary = frame.get("combat", {})
 	var connected: Dictionary = frame.get("connected", {})
 	var economy: Dictionary = frame.get("economy", {})
@@ -615,6 +635,8 @@ func _ghost_snapshot(frames: Array) -> void:
 		living[key] = true
 		if not ghosts.has(key):
 			ghosts[key] = _make_ghost(record)
+			if _replica_actors_held:
+				_call_if(ghosts[key], &"set_replica_hold", [true])
 		var ghost: Node3D = ghosts[key]
 		if ghost.has_method("apply_snapshot"):
 			ghost.call("apply_snapshot", record)

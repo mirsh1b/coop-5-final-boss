@@ -197,6 +197,9 @@ func _read_disk() -> Dictionary:
 	# Reading never saves, repairs or deletes an existing file, including one from a future version.
 	return {"ok": true, "profile": state}
 
+func storage_readable() -> bool:
+	return _read_error.is_empty()
+
 func load_from_disk() -> Dictionary:
 	var disk: Dictionary = _read_disk()
 	_read_error = str(disk.get("error", ""))

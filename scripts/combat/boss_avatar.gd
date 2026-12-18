@@ -5,6 +5,7 @@ const Kits = preload("res://scripts/combat/combat_kits.gd")
 const Regalia = preload("res://scripts/combat/local_regalia.gd")
 const MODEL_DIR: String = "res://assets/models/bosses/%s/%s.glb"
 const LOOPING: Array[String] = ["idle", "walk", "run"]
+const BATTLE_CLOCK_POSES := ["attack_1", "attack_2", "attack_3", "special", "cast", "ultimate", "transform", "dash", "jump"]
 const RELEASE_MARKERS := {"attack_1": 0.51, "attack_2": 0.53, "attack_3": 0.57, "special": 0.58, "cast": 0.66, "ultimate": 0.62}
 const TIMING_DATA: String = "res://assets/actors/animation_timing.json"
 const ATTACHMENTS: Array[String] = ["Hand_R", "Hand_L", "Cast", "Head", "FX_Chest"]
@@ -19,6 +20,7 @@ var pose: String = ""
 var scale_goal: float = 1.0
 var phase: float = 0.0
 var pose_age: float = 0.0
+var _holding_action := false
 var impact_time: float = 0.0
 var move_mix: float = 0.0
 var initial_scale: bool = true
@@ -87,7 +89,7 @@ func configure(actor: String, data: Dictionary = {}) -> void:
 		_make_aura()
 		_make_rescue_mark()
 
-func paint(delta: float, player: Dictionary, visual_speed: float) -> void:
+func paint(delta: float, player: Dictionary, visual_speed: float, battle_clock_running: bool = true) -> void:
 	var permanent: int = int(player.get("evolution", 0))
 	var evolve: bool = int(player.get("phase", 1)) >= 2 or permanent > 0
 	var wanted: int = 2 if permanent >= 2 and not apex_asset.is_empty() else (1 if evolve else 0)
@@ -101,19 +103,29 @@ func paint(delta: float, player: Dictionary, visual_speed: float) -> void:
 		scale = scale.lerp(Vector3.ONE * scale_goal, 1.0 - exp(-6.5 * delta))
 	var next_pose: String = str(player.get("pose", "idle"))
 	var token: int = int(player.get("pose_token", 0))
-	if next_pose != pose or token != last_pose_token:
+	var held := not battle_clock_running and next_pose in BATTLE_CLOCK_POSES
+	var field_age := maxf(0.0, float(player.get("pose_age", 0.0)))
+	# A local timeout can hold an earlier sample of the very same windup.
+	# Correct once when the real frozen field arrives; repeated copies must
+	# neither spend nor restart the animation. Idle/death still present.
+	var corrected_hold := held and (not _holding_action or (player.has("pose_age") and not is_equal_approx(field_age, pose_age)))
+	if next_pose != pose or token != last_pose_token or corrected_hold:
 		replay_animation = pose == next_pose and token != last_pose_token
 		pose = next_pose
 		last_pose_token = token
-		pose_age = maxf(0.0, float(player.get("pose_age", 0.0))) if next_pose not in LOOPING else 0.0
+		pose_age = field_age if next_pose not in LOOPING else 0.0
 		last_attempted_clip = &""
-	pose_age += delta
+	_holding_action = held
+	var action_delta := 0.0 if held else delta
+	pose_age += action_delta
 	impact_time = maxf(0.0, impact_time - delta)
 	var speed_ratio: float = visual_speed / maxf(0.70, scale.x)
 	if anim != null:
 		_play_clip(speed_ratio, float(player.get("pose_impact", -1.0)), float(player.get("pose_duration", 0.0)))
+		if held:
+			anim.speed_scale = 0.0
 	elif torso != null:
-		_procedural_pose(delta, speed_ratio)
+		_procedural_pose(action_delta, speed_ratio)
 	_update_aura(delta, player)
 	_update_rescue_mark(player)
 

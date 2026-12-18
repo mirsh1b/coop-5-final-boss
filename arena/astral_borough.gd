@@ -83,6 +83,7 @@ func _make_regional_scenery() -> void:
 		ward.rotation.y = CROSSINGS[i][1]
 		row.add_child(ward)
 		_wards.append(ward)
+		_props[i+1].linked_shutter = ward
 	_district = Scenery.new()
 	_district.name = "DistrictSkyline"
 	_district.call("set_ambient_effects", _ambient_enabled)
@@ -101,6 +102,10 @@ func _sync_wards() -> void:
 	if _open_mask == mask: return
 	_open_mask = mask
 	for i in _wards.size(): _wards[i].call("set_open", (mask & (1 << i)) != 0)
+
+func apply_broken_props(ids: Array) -> void:
+	super.apply_broken_props(ids)
+	_sync_wards()
 
 func reset_props() -> void:
 	super.reset_props()

@@ -120,7 +120,16 @@ func _host() -> void:
 	_key(KEY_C)
 	await get_tree().physics_frame
 	await get_tree().physics_frame
-	if not _check(fight._partner_view and "к себе" in str(hud._help.text), "physical C selects the local partner camera"):
+	if not _check(fight._partner_view and not hud._reticle.visible and "к себе" in str(hud._help.text), "physical C selects a local observer view, not a second attack reticle"):
+		return
+	_key(KEY_F1)
+	await get_tree().process_frame
+	_key(KEY_C)
+	if not _check(fight._partner_view and hud._showing_modal == "controls" and not hud._reticle.visible, "guide cannot switch observer ownership"):
+		return
+	_key(KEY_F1)
+	await get_tree().process_frame
+	if not _check(fight._partner_view and hud._showing_modal.is_empty() and not hud._reticle.visible, "closing a local panel cannot create a controllable partner reticle"):
 		return
 	var camera: Camera3D = fight.camera
 	var ally: Vector3 = fight.players[1].body.global_position + Vector3.UP * 2.2
@@ -134,7 +143,7 @@ func _host() -> void:
 		return
 	_key(KEY_C)
 	await get_tree().process_frame
-	if not _check(not fight._partner_view, "fallen player can immediately return to own view"):
+	if not _check(not fight._partner_view and hud._reticle.visible, "fallen player can immediately return to their own view and reticle"):
 		return
 	_key(KEY_C)
 	if not await _until(func() -> bool: return _marked("saw-bearing"), "guest saw direction without manual ping"):

@@ -96,6 +96,10 @@ func _sync_streams() -> void:
 		if _props.has(id) and _props[id].broken:mask|=1<<(id-1)
 	_falls.call("set_open_mask",mask)
 
+func apply_broken_props(ids: Array) -> void:
+	super.apply_broken_props(ids)
+	_sync_streams()
+
 func reset_props() -> void:
 	super.reset_props();_sync_streams()
 

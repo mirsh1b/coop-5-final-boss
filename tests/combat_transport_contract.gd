@@ -99,8 +99,35 @@ func _main() -> void:
 	_check(encoded.size()<40000 and frame.events.size()<=68,"saturated visual snapshot stays small and bounded")
 	_check(peer.count("phase")==guest_before+1,"a phase cue survives impact bursts and never repeats on the guest")
 	_check(peer.count("hit")<91,"disposable ambient impact backlog is intentionally bounded")
+	await _resume_motion(slots)
 	print("Combat transport values: %d/%d assertions, constrained drops/reorder/held/reconnect/FX saturation." % [total-bad,total])
 	quit(1 if bad>0 else 0)
+
+func _resume_motion(slots: Dictionary) -> void:
+	host.setup(slots, true, 0)
+	host.set_active(true)
+	for n: int in 10:
+		host.handle_input(0, {"seq": n + 1, "move": Vector2(0, 1), "yaw": 0.0, "held": 0})
+		await _tick(2)
+	_check(str(host.players[0].pose) == "run" and Vector3(host.players[0].horizontal).length() > 5.0, "ordinary grounded sprint before lost connection")
+	host.set_active(false)
+	var stopped: Vector3 = host.players[0].pos
+	await _tick(18)
+	host.set_active(true)
+	await _tick(18)
+	_check(stopped.distance_to(host.players[0].pos) < 0.025, "without a fresh key there is no stale step after countdown")
+	# Unlike ordinary held movement, an accepted dash is a timed commitment.
+	host.handle_input(0, {"seq": 20, "move": Vector2.ZERO, "yaw": 0.0, "held": 0, "dash": 1})
+	await _tick(2)
+	_check(float(host.players[0].dash_until) > host.clock, "accepted dash before hold")
+	host.set_active(false)
+	var mid_dash: Vector3 = host.players[0].pos
+	var dash_clock: float = host.clock
+	await _tick(12)
+	_check(absf(float(host.clock) - dash_clock) < .001 and mid_dash.distance_to(host.players[0].pos) < .001, "committed dash waits in place")
+	host.set_active(true)
+	await _tick(5)
+	_check(mid_dash.distance_to(host.players[0].pos) > 0.6, "committed dash, unlike a released key, completes its own movement")
 
 func _receive(frame: Dictionary) -> void:
 	guest.apply_snapshot(bytes_to_var(var_to_bytes(frame)))

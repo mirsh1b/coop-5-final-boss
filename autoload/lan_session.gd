@@ -19,7 +19,9 @@ signal match_ended(result: Dictionary)
 signal previous_result_received(result: Dictionary)
 
 const PORT := 7777
-const PROTOCOL := 4 # live-state receipts are required; older guests would pause forever
+# v4 was publicly available with four arenas and without the present roster
+# contracts. Reject it in the lobby, before it can enter an unknown arena.
+const PROTOCOL := 5
 const DAILY_RULESET := 3 # transport-only changes must not reroll today’s challenge
 const DAILY_RULE_SALT := "boss-brothers.daily.rules-1"
 const DAILY_ARENA := "citadel"
