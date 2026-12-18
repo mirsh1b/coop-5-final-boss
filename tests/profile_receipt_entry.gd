@@ -189,7 +189,7 @@ func _verify_profiles() -> void:
 		badges[str(badge.id)] = badge
 	for row: Dictionary in from_disk.career.records:
 		rows[str(row.id)] = int(row.value)
-	_check(from_disk.career.total == 22 and bool(badges.get("quick_clear", {}).get("unlocked", false)), "career badges generated from actual win")
+	_check(from_disk.career.total == 24 and bool(badges.get("quick_clear", {}).get("unlocked", false)), "career badges generated from actual win")
 	_check(bool(badges.get("unscathed", {}).get("unlocked", false)), "zero-down evidence was carried from the authoritative combat events")
 	_check(int(badges.get("trio_of_duets", {}).get("progress", 0)) == 1, "both clients recognize the same actual distinct pair")
 	_check(rows.get("fastest_quick", 0) > 0 and rows.get("best_kills", 0) > 0 and rows.get("best_wave", 0) == 15, "real time, kills and highest wave recorded")

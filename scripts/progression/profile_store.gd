@@ -215,7 +215,7 @@ static func _mastery_summary(raw: Dictionary) -> Dictionary:
 		var next_level: int = int(milestone.next_level)
 		milestone["xp_to_title"] = maxi(0, xp_for_level(next_level) - xp) if next_level > 0 else 0
 		values[id] = {"xp": xp, "level": level, "runs": int(mastery.get("runs", 0)), "best_wave": int(mastery.get("best_wave", 0)),
-			"xp_in_level": xp - floor_xp, "xp_to_next": maxi(0, xp_for_level(level + 1) - xp) if level < MAX_LEVEL else 0,
+			"xp_in_level": xp - floor_xp if level < MAX_LEVEL else 0, "xp_to_next": maxi(0, xp_for_level(level + 1) - xp) if level < MAX_LEVEL else 0,
 			"milestone": milestone}
 	return values
 
@@ -345,7 +345,7 @@ func _finish_success(candidate: Dictionary, result: Dictionary, earned_before: V
 	changed.emit(view.duplicate(true))
 	return result
 
-func purchase(id: String) -> Dictionary:
+func purchase(id: String, quoted_balance: int = -1) -> Dictionary:
 	var item: Dictionary = {}
 	for option: Dictionary in read_meta_catalog(_draft_packs_enabled):
 		if str(option.id) == id:
@@ -362,6 +362,12 @@ func purchase(id: String) -> Dictionary:
 		_read_error = str(disk.error)
 		return disk
 	var candidate: Dictionary = disk.profile
+	# Bind an explicit wallet preview to the actual locked transaction. A newer
+	# award or purchase from another local game must cause a fresh confirmation.
+	if quoted_balance >= 0 and int(candidate.crystals) != quoted_balance:
+		DirAccess.remove_absolute(lock_path)
+		_state = candidate
+		return {"ok": false, "error": "stale_quote"}
 	if (candidate.unlocks as Array).has(id):
 		DirAccess.remove_absolute(lock_path)
 		_state = candidate
@@ -381,7 +387,14 @@ func purchase(id: String) -> Dictionary:
 	DirAccess.remove_absolute(lock_path)
 	if not written:
 		return {"ok": false, "error": "write_failed"}
-	return _finish_success(candidate, {"ok": true, "id": id, "name": str(item.name), "cost": cost, "equipped": equipped}, earned_before)
+	var starts: Array[String] = []
+	if str(item.category) == "draft_pack":
+		# The pack can be the last missing condition for an already-trained hero.
+		for hero: Dictionary in Catalog.roster(false):
+			for option: Dictionary in Catalog.mastery_openings(str(hero.id)):
+				if str(option.requires_pack) == id and _opening_allowed(candidate, str(hero.id), option):
+					starts.append(str(option.name))
+	return _finish_success(candidate, {"ok": true, "id": id, "name": str(item.name), "cost": cost, "equipped": equipped, "new_openings": starts}, earned_before)
 
 func set_draft_pack(id: String, enabled: bool) -> Dictionary:
 	var known: bool = false
@@ -481,11 +494,14 @@ func award_run(receipt: Dictionary) -> Dictionary:
 	var id: String = str(reward.boss)
 	var progress: Dictionary = candidate.mastery.get(id, {"xp": 0, "runs": 0, "best_wave": 0})
 	var previous: int = int(progress.get("xp", 0))
-	progress.xp = mini(xp_for_level(MAX_LEVEL), previous + int(reward.xp))
+	# Older accepted v1 profiles may already exceed today's final threshold.
+	# Stop new accrual there; never erase historic XP or show a negative reward.
+	progress.xp = maxi(previous, mini(xp_for_level(MAX_LEVEL), previous + int(reward.xp)))
 	progress.runs = mini(MAX_WALLET, int(progress.runs) + 1)
 	progress.best_wave = maxi(int(progress.best_wave), int(reward.waves_cleared))
 	candidate.mastery[id] = progress
-	candidate.crystals = mini(MAX_WALLET, int(candidate.crystals) + int(reward.crystals))
+	var previous_crystals: int = int(candidate.crystals)
+	candidate.crystals = mini(MAX_WALLET, previous_crystals + int(reward.crystals))
 	candidate.total_runs = mini(MAX_WALLET, int(candidate.total_runs) + 1)
 	if bool(reward.won):
 		# A v1 victory already opens Nightmare even if an older writer omitted its explicit flag.
@@ -502,6 +518,7 @@ func award_run(receipt: Dictionary) -> Dictionary:
 	if not written:
 		return {"ok": false, "error": "write_failed"}
 	reward["xp"] = int(progress.xp) - previous
+	reward["crystals"] = int(candidate.crystals) - previous_crystals
 	reward["mastery_level"] = mastery_level(int(progress.xp))
 	var new_openings: Array[String] = []
 	for option: Dictionary in Catalog.mastery_openings(id):

@@ -1,6 +1,8 @@
 extends RefCounted
 ## Presentation only. Contact coordinates and gait speeds are from the baked Blender clips.
 const TIMINGS := {
+	"banner": [0.900, 1.818, 3.796],
+	"engineer": [1.133333, 1.600, 3.678],
 	"swordsman": [0.633, 1.685, 4.254],
 	"shieldbearer": [0.767, 1.799, 3.498],
 	"archer": [0.900, 1.628, 3.973],
@@ -9,6 +11,9 @@ const TIMINGS := {
 	"archmage": [1.233333, 1.897, 3.602],
 	"paladin": [1.266667, 2.098, 4.070],
 	"golem": [1.133333, 1.813, 2.881],
+	"frost_mage": [1.100, 1.769, 3.474],
+	"fire_mage": [1.133333, 1.769, 3.550],
+	"healer": [1.066667, 1.712, 3.602],
 }
 var _player: AnimationPlayer
 var _timing: Array
@@ -31,7 +36,7 @@ func configure(player: AnimationPlayer, kind: String) -> void:
 	for clip: StringName in [&"death", &"hurt", &"cast", &"attack_1"]:
 		if _player.has_animation(clip):
 			_player.get_animation(clip).loop_mode = Animation.LOOP_NONE
-	_attack = &"cast" if kind in ["archer", "archmage", "paladin", "king"] else &"attack_1"
+	_attack = &"cast" if kind in ["archer", "archmage", "paladin", "king", "fire_mage", "frost_mage", "healer", "banner", "engineer"] else &"attack_1"
 	if not _player.has_animation(_attack):
 		_attack = &"attack_1" if _attack == &"cast" else &"cast"
 

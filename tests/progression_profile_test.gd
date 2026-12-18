@@ -90,7 +90,10 @@ func _initialize() -> void:
 	check(not roster.purchase("hero.gromm").ok and not roster.purchase("hero.zevron").ok, "no spending from a fresh wallet")
 	check(roster.award_run(result("roster-clear-1")).ok, "roster first verified receipt")
 	check(not roster.purchase("hero.zevron").ok, "one normal Quick clear is short of Zevron")
-	check(roster.purchase("hero.gromm").ok and roster.can_select_boss("gromm") and roster.summary().crystals == 7, "first normal Quick clear buys Gromm for 32")
+	var quoted_bytes := FileAccess.get_file_as_string(roster_file)
+	var stale_quote := roster.purchase("hero.gromm", 41)
+	check(not stale_quote.ok and stale_quote.error == "stale_quote" and not roster.can_select_boss("gromm") and FileAccess.get_file_as_string(roster_file) == quoted_bytes, "a stale but still affordable quote cannot debit the newer local wallet")
+	check(roster.purchase("hero.gromm", 39).ok and roster.can_select_boss("gromm") and roster.summary().crystals == 7, "first normal Quick clear buys Gromm for 32")
 	check(not roster.purchase("hero.gromm").ok, "can't buy Gromm twice")
 	check(roster.award_run(result("roster-clear-2")).ok and not roster.purchase("hero.zevron").ok, "46 crystals are still below Zevron's 48")
 	check(roster.award_run(result("roster-wave-1", "defeat", 1)).ok, "actual additional wave earns 2 crystals")
@@ -109,6 +112,25 @@ func _initialize() -> void:
 		reload_late.load_from_disk()
 		check(reload_late.can_select_boss(hero) and not reload_late.purchase("hero." + hero).ok, hero + " permanent unlock without double spend")
 
+	# V1 accepted XP above the current cap. Preserve that known history without
+	# promising negative XP, or more crystals than the wallet can actually store.
+	var cap_file: String = folder.path_join("capped.json")
+	var archived_xp := Profile.xp_for_level(Profile.MAX_LEVEL) + 999
+	var cap_save := {"version":1,"mastery":{"mortis":{"xp":archived_xp,"runs":35,"best_wave":15}},"crystals":Profile.MAX_WALLET-1,"total_runs":35,"wins":20,"receipts":["old-win"]}
+	var cap_writer := FileAccess.open(cap_file, FileAccess.WRITE)
+	cap_writer.store_string(JSON.stringify(cap_save))
+	cap_writer.close()
+	var capped := Profile.new(cap_file)
+	var cap_read := capped.load_from_disk()
+	check(cap_read.read_error.is_empty() and cap_read.mastery.mortis.xp == archived_xp and cap_read.mastery.mortis.xp_in_level == 0 and FileAccess.get_file_as_string(cap_file) == JSON.stringify(cap_save), "accepted older max mastery reads unchanged with no phantom next level")
+	var limited := capped.award_run(result("one-more-journey"))
+	check(limited.ok and limited.xp == 0 and limited.crystals == 1 and limited.profile.crystals == Profile.MAX_WALLET and limited.profile.mastery.mortis.xp == archived_xp and limited.profile.wins == 21, "old XP stays monotone and the receipt reflects the crystals actually paid")
+	var full := capped.award_run(result("last-at-cap"))
+	check(full.ok and full.xp == 0 and full.crystals == 0 and full.profile.wins == 22, "a full wallet and maxed mastery do not suppress a new win or invent rewards")
+	var capped_bytes := FileAccess.get_file_as_string(cap_file)
+	var capped_reopened := Profile.new(cap_file)
+	check(capped_reopened.load_from_disk().mastery.mortis.xp == archived_xp and not capped_reopened.award_run(result("last-at-cap")).ok and FileAccess.get_file_as_string(cap_file) == capped_bytes, "reopen and duplicate never rewrite or reduce archived progress")
+
 	var bad_file: String = folder.path_join("unrecognized.json")
 	var file: FileAccess = FileAccess.open(bad_file, FileAccess.WRITE)
 	file.store_string('{"version":9,"unknown":"keep"}')
@@ -119,7 +141,7 @@ func _initialize() -> void:
 	check(not future.award_run(result("must-not-write")).ok and FileAccess.get_file_as_string(bad_file) == unchanged, "fail closed, preserve unrecognized data")
 
 	# Cleanup only directories and files created by this explicitly isolated fixture.
-	for path: String in [profile_file, roster_file, folder.path_join("drakar.json"), folder.path_join("glups.json"), bad_file, folder]:
+	for path: String in [profile_file, roster_file, folder.path_join("drakar.json"), folder.path_join("glups.json"), cap_file, bad_file, folder]:
 		DirAccess.remove_absolute(ProjectSettings.globalize_path(path))
 	if failures.is_empty():
 		print("Local profile PASS: versioned atomic persistence, one receipt/award, finite mastery, first-win difficulty, real equipped draft packs, future-profile preservation")

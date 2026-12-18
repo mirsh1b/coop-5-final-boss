@@ -7,6 +7,7 @@ godot4 --headless --path . --editor --import
 godot4 --headless --path . --fixed-fps 60 --script tests/combat_smoke.gd
 godot4 --headless --path . --fixed-fps 60 --script tests/combat_kit_smoke.gd
 godot4 --headless --path . --fixed-fps 60 --script tests/combat_assist_smoke.gd
+godot4 --headless --path . --fixed-fps 60 --script tests/break_rescue_balance_test.gd
 godot4 --headless --path . --fixed-fps 60 --script tests/combat_transport_contract.gd
 godot4 --headless --path . --fixed-fps 60 --script tests/combat_enemy_contract.gd -- --require-enemy --require-periodic
 godot4 --headless --path . --fixed-fps 60 --script tests/combat_arena_contract.gd -- --require-maps
@@ -26,3 +27,4 @@ python3 tests/test_entry_battle.py
 - Модель смотрит вдоль +Z, ось Y вверх, опора на Y=0. Игровое тело перемещает движок; анимации не смещают корень. Удар использует реальные метки в `assets/actors/animation_timing.json`, а `idle`, `walk` и `run` повторяются. Загружаются формы только выбранных героев.
 - Моментальный урон и фактические потери HP от эффектов попадают в одну ведомость, но один эффект не должен записывать уже учтённую потерю повторно. Добивание противника учитывается один раз.
 - Между волнами очищаются старые снаряды и поля; пауза связи не сбрасывает перезарядку и не тратит усиления.
+- Спасение напарником требует непрерывно держать F четыре секунды и сразу возвращает 38% здоровья. К окончанию волны стоящие боссы восстанавливают до 15% от максимума. На двух младших сложностях павший возвращается с прежними 46%; на третьей и четвёртой он пропускает лечение и возвращается с 31% и 25% соответственно. Два падения завершают забег до передышки.

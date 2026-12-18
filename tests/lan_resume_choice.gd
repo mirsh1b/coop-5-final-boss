@@ -139,6 +139,11 @@ func _guest() -> void:
 	var original := Lan.current_offer()
 	# Hold only this client's ordinary network poll to deterministically reach
 	# the input-between-link-loss-and-notification window.
+	# Bound the guest's detection too. A loaded CI host can otherwise spend
+	# most of the assertion window waiting for ENet's default second timeout.
+	var old_connection := (multiplayer.multiplayer_peer as ENetMultiplayerPeer).get_peer(1)
+	old_connection.ping_interval(70)
+	old_connection.set_timeout(4, 240, 1500)
 	get_tree().multiplayer_poll = false
 	_mark("guest-delaying-poll")
 	if not await _until(func() -> bool: return _marked("line-cut"), "partner cut the old connection"):

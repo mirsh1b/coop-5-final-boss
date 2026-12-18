@@ -19,6 +19,8 @@ var _living: int = 0
 var _not_spawned: int = 0
 var _last_spawn: float = -20.0
 var _warning_due: float = -1.0
+var _tactic_until := -1.0
+var _tactic_hint := ""
 var _warning_token: int = 0
 var _break_elapsed: float = 0.0
 var _break_requested: bool = false
@@ -87,6 +89,8 @@ func fail_run() -> bool:
 func _begin_wave(number: int) -> void:
 	wave = number
 	phase = "endless" if endless else "wave"
+	_tactic_until = -1.0
+	_tactic_hint = ""
 	_recipe = Plan.make_plan(number, max_waves, difficulty_key, session_seed)
 	_batches = _recipe["batches"]
 	_batch_index = 0
@@ -140,6 +144,9 @@ func _warn(batch: Dictionary, events: Array[Dictionary]) -> void:
 	_warning_token += 1
 	var lead: float = float(batch["lead"])
 	_warning_due = wave_elapsed + lead
+	if batch.has("tactic_hint"):
+		_tactic_hint = str(batch.tactic_hint)
+		_tactic_until = _warning_due + 3.2
 	var centers: Array[Vector3] = []
 	for unit: Dictionary in batch["units"]:
 		centers.append(unit["pos"])
@@ -167,7 +174,11 @@ func _advance_combat(delta: float, living: int, events: Array[Dictionary]) -> vo
 		if not space:
 			# A boss may have summoned support while this marker was visible.
 			_warning_due = -1
+			if batch.has("tactic_hint"):
+				_tactic_until = -1.0
 			return
+		if batch.has("tactic_hint"):
+			_tactic_until = wave_elapsed + 3.2
 		for i in units.size():
 			var spawn: Dictionary = (units[i] as Dictionary).duplicate(true)
 			spawn["type"] = "spawn"
@@ -217,6 +228,7 @@ func snapshot() -> Dictionary:
 	return {
 		"wave": wave, "max_waves": max_waves, "phase": phase, "endless": endless,
 		"endless_available": phase == "win" and max_waves >= 15,
+		"tactic_hint": _tactic_hint if phase in ["wave", "endless"] and wave_elapsed < _tactic_until else "",
 		"remaining": remaining, "enemies_remaining": remaining, "planned_remaining": _not_spawned,
 		"live_remaining": _living, "seconds_left": seconds_left, "minimum_break_left": maxf(0.0, MIN_BREAK_SECONDS - _break_elapsed) if phase == "break" else 0.0, "completed_waves": completed_waves,
 		"milestone": _recipe.get("milestone", 0), "encounter_name": _recipe.get("encounter_name", ""),

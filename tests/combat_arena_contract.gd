@@ -21,7 +21,7 @@ func _initialize() -> void:
 	call_deferred("_exercise")
 
 func _exercise() -> void:
-	for path: String in ["res://arena/stronghold.tscn","res://arena/frostkeep.tscn","res://arena/sun_palace.tscn"]:
+	for path: String in ["res://arena/stronghold.tscn","res://arena/frostkeep.tscn","res://arena/sun_palace.tscn","res://arena/sky_terrace.tscn"]:
 		if not ResourceLoader.exists(path,"PackedScene"):
 			_check(not ("--require-maps" in OS.get_cmdline_user_args()),"required arena missing: "+path)
 			continue

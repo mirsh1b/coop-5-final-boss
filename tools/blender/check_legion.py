@@ -6,9 +6,9 @@ import sys
 from check_glb import load, vals
 
 TRACKS = {'idle','walk','run','attack_1','cast','hurt','death'}
-EXPECTED = {'swordsman': (1.78,.64), 'shieldbearer': (1.9,.78), 'archer': (1.72,.91),
+EXPECTED = {'banner': (1.92,.91), 'engineer': (1.69,1.12), 'swordsman': (1.78,.64), 'shieldbearer': (1.9,.78), 'archer': (1.72,.91),
             'captain': (2.46,1.10), 'king': (3.68,1.42), 'archmage': (2.36,1.22),
-            'paladin': (2.74,1.25), 'golem': (2.78,1.14)}
+            'paladin': (2.74,1.25), 'golem': (2.78,1.14), 'frost_mage': (1.87,1.09), 'fire_mage': (1.87,1.12), 'healer': (1.81,1.08)}
 
 
 def check(path):
@@ -16,7 +16,9 @@ def check(path):
     assert len(d['skins'])==1,path
     names=[n['name'] for n in d['nodes']]
     joints={names[j] for j in d['skins'][0]['joints']}
-    assert len(joints)==23 and {'Root','Foot.L','Foot.R','Hand.L','Hand.R'}<=joints, path
+    assert len(joints)==(25 if path.stem=='banner' else 23) and {'Root','Foot.L','Foot.R','Hand.L','Hand.R'}<=joints, path
+    if path.stem=='banner':
+        assert {'Pennon','PennonTip'} <= joints,path
     assert len(d['meshes'])==1,path
     tri=0
     positions=[]
@@ -49,6 +51,8 @@ def check(path):
             if any(sum(abs(x-y) for x,y in zip(samples[0],s))>.006 for s in samples[1:]):
                 changed.add(bone)
         assert len(changed)>=5,(path,name,changed)
+        if path.stem=='banner':
+            assert {'Pennon','PennonTip'} <= changed,(path,name,'inactive cloth')
         if name in ('run','walk'):
             assert {'Thigh.L','Shin.L','Thigh.R','Shin.R'}<=changed,(path,name)
     assert path.stat().st_size<500_000,path

@@ -85,6 +85,8 @@ var _received := false
 # prediction of damage. No extra network field or combat timer is needed.
 var _proxy_released := false
 var _proxy_frame_age := 0.0
+var _proxy_last_host_left := -1.0
+var _proxy_windup_held := false
 
 
 func configure(spec: Dictionary, targets: Callable = Callable(), hurt_player: Callable = Callable()) -> void:
@@ -864,13 +866,22 @@ func apply_snapshot(data: Dictionary) -> void:
 	_role_tag = str(data.get("mode", "idle"))
 	var incoming: Variant = data.get("telegraph", {})
 	var was_winding := not _intent.is_empty()
+	var host_left := maxf(0, float(data.get("windup", 0)))
+	# During a stun the authoritative cast clock stays still across frames.
+	# Don't repeatedly run ahead, then jerk the rig backward. A duplicate
+	# first snapshot in the same frame counts as just one sample.
+	if not was_winding or not is_equal_approx(host_left, _proxy_last_host_left) or incoming != _intent:
+		_proxy_windup_held = false
+	elif _proxy_frame_age > 0.0:
+		_proxy_windup_held = true
+	_proxy_last_host_left = host_left
 	_intent = incoming.duplicate(true) if incoming is Dictionary else {}
 	if not _intent.is_empty() or _dead or twin_down or previous_phase != boss_phase:
 		_proxy_released = false
 	elif was_winding:
 		_proxy_released = true
 	_proxy_frame_age = 0.0
-	_intent_time = maxf(0, float(data.get("windup", 0)))
+	_intent_time = host_left
 	_ward_left = 0.0
 	var ward: Variant = data.get("ward", {})
 	if ward is Dictionary and not _dead:
@@ -893,7 +904,8 @@ func _process(delta: float) -> void:
 	_hurt = maxf(0, _hurt - delta)
 	_ward_left = maxf(0.0, _ward_left - delta)
 	_proxy_frame_age += delta
-	_intent_time = maxf(0, _intent_time - delta)
+	if not _proxy_windup_held or _proxy_frame_age > 0.24:
+		_intent_time = maxf(0, _intent_time - delta)
 	# A stun can hold the cast: wait for the next host snapshot before
 	# playing its release. Don't leave a stale marker on a dead connection.
 	if _intent_time <= 0.0 and _proxy_frame_age > 0.24:

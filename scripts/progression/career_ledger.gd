@@ -32,7 +32,7 @@ static func fresh() -> Dictionary:
 	for key: String in STAT_KEYS:
 		bests[key] = 0
 		totals[key] = 0
-	return {"modes": modes, "bests": bests, "totals": totals, "winning_heroes": {}, "winning_pairs": {}, "flawless_wins": 0}
+	return {"modes": modes, "bests": bests, "totals": totals, "winning_heroes": {}, "winning_pairs": {}, "flawless_wins": 0, "teamwork": {"pair_casts": 0, "rescue_wins": 0}}
 
 static func checked_number(value: Variant, max_value: int = MAX_NUMBER, integral: bool = true) -> int:
 	if not (value is int or value is float) or not is_finite(float(value)):
@@ -94,6 +94,14 @@ static func normalize(raw: Variant) -> Dictionary:
 		if count <= 0:
 			return {}
 		safe.winning_pairs[pair] = count
+	var team: Variant = raw.get("teamwork", {})
+	if not team is Dictionary:
+		return {}
+	for key: String in safe.teamwork:
+		var count: int = checked_number(team.get(key, 0))
+		if count < 0:
+			return {}
+		safe.teamwork[key] = count
 	var clean_wins: int = checked_number(raw.get("flawless_wins", 0))
 	if clean_wins < 0:
 		return {}
@@ -133,8 +141,16 @@ static func record(store: Dictionary, reward: Dictionary, receipt: Dictionary) -
 	if checked_number(time_value, MAX_NUMBER, false) >= 0 and float(time_value) > 0.0:
 		seconds = ceili(float(time_value))
 		store.totals["active_seconds"] = _inc(store.totals.active_seconds, seconds)
+	var team: Variant = receipt.get("teamwork", {})
+	if not team is Dictionary:
+		team = {}
+	var joint_casts := checked_number(team.get("pair_casts", -1), 9_999_999)
+	if joint_casts > 0:
+		store.teamwork.pair_casts = _inc(store.teamwork.pair_casts, joint_casts)
 	if not bool(reward.won):
 		return
+	if (team.get("manual_rescue") is bool and team.manual_rescue) or checked_number(stats.get("revives", -1), 9_999_999) > 0:
+		store.teamwork.rescue_wins = _inc(store.teamwork.rescue_wins)
 	var difficulty: int = int(reward.difficulty)
 	rounds["wins"] = _inc(rounds.wins)
 	rounds["top_win_difficulty"] = maxi(int(rounds.top_win_difficulty), difficulty)
@@ -176,16 +192,20 @@ static func _record_box(rows: Array[Dictionary], id: String, label: String, valu
 	if value > 0:
 		rows.append({"id": id, "label": label, "value": value, "unit": unit})
 
+static func _closer(a: Dictionary, b: Dictionary) -> bool:
+	return int(a.progress) * int(b.target) > int(b.progress) * int(a.target)
+
 static func summarize(state: Dictionary, mastery: Dictionary) -> Dictionary:
 	var records: Dictionary = state.career
 	var modes: Dictionary = records.modes
 	var bests: Dictionary = records.bests
-	var top_mastery: int = 1
+	var top_mastery: int = 0
 	var trained_count: int = 0
 	var best_wave: int = 0
 	for value: Variant in mastery.values():
 		var level: int = int(value.get("level", 1))
-		top_mastery = maxi(top_mastery, level)
+		if int(value.get("runs", 0)) > 0 or int(value.get("xp", 0)) > 0:
+			top_mastery = maxi(top_mastery, level) # An untouched level-one roster is not earned progress.
 		trained_count += 1 if level >= 10 else 0
 		best_wave = maxi(best_wave, int(value.get("best_wave", 0)))
 	var fastest_normal: int = int(modes.quick.fastest_normal_win)
@@ -197,6 +217,7 @@ static func summarize(state: Dictionary, mastery: Dictionary) -> Dictionary:
 		"runs": int(state.total_runs), "wins": int(state.wins), "quick_wins": int(modes.quick.wins), "classic_wins": int(modes.classic.wins),
 		"top_win_difficulty": maxi(int(modes.quick.top_win_difficulty), int(modes.classic.top_win_difficulty)),
 		"endless_wave": int(modes.endless.best_wave), "flawless_wins": int(records.flawless_wins),
+		"pair_casts": int(records.teamwork.pair_casts), "rescue_wins": int(records.teamwork.rescue_wins),
 		"best_revives": int(bests.revives), "best_healing": int(bests.healing), "best_kills": int(bests.kills), "best_damage": int(bests.damage),
 		"heroes_bought": unlocked_bosses, "winning_heroes": records.winning_heroes.size(), "winning_pairs": records.winning_pairs.size(),
 		"speed_clear": 1 if fastest_normal > 0 and fastest_normal <= SPEED_TARGET else 0, "top_mastery": top_mastery, "studied_heroes": trained_count,
@@ -210,19 +231,34 @@ static func summarize(state: Dictionary, mastery: Dictionary) -> Dictionary:
 		var target: int = int(entry.target)
 		var current: int = mini(int(all_metrics[key]), target)
 		var achieved: bool = current >= target
-		goals.append({"id": str(entry.id), "name": str(entry.name), "description": str(entry.description), "progress": current,
-			"target": target, "unlocked": achieved, "group": str(entry.get("group", "journey"))})
+		var goal := {"id": str(entry.id), "name": str(entry.name), "description": str(entry.description), "progress": current,
+			"target": target, "unlocked": achieved, "group": str(entry.get("group", "journey"))}
+		if key == "top_win_difficulty":
+			var names := ["пока нет", "Лёгкая", "Нормальная", "Высокая", "Кошмарная"]
+			goal["progress_caption"] = "Лучшая: %s" % names[clampi(int(all_metrics[key]), 0, 4)]
+		if key == "speed_clear" and fastest_normal > 0:
+			goal["detail"] = "Лучшее время на Нормальной или выше: %02d:%02d · цель %02d:%02d." % [floori(fastest_normal / 60.0), fastest_normal % 60, floori(SPEED_TARGET / 60.0), SPEED_TARGET % 60]
+		goals.append(goal)
 		if achieved:
 			finished += 1
 
-	var next: Array[Dictionary] = []
-	for group: String in ["journey", "variety", "combat", "challenge", "mastery"]:
+	# First choose the best in-progress goal of each type, then rank them together.
+	# Stable catalogue/group order breaks ties; a 4/5 team goal no longer stays
+	# buried behind the first never-attempted challenge in a fixed category list.
+	var leaders: Array[Dictionary] = []
+	for group: String in ["journey", "team", "variety", "combat", "challenge", "mastery"]:
+		var best: Dictionary = {}
 		for goal: Dictionary in goals:
-			if not bool(goal.unlocked) and str(goal.group) == group:
-				next.append(goal.duplicate(true))
-				break
-		if next.size() >= 3:
-			break
+			if not goal.unlocked and str(goal.group) == group and (best.is_empty() or _closer(goal, best)):
+				best = goal
+		if not best.is_empty():
+			var at: int = leaders.size()
+			while at > 0 and _closer(best, leaders[at - 1]):
+				at -= 1
+			leaders.insert(at, best)
+	var next: Array[Dictionary] = []
+	for goal: Dictionary in leaders.slice(0, 3):
+		next.append(goal.duplicate(true))
 
 	var rows: Array[Dictionary] = []
 	_record_box(rows, "best_wave", "Высшая пройденная волна", best_wave)
@@ -233,5 +269,7 @@ static func summarize(state: Dictionary, mastery: Dictionary) -> Dictionary:
 	_record_box(rows, "best_healing", "Исцеление за один забег", int(bests.healing), "HP")
 	_record_box(rows, "best_kills", "Побеждённые враги за забег", int(bests.kills), "шт.")
 	_record_box(rows, "best_revives", "Подъёмы союзника за забег", int(bests.revives), "шт.")
+	_record_box(rows, "pair_casts", "Парные приёмы за всё время", int(records.teamwork.pair_casts))
+	_record_box(rows, "rescue_wins", "Победы после подъёма напарника", int(records.teamwork.rescue_wins))
 	_record_box(rows, "active_seconds", "Всего в бою (без перерывов)", int(records.totals.active_seconds), "сек")
 	return {"records": rows, "achievements": goals, "completed": finished, "total": goals.size(), "next": next}

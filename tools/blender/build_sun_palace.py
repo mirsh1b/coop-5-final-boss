@@ -72,6 +72,11 @@ def dome(f, x, y, base, r, h, small=False):
     profile(f,x,y,[(base-.20,r*.96,r*.96),(base,r,r),(base+.11,r*.99,r*.99)],12,('gold','brass'))
     shape=[(0,.94),(.16,1),(.34,.95),(.55,.78),(.76,.49),(.92,.20),(1,.054)]
     profile(f,x,y,[(base+h*dy,r*w,r*w) for dy,w in shape],12 if small else 16,('lapis','blue','blue','tile','blue'))
+    if not small:
+        for i in range(4):
+            a=pi*.25+i*pi/2
+            points=[(x+cos(a)*(r*w+.015),y+sin(a)*(r*w+.015),base+h*dy+.008) for dy,w in shape[1:-1]]
+            f.curve(points,.034,'brass',4)
     profile(f,x,y,[(base+h-.05,.12,.12),(base+h+.13,.16,.16),(base+h+.38,.042,.042),
                    (base+h+.55,.006,.006)],7,('brass','gold','lemon'))
 

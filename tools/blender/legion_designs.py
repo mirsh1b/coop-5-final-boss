@@ -7,9 +7,12 @@ from mathutils import Vector
 
 from forge_geometry import mat, mix, weight
 from forge_rig import Humanoid
+from field_specialists import SPECIALISTS, FIELD_PAINT, add_pennon_bones, costume as specialist_costume
+from field_adepts import FIELD_ADEPTS, costume as field_costume
 
 # Exact model size, locomotion and cue timings copied from the gameplay catalogue.
 PROFILES = {
+    'banner': (1.92, 3.82, .91), 'engineer': (1.69, 3.66, 1.12),
     'swordsman': (1.78, 4.40, .64),
     'shieldbearer': (1.90, 3.46, .78),
     'archer': (1.72, 4.00, .91),
@@ -18,9 +21,11 @@ PROFILES = {
     'archmage': (2.36, 3.68, 1.22),
     'paladin': (2.74, 4.06, 1.25),
     'golem': (2.78, 2.92, 1.14),
+    'frost_mage': (1.87, 3.45, 1.09), 'fire_mage': (1.87, 3.48, 1.12), 'healer': (1.81, 3.55, 1.08),
 }
 
 SCHEMES = {
+    **FIELD_PAINT,
     # Dark fabric, cloth facets, metal, crest, shadow on crest, trim, ornament.
     'swordsman': ('322937', '655368', 'aaa6ad', 'b04039', '652c35', 'ceac76', 'f2ab69'),
     'shieldbearer': ('1c2b40', '344a60', '90abc4', '365986', '273d69', 'c1c2ae', '70cfff'),
@@ -29,6 +34,9 @@ SCHEMES = {
     'king': ('352b40', '62586b', 'd4d8d2', '793261', '4b274b', 'ddae50', 'ffcf7a'),
     'archmage': ('241c44', '533980', '958ab9', '532c80', '38255f', 'e2c691', 'cde8fd'),
     'paladin': ('424458', '6b7184', 'e1d8bc', '987710', '655c30', 'fff0be', 'fff3aa'),
+    'fire_mage': ('332835','86594b','ba805d','c35738','723833','dab676','ffb85e'),
+    'frost_mage': ('27364f','617894','b2d8e6','408aab','344768','c0dede','a1f2fa'),
+    'healer': ('546e6c','e3dac2','93aaa1','4b9587','355c62','c2af7e','b0f2c6'),
     'golem': ('24403f', '375958', '9daba4', '388b87', '235a57', 'a3b493', '93efc9'),
 }
 
@@ -39,7 +47,7 @@ class Legionnaire(Humanoid):
         self.key, self.b, self.rig = key, {}, None
         self.size = PROFILES[key][0] / 1.78
         self.wide = (1.18 if key=='shieldbearer' else 1.20 if key in ('paladin','golem') else
-                     .89 if key in ('archer','archmage') else 1.10 if key in ('captain','king') else 1.)
+                     .92 if key in FIELD_ADEPTS else .89 if key in ('archer','archmage') else 1.10 if key in ('captain','king') else 1.)
         self.add('Root', self.v((0, 0, 0)), self.v((0, 0, .18)))
         self.add('Pelvis', self.v((0, 0, .82)), self.v((0, 0, 1.02)), 'Root')
         self.add('Chest', self.v((0, 0, 1.02)), self.v((0, 0, 1.43)), 'Pelvis')
@@ -57,6 +65,8 @@ class Legionnaire(Humanoid):
             self.add(j('Toe'), v(.190, -.187, .072), v(.190, -.226, .064), j('Foot'))
             self.add(j('Flap'), v(.171, -.105, .884), v(.188, -.175, .556), 'Pelvis')
             self.add(j('Cape'), v(.20, .178, 1.38), v(.253, .275, .78), 'Chest')
+
+        add_pennon_bones(self)
 
     def v(self, xyz):
         x, y, z = xyz
@@ -273,6 +283,12 @@ def equipment(f,h,key):
 
 
 def forge_actor(f,h,key):
+    if key in SPECIALISTS:
+        specialist_costume(f,h)
+        return
+    if key in FIELD_ADEPTS:
+        field_costume(f,h)
+        return
     if key in CRAFTED_LEGENDS:
         if key!='golem':
             boots(f,h)

@@ -45,6 +45,7 @@ func _run() -> void:
 	_check_caps(line, straight["fill"])
 	_check_projection(circle, blast["rim"])
 	_check_cache(cone)
+	_check_overlap_layers(cone, aid)
 	_check_full_catalog()
 	print("Telegraph geometry: %d checks, %d failures" % [_checks, _fails])
 	quit(0 if _fails == 0 else 1)
@@ -124,6 +125,22 @@ func _check_cache(cone: Dictionary) -> void:
 	_check(warning.mesh != second, "in-place footprint edits invalidate the cached geometry")
 	warning.queue_free()
 
+
+
+func _check_overlap_layers(harm: Dictionary, aid: Dictionary) -> void:
+	var danger := Marker.new()
+	var support := Marker.new()
+	root.add_child(danger)
+	root.add_child(support)
+	danger.update_marker(harm, 0.94)
+	support.update_marker(aid, 0.94)
+	_check(danger.mesh.get_surface_count() == 2 and support.mesh.get_surface_count() == 2, "dense warnings still cost just a fill and a rim")
+	_check(danger._fill.render_priority == support._fill.render_priority and support._fill.render_priority < support._edge.render_priority and support._edge.render_priority < danger._edge.render_priority, "all fills render behind the helpful mark; danger borders cannot be painted over by helpful fills/rims")
+	_check(not danger._edge.no_depth_test and not support._edge.no_depth_test and danger._edge.render_priority == 0, "opaque actors and walls still occlude floor cues; the original default danger layer remains")
+	var colors: PackedColorArray = danger.mesh.surface_get_arrays(1)[Mesh.ARRAY_COLOR]
+	_check(colors.size() > 0 and colors[-1].get_luminance() - colors[0].get_luminance() > 0.16, "guides use a separate light value on the original rim surface")
+	danger.free()
+	support.free()
 
 
 func _check_full_catalog() -> void:

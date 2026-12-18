@@ -11,7 +11,7 @@ func _initialize() -> void:
 	var damaged_path: String = folder.path_join("damaged.json")
 	var clean: Profile = Profile.new(legacy_path)
 	var fresh: Dictionary = clean.load_from_disk()
-	_check(fresh.career.completed == 0 and fresh.career.total == 22 and fresh.career.records.is_empty(), "fresh profiles don't claim medals or zero-second records")
+	_check(fresh.career.completed == 0 and fresh.career.total == 24 and fresh.career.records.is_empty(), "fresh profiles don't claim medals or zero-second records")
 	_check(fresh.career.next.size() == 3 and fresh.mastery.vulkan.milestone.next_level == 10, "real first mastery target and varied suggestions")
 	DirAccess.make_dir_recursive_absolute(ProjectSettings.globalize_path(folder))
 	var raw_fixture: String = '{"version":1,"crystals":48,"total_runs":2,"wins":1,"unlocks":["hero.gromm"],"receipts":["legacy-first"],"mastery":{"mortis":{"xp":590,"runs":2,"best_wave":15}}}'
@@ -102,7 +102,7 @@ func _initialize() -> void:
 	for file_path: String in [legacy_path, speed_path, damaged_path, folder]:
 		DirAccess.remove_absolute(ProjectSettings.globalize_path(file_path))
 	if failures.is_empty():
-		print("Career ledger PASS: %d checks, 22 earned milestones, old profile/replay/records/mode/time thresholds." % checks)
+		print("Career ledger PASS: %d checks, 24 earned milestones, old profile/replay/records/mode/time thresholds." % checks)
 	else:
 		for message: String in failures:
 			push_error(message)

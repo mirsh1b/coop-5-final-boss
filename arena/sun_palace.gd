@@ -21,6 +21,11 @@ const GALLERY := [
 var _ambient_enabled := true
 var _banner_material: ShaderMaterial
 
+func _ready() -> void:
+	super._ready()
+	# Set the stage crests on the flanking piers, not across the palace portal.
+	_livery.rotation.y = TAU / 16.0
+
 func arena_id() -> String:
 	return "sun_palace"
 
@@ -63,9 +68,6 @@ func _make_floor() -> void:
 	shape.radius = RADIUS+.6; shape.height = .32
 	_solid("CourtyardFloor", Vector3.DOWN*.16, shape)
 	_column(RADIUS+.43,.33,Color("99765f"),Vector3.DOWN*.165,self,RADIUS+.43,64)
-	_ring(31.03,31.28,.028,Color("ae8e6e"))
-	_ring(31.36,31.49,.029,Color("7d8280"))
-	_ring(33.0,51.25,-.68,Color("b58b69"))
 
 func _make_wall() -> void:
 	for i in 32:
@@ -94,13 +96,15 @@ func _place(scene: PackedScene, group: Node3D, title: String, at: Vector3, yaw: 
 	var sculpture := scene.instantiate() as Node3D
 	sculpture.name=title; sculpture.position=at; sculpture.rotation.y=yaw; sculpture.scale=Vector3.ONE*factor
 	group.add_child(sculpture)
+	if sculpture is MeshInstance3D:
+		(sculpture as MeshInstance3D).cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	for mesh: Node in sculpture.find_children("*", "MeshInstance3D", true, false):
 		(mesh as MeshInstance3D).cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 
 func _make_banners(horizon: Node3D) -> void:
 	var geom := SurfaceTool.new(); geom.begin(Mesh.PRIMITIVE_TRIANGLES)
 	for lane in 8:
-		var a := float(lane)*TAU/8.0
+		var a := (float(lane)+.5)*TAU/8.0
 		var outward:=Vector3(sin(a),0,cos(a)); var side:=Vector3(outward.z,0,-outward.x)
 		for direction in [-1,1]:
 			var peak: Vector3 = outward*32.34 + side*direction*2.30 + Vector3.UP*4.62

@@ -73,7 +73,7 @@ blender -b --python-exit-code 2 -t 3 -P tools/blender/build_portraits.py --
 
 ## Citadel enemies
 
-Eight original fantasy enemy costumes use a separate 23-joint light rig
+Eleven original fantasy enemy costumes use a separate 23-joint light rig
 and seven in-place clips, exported to `assets/models/enemies/{kind}.glb`.
 The king's costume has a ceremonial staff; his crown and the captain's crest
 extend above the approximate physical gameplay height. Throwing/spell origins,
@@ -97,13 +97,16 @@ planted-foot backward travel in Godot (world forward is +Z):
 | captain | 1.100 | 1.978 | 4.161 |
 | king | 1.433 | 2.330 | 4.118 |
 | archmage | 1.233 | 1.897 | 3.602 |
+| frost_mage | 1.100 | 1.769 | 3.474 |
+| fire_mage | 1.133 | 1.769 | 3.550 |
+| healer | 1.067 | 1.712 | 3.602 |
 | paladin | 1.267 | 2.098 | 4.070 |
 | golem | 1.133 | 1.813 | 2.881 |
 
 The source timeline runs at 30 fps and the GLB export samples spaced two frames
 apart. In Godot configure
 `idle`, `walk`, `run` to loop; the other actions play once. Imported planted
-foot height drift across a stance is below 3 cm for all five models.
+foot height drift across a stance is below 3 cm for the listed models.
 
 
 ## Permanent second evolution
@@ -182,4 +185,30 @@ to the Godot arena. Build and validate the originals with:
 ```sh
 blender -b --python-exit-code 2 -t 2 -P tools/blender/build_sun_palace.py --
 python3 tools/blender/check_props.py assets/models/arena/sun_palace/*.glb
+```
+
+### Cavalry mount
+`blender -b -P tools/blender/build_cavalry_mount.py` rebuilds the original vertex-painted
+`assets/models/enemies/details/cavalry_mount.glb`: one bay horse and saddle mesh plus
+four rigid hoof pivots. The rider's game rig drives them from actual distance travelled.
+There are no textures, external models, lights, physics bodies, or gameplay tracks.
+
+The fire mage carries an open ember brazier and gathers to one side before the
+cast. The frost mage braces an asymmetric ice fork and thrusts low. The healer
+raises a circular bell and opens both hands toward the recipient. These field orders share the 23-joint rig but have distinct costume geometry and
+contact poses. Each uses two mesh surfaces (solid vertex paint and a small glyph).
+Their ordinary primitive skins remain the fallback when the optional models are missing.
+
+### Fantasy field specialists
+The herald lifts a two-joint folded pennon, then opens the free hand. The
+mechanic braces down and brings a short shop mallet onto the marked point.
+Each mesh is vertex-painted with two surfaces, including the small highlight
+surface. Their presentation consumes the existing host cast, including pause,
+cancel and recovery. No new gameplay event or extra collider is needed.
+
+```sh
+blender -b --python-exit-code 2 -t 2 -P tools/blender/build_legion.py -- --enemies banner,engineer
+python3 tools/blender/check_legion.py assets/models/enemies/banner.glb assets/models/enemies/engineer.glb
+godot4 --headless --path . --script tools/blender/check_legion.gd -- banner engineer
+godot4 --headless --path . --script tests/enemy_rig_playback.gd -- --require-imported
 ```

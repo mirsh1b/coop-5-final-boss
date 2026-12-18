@@ -22,7 +22,36 @@ func _rig(kind: String) -> Node3D:
 	render.build(kind, Catalog.get_profile(kind), false, false)
 	return render
 
+func _check_shared_primitives() -> void:
+	var first = _rig("fallback_for_test")
+	var other = _rig("fallback_for_test")
+	var a := first.find_children("*", "MeshInstance3D", true, false) as Array
+	var b := other.find_children("*", "MeshInstance3D", true, false) as Array
+	var same_geometry: bool = a.size() == b.size() and a.size() >= 10
+	for i in mini(a.size(), b.size()):
+		same_geometry = same_geometry and a[i] != b[i] and a[i].mesh == b[i].mesh
+	_check(same_geometry, "fallback actors own their transforms but share immutable boxes and frustums")
+	var ordinary: MeshInstance3D = first._point(Vector3.ZERO, .123, .456, Color.WHITE, first, false, 5)
+	var spoke: MeshInstance3D = first._point(Vector3.ZERO, .123, .456, Color.WHITE, first, false, 5, true)
+	_check(ordinary.mesh != spoke.mesh and ordinary.mesh.top_radius > 0 and spoke.mesh.top_radius == 0,
+		"a spear point cannot deform a cylinder of the same dimensions")
+	var held: WeakRef = weakref(a[0].mesh)
+	first.free()
+	_check(held.get_ref() != null, "last living sibling retains primitive geometry")
+	other.free()
+	_check(held.get_ref() == null, "empty waves release shared primitive geometry")
+
 func _run() -> void:
+	_check_shared_primitives()
+	# Siege crews are eligible for both elite and gold wave variants.
+	var engine = Rig.new()
+	root.add_child(engine)
+	for status: String in ["elite", "gold", "ordinary"]:
+		engine.build("siege", Catalog.get_profile("siege"), status == "elite", status == "gold")
+		var elite_visible: bool = engine.find_child("EliteBadge", true, false) != null
+		var gold_visible: bool = engine.find_child("GoldBadge", true, false) != null
+		_check(elite_visible == (status == "elite") and gold_visible == (status == "gold"), "siege rank remains visible: " + status)
+	engine.free()
 	var runner = _rig("berserker")
 	var old_cycle: float = float(Catalog.get_profile("berserker").height) * 0.31
 	var travel: float = 0.0
@@ -45,6 +74,13 @@ func _run() -> void:
 	runner.free()
 
 	var horse = _rig("rider")
+	if ResourceLoader.exists(Rig.CAVALRY_ART) or "--require-imported" in OS.get_cmdline_user_args():
+		var shell := horse.find_child("HorseShell", true, false) as MeshInstance3D
+		_check(shell != null and shell.mesh.get_surface_count() == 1, "authored warhorse uses a single painted body surface")
+		_check(horse._legs.all(func(leg: Node3D) -> bool: return leg is MeshInstance3D and (leg as MeshInstance3D).mesh.get_surface_count() == 1), "authored hoof pivots use four separate single surfaces")
+		if shell != null:
+			var dyes: PackedColorArray = shell.mesh.surface_get_arrays(0)[Mesh.ARRAY_COLOR]
+			_check(dyes.size() > 0 and shell.get_aabb().size.z > 1.9 and shell.get_aabb().size.y > 1.2, "mane, muzzle, tack and seated boots import with vertex paint and a long silhouette")
 	var tip: Node3D = horse.find_child("LanceTip", true, false)
 	for _i in 30:
 		horse.pose(1.0/60, 4.0/60, 0, 1, 0, false, false)
@@ -56,6 +92,11 @@ func _run() -> void:
 
 	for kind: String in ["fire_mage", "frost_mage", "healer", "engineer", "banner"]:
 		var person = _rig(kind)
+		if person._outsourced != null:
+			person.pose(0.10, 0.0, 0.80, 1, 0.0, false, false, true)
+			_check(person._outsourced.current_animation == &"cast", kind + " uses its authored casting performance when art ships")
+			person.free()
+			continue
 		var held: Node3D = person._held_prop
 		var before: Vector3 = held.global_position
 		person.pose(0.10, 0.0, 0.88, 1, 0, false, false, true)
@@ -102,6 +143,22 @@ func _run() -> void:
 	guest.apply_snapshot(post)
 	guest._process(0.12)
 	_check(guest._skin._recovery < 0.15, "duplicate resolved snapshots cannot restart recoil")
+	# On the second identical host cast clock, lock the visual sampling
+	# instead of endlessly anticipating a few frames then rewinding.
+	var held := pre.duplicate(true)
+	held["windup"] = 0.53
+	guest.apply_snapshot(held)
+	guest._process(0.06)
+	guest.apply_snapshot(held)
+	guest._process(0.06)
+	var locked: float = guest._intent_time
+	var held_carriage := carriage.transform
+	guest._process(0.07)
+	_check(is_equal_approx(locked, 0.53) and is_equal_approx(guest._intent_time, locked) and held_carriage.is_equal_approx(carriage.transform), "the same authoritative windup across packets freezes the pose between them")
+	held["windup"] = 0.43
+	guest.apply_snapshot(held)
+	guest._process(0.04)
+	_check(guest._intent_time < 0.41 and guest._skin._recovery == 0.0, "fresh advancing host clock resumes animation without a premature release")
 	guest.apply_snapshot(pre)
 	guest._process(0.26)
 	_check(not guest._marker.visible and is_zero_approx(guest._skin._recovery), "stale warning expires quietly without fabricating a shot")

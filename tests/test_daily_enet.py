@@ -71,7 +71,7 @@ def pair(stage, west, east):
         assert returning[0].wait(timeout=5) == 0 and host[0].wait(timeout=5) == 0
         rows = [json.loads(re.search(r"^DAILY_CONFIG (.*)$", txt, re.M).group(1)) for txt in [htext, gtext, rtext]]
         for row in rows:
-            safe_seed = int.from_bytes(sha256(f"boss-brothers.daily.rules-1|{row['protocol']}|{row['day']}".encode()).digest()[:4], "big") & 0x7fffffff
+            safe_seed = int.from_bytes(sha256(f"boss-brothers.daily.rules-1|3|{row['day']}".encode()).digest()[:4], "big") & 0x7fffffff
             assert row["seed"] == max(1, safe_seed)
             assert (row["day"], row["seed"], row["arena"], row["match_id"]) == (
                 rows[0]["day"], rows[0]["seed"], "citadel", rows[0]["match_id"])

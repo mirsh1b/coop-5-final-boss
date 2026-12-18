@@ -30,6 +30,13 @@ func _go() -> void:
 	await _layout()
 	var shown: Rect2 = hud._scroll.get_global_rect().intersection(Rect2(Vector2.ZERO,Vector2(SIZE)))
 	_assert_summary(hud, shown, "guest")
+	var more_badges: Array = hud._panel.find_children("*", "MenuButton", true, false)
+	if _check_result(more_badges.size() == 1, "all new achievements are inspectable on the result screen"):
+		var popup: PopupMenu = more_badges[0].get_popup()
+		_check(popup.item_count == granted.new_achievements.size(), "no earned badge is hidden behind only a number")
+		for i: int in range(popup.item_count):
+			_check(popup.get_item_text(i) == str(granted.new_achievements[i].name), "native popup lists the actual earned names")
+
 	_check(_label(hud._panel,"Можно остаться в комнате") != null, "guest can still wait for their host")
 	_check(_focus_action(hud, "В главное меню") != null, "guest has the same return action")
 	await _layout()

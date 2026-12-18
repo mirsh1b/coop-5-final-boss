@@ -1,7 +1,12 @@
 extends Node3D
 ## Cheap, rigged low-poly enemy silhouettes. Gameplay never reads this visual.
 const ActorAnimator = preload("res://enemies/enemy_animator.gd")
+const CAVALRY_ART := "res://assets/models/enemies/details/cavalry_mount.glb"
 static var palette: Dictionary = {}
+# These keys come from the finite catalogue. Weak references allow a finished
+# wave to release its geometry without rebuilding it for every living sibling.
+static var _boxes: Dictionary = {}
+static var _frustums: Dictionary = {}
 var _body: Node3D
 var _legs: Array[Node3D] = []
 var _arms: Array[Node3D] = []
@@ -40,8 +45,12 @@ static func _mat(tint: Color, bright: bool = false) -> StandardMaterial3D:
 
 
 func _box(dims: Vector3, at: Vector3, tint: Color, parent: Node3D, bright: bool = false) -> MeshInstance3D:
-	var mesh := BoxMesh.new()
-	mesh.size = dims
+	var cached: WeakRef = _boxes.get(dims)
+	var mesh: BoxMesh = cached.get_ref() as BoxMesh if cached != null else null
+	if mesh == null:
+		mesh = BoxMesh.new()
+		mesh.size = dims
+		_boxes[dims] = weakref(mesh)
 	var render := MeshInstance3D.new()
 	render.mesh = mesh
 	render.position = at
@@ -50,13 +59,18 @@ func _box(dims: Vector3, at: Vector3, tint: Color, parent: Node3D, bright: bool 
 	return render
 
 
-func _point(at: Vector3, radius: float, height: float, tint: Color, parent: Node3D, bright: bool = false, sides: int = 7) -> MeshInstance3D:
-	var mesh := CylinderMesh.new()
-	mesh.bottom_radius = radius
-	mesh.top_radius = radius * 0.71
-	mesh.height = height
-	mesh.radial_segments = sides
-	mesh.rings = 1
+func _point(at: Vector3, radius: float, height: float, tint: Color, parent: Node3D, bright: bool = false, sides: int = 7, pointed: bool = false) -> MeshInstance3D:
+	var key := Vector4(radius, height, sides, int(pointed))
+	var cached: WeakRef = _frustums.get(key)
+	var mesh: CylinderMesh = cached.get_ref() as CylinderMesh if cached != null else null
+	if mesh == null:
+		mesh = CylinderMesh.new()
+		mesh.bottom_radius = radius
+		mesh.top_radius = 0.0 if pointed else radius * 0.71
+		mesh.height = height
+		mesh.radial_segments = sides
+		mesh.rings = 1
+		_frustums[key] = weakref(mesh)
 	var render := MeshInstance3D.new()
 	render.mesh = mesh
 	render.position = at
@@ -106,7 +120,7 @@ func build(kind: String, profile: Dictionary, elite: bool, gold: bool, slot: int
 					_rig_scene = model
 					_animator = ActorAnimator.new()
 					_animator.call("configure", _outsourced, kind)
-					_build_imported_badge(elite, gold)
+					_build_rank_badge(elite, gold)
 					return
 				_body.remove_child(rig)
 				rig.queue_free()
@@ -123,14 +137,17 @@ func build(kind: String, profile: Dictionary, elite: bool, gold: bool, slot: int
 	var h: float = _height / 1.8
 	if _look == "siege":
 		_build_siege(h, tint, ink, trim)
+		_build_rank_badge(elite, gold)
 		return
 	if _look == "turret":
 		_build_turret(tint, ink, trim)
+		_build_rank_badge(elite, gold)
 		return
 	if _look == "rider":
 		_build_mount(tint, ink, trim)
 	if _look == "golem":
 		_build_golem(h, tint, ink, trim)
+		_build_rank_badge(elite, gold)
 		return
 	var rider_height := 0.66 if _look == "rider" else 0.0
 	var scale_height: float = h * (0.76 if _look == "rider" else 1.0)
@@ -177,8 +194,7 @@ func build(kind: String, profile: Dictionary, elite: bool, gold: bool, slot: int
 		# Only the presentation rig owns the lance. The existing charge
 		# footprint, reach, damage and mounted collision body stay unchanged.
 		_box(Vector3(0.075, 0.075, 1.36) * h, Vector3(0, -0.26, 0.35) * h, ink, _arms[1])
-		var tip := _point(Vector3(0, -0.26, 1.10) * h, 0.115 * h, 0.30 * h, trim, _arms[1], false, 5)
-		(tip.mesh as CylinderMesh).top_radius = 0.0
+		var tip := _point(Vector3(0, -0.26, 1.10) * h, 0.115 * h, 0.30 * h, trim, _arms[1], false, 5, true)
 		tip.rotation.x = PI * 0.5
 		tip.name = "LanceTip"
 	elif ranged:
@@ -192,7 +208,7 @@ func build(kind: String, profile: Dictionary, elite: bool, gold: bool, slot: int
 		insignia.rotation.x = PI * 0.5
 
 
-func _build_imported_badge(elite: bool, gold: bool) -> void:
+func _build_rank_badge(elite: bool, gold: bool) -> void:
 	if not elite and not gold:
 		return
 	var marker := _joint(_body, Vector3(0, _height + 0.32, 0))
@@ -208,6 +224,23 @@ func _build_imported_badge(elite: bool, gold: bool) -> void:
 
 
 func _build_mount(tint: Color, ink: Color, trim: Color) -> void:
+	# One painted body and four rigid hooves. Keep the same four animating
+	# pivots if an export is missing this optional original Blender detail.
+	if ResourceLoader.exists(CAVALRY_ART, "PackedScene"):
+		var scene := load(CAVALRY_ART) as PackedScene
+		if scene != null:
+			var mount := scene.instantiate() as Node3D
+			if mount != null:
+				for key: String in ["ForeL", "HindL", "ForeR", "HindR"]:
+					var hoof := mount.get_node_or_null(NodePath(key)) as MeshInstance3D
+					if hoof != null:
+						_legs.append(hoof)
+				if _legs.size() == 4 and mount.has_node("HorseShell"):
+					_rig_scene = scene
+					_body.add_child(mount)
+					return
+				_legs.clear()
+				mount.free()
 	_box(Vector3(0.68, 0.64, 1.15), Vector3(0, 0.69, 0), ink, _body)
 	_box(Vector3(0.40, 0.50, 0.45), Vector3(0, 0.96, 0.61), tint, _body)
 	_box(Vector3(0.48, 0.12, 0.61), Vector3(0, 0.99, -0.09), trim, _body)

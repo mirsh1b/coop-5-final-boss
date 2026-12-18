@@ -9,10 +9,11 @@ const Workshop = preload("res://scripts/citadel/workshop.gd")
 const WorkshopView = preload("res://scripts/citadel/workshop_view.gd")
 const COMBAT_PATH := "res://scripts/combat/combat_world.gd"
 const ENEMY_PATH := "res://enemies/enemy_agent.gd"
-const ARENAS := {"citadel":"res://arena/stronghold.tscn", "frostkeep":"res://arena/frostkeep.tscn", "sun_palace":"res://arena/sun_palace.tscn"}
+const ARENAS := {"citadel":"res://arena/stronghold.tscn", "frostkeep":"res://arena/frostkeep.tscn", "sun_palace":"res://arena/sun_palace.tscn", "sky_terrace":"res://arena/sky_terrace.tscn"}
 const HUD_PATH := "res://ui/hud.tscn"
 const SNAP_PERIOD := 1.0 / 16.0
 const REJOIN_GRACE_SECONDS := 3.0
+const FrameWatch := preload("res://scripts/frame_watch.gd")
 const MAX_ENEMIES := 86
 
 signal setup_failed(detail: String)
@@ -50,6 +51,10 @@ var _peer_cue := 0
 var _cue_retention: Array[Dictionary] = []
 var _ready_delay := 1.4
 var _rejoin_grace := 0.0
+var _frame_watch := FrameWatch.new()
+var _guest_last_frame_ms := -1
+var _next_frame_ack_ms := 0
+var _local_sync_wait := false
 var _initialized := false
 var _last_phase := "idle"
 var _last_audio_wave := 0
@@ -152,13 +157,13 @@ func _ack_world_when_possible(delta: float) -> void:
 
 func _pair_available() -> bool:
 	var online := bool(seat_online.get(0, false)) and bool(seat_online.get(1, false))
-	return online and (not lan.has_method("world_pair_ready") or bool(lan.call("world_pair_ready")))
+	return online and is_instance_valid(lan) and (not lan.has_method("world_pair_ready") or bool(lan.call("world_pair_ready")))
 
 func _world_readiness(seat: int, ready: bool) -> void:
 	if not _initialized:
 		return
 	if authority and run != null:
-		_set_combat_active(_pair_available() and _rejoin_grace <= 0.0 and run.director.phase in ["wave", "endless"])
+		_set_combat_active(_pair_available() and _frame_watch.hold_seq == 0 and _rejoin_grace <= 0.0 and run.director.phase in ["wave", "endless"])
 		if ready:
 			var offer := run.pending_offer(seat)
 			if not offer.is_empty():
@@ -330,9 +335,20 @@ func _physics_process(delta: float) -> void:
 	if not _initialized:
 		return
 	_ack_world_when_possible(delta)
+	var now := Time.get_ticks_msec()
 	if not authority:
+		if _guest_last_frame_ms >= 0 and not _local_sync_wait and now - _guest_last_frame_ms >= FrameWatch.GAP_MS and _pair_available() and not _received_result:
+			_set_local_sync_wait(true)
+			_set_combat_active(false)
 		return
 	var connected := _pair_available()
+	if connected and run.director.phase in ["wave", "endless"]:
+		if _frame_watch.tick(now, _snapshot_id):
+			_set_combat_active(false)
+			_snapshot_wait = 0.0
+		connected = _frame_watch.hold_seq == 0
+	elif _frame_watch.last_ms >= 0:
+		_frame_watch.reset()
 	if connected and _rejoin_grace > 0.0:
 		# Let a returning player see the frozen battlefield before enemies,
 		# attacks and both game clocks start again. Only the authority spends it.
@@ -372,6 +388,14 @@ func _physics_process(delta: float) -> void:
 	if _snapshot_wait <= 0.0:
 		_snapshot_wait += SNAP_PERIOD
 		_publish_snapshot()
+		if _frame_watch.needs_copy(now, _snapshot_id):
+			lan.call("repeat_world_baseline")
+
+func _set_local_sync_wait(waiting: bool) -> void:
+	if waiting == _local_sync_wait:
+		return
+	_local_sync_wait = waiting
+	_call_if(hud, &"set_local_sync_wait", [waiting])
 
 func _publish_snapshot() -> void:
 	_snapshot_id += 1
@@ -403,6 +427,8 @@ func _publish_snapshot() -> void:
 		"world_pair_ready": _pair_available(),
 		"rejoin_seconds": _rejoin_grace if _pair_available() else 0.0,
 	}
+	if _frame_watch.hold_seq > 0:
+		frame["state_sync_wait"] = true
 	var calls := _rally.public_calls(float(run.director.active_elapsed), player_data.get("players", {}))
 	if not calls.is_empty():
 		frame["rally_calls"] = calls
@@ -419,8 +445,11 @@ func _receive_snapshot(frame: Dictionary) -> void:
 	var battle: Dictionary = frame.get("combat", {})
 	var connected: Dictionary = frame.get("connected", {})
 	var economy: Dictionary = frame.get("economy", {})
-	var calls: Dictionary = frame.get("rally_calls", {}) if _pair_available() else {}
-	_rally.present(calls)
+	# A delayed frame can arrive as presentation is mounting or being retired.
+	# Optional position markers must not suppress the rest of the snapshot.
+	var calls: Dictionary = frame.get("rally_calls", {}) if is_instance_valid(_rally) and _pair_available() else {}
+	if is_instance_valid(_rally):
+		_rally.present(calls)
 	var allied_call: Dictionary = calls.get(1 - seat_local, {})
 	var allied_id := int(allied_call.get("id", -1))
 	var mine_call: Dictionary = calls.get(seat_local, {})
@@ -432,6 +461,9 @@ func _receive_snapshot(frame: Dictionary) -> void:
 	if is_instance_valid(_workshop_view):
 		_workshop_view.call("apply_offers", economy.get("buildings", []))
 	if not authority:
+		var now := Time.get_ticks_msec()
+		_guest_last_frame_ms = now if not _received_result and phase in ["wave", "endless"] else -1
+		_set_local_sync_wait(false)
 		combat.call("apply_snapshot", battle)
 		_call_if(_arena, &"apply_snapshot", [frame.get("arena", {})])
 		_ghost_snapshot(frame.get("enemies", []))
@@ -441,7 +473,10 @@ func _receive_snapshot(frame: Dictionary) -> void:
 				continue
 			_peer_cue = event_id
 			_show_cue(record.get("event", {}))
-		_set_combat_active(not _received_result and phase in ["wave", "endless"] and bool(connected.get(0, false)) and bool(connected.get(1, false)) and bool(frame.get("world_pair_ready", true)) and _pair_available() and float(frame.get("rejoin_seconds", 0.0)) <= 0.0)
+		_set_combat_active(not _received_result and phase in ["wave", "endless"] and bool(connected.get(0, false)) and bool(connected.get(1, false)) and bool(frame.get("world_pair_ready", true)) and _pair_available() and not bool(frame.get("state_sync_wait", false)) and float(frame.get("rejoin_seconds", 0.0)) <= 0.0)
+		if _guest_last_frame_ms >= 0 and now >= _next_frame_ack_ms and _pair_available():
+			_next_frame_ack_ms = now + FrameWatch.ACK_PERIOD_MS
+			lan.call("submit_action", "frame_seen", {"seq": serial})
 	if not authority:
 		_sync_guest_wave_audio(phase, int(chart.get("wave", 0)), initial_snapshot)
 	# Unreliable snapshots may skip the phase in between waves. The score follows
@@ -552,7 +587,7 @@ func _on_wave_event(event: Dictionary) -> void:
 		"wave_cleared":
 			_rally.clear_calls()
 			_set_combat_active(false)
-			_call_if(combat, &"settle_break")
+			_call_if(combat, &"settle_break", [int(config.get("difficulty", 2))])
 			_call_if(audio, &"play", ["wave_clear"])
 		"spawn":
 			_spawn_enemy(event)
@@ -629,6 +664,10 @@ func _seat_change(seat: int, connected: bool) -> void:
 	if not _initialized:
 		return
 	if not connected:
+		_guest_last_frame_ms = -1
+		_next_frame_ack_ms = 0
+		_set_local_sync_wait(false)
+		_frame_watch.reset()
 		_rally.clear_calls()
 		_set_combat_active(false)
 	if not authority:
@@ -649,7 +688,10 @@ func _team_fell() -> void:
 func _combat_event(event: Dictionary) -> void:
 	match String(event.get("kind", "")):
 		"phase": _call_if(audio, &"play", ["phase_up"])
-		"pair_combo": _call_if(audio, &"play", ["pair_cast"])
+		"pair_combo":
+			_call_if(audio, &"play", ["pair_cast"])
+			if authority and run != null:
+				run.record_pair_cast()
 		"revive":
 			_call_if(audio, &"play", ["revive"])
 			if authority and run != null:
@@ -660,7 +702,8 @@ func _combat_event(event: Dictionary) -> void:
 			if authority and run != null:
 				run.tally(int(event.get("seat", -1)), "damage", float(event.get("damage", event.get("amount", 0.0))))
 		"heal":
-			if authority and run != null:
+			# The free heal after clearing a wave is recovery, not a fighting feat.
+			if authority and run != null and run.director.phase in ["wave", "endless"]:
 				run.tally(int(event.get("seat", -1)), "healing", float(event.get("amount", 0.0)))
 		"down":
 			if authority and run != null:
@@ -707,6 +750,11 @@ func _unhandled_key_input(event: InputEvent) -> void:
 
 func _action(seat: int, kind: String, data: Dictionary) -> void:
 	if not authority or run == null:
+		return
+	if kind == "frame_seen":
+		if seat == 1 and _pair_available() and _frame_watch.observe(Time.get_ticks_msec(), int(data.get("seq", -1)), _snapshot_id):
+			_rejoin_grace = REJOIN_GRACE_SECONDS
+			_snapshot_wait = 0.0
 		return
 	if kind in ["rally", "rally_reply"]:
 		if _battle_active and _pair_available():
@@ -803,7 +851,8 @@ func _result_received(result: Dictionary) -> void:
 	if _received_result:
 		return
 	_received_result = true
-	_rally.clear_calls()
+	if is_instance_valid(_rally):
+		_rally.clear_calls()
 	_set_combat_active(false)
 	_set_music_stage("results")
 	_call_if(audio, &"play", ["run_end"])

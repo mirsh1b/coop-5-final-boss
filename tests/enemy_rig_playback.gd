@@ -84,6 +84,14 @@ func _run() -> void:
 			_check(anim.has_animation(clip) and anim.get_animation(clip).loop_mode == Animation.LOOP_LINEAR, name + " loop " + clip)
 		for clip: StringName in [&"attack_1", &"cast", &"death"]:
 			_check(anim.has_animation(clip) and anim.get_animation(clip).loop_mode == Animation.LOOP_NONE, name + " one-shot " + clip)
+		if name in ["fire_mage", "frost_mage", "healer", "banner", "engineer"]:
+			var pieces := body.find_children("*", "MeshInstance3D", true, false)
+			var painted: MeshInstance3D = pieces[0] if pieces.size() == 1 else null
+			_check(painted != null and painted.mesh.get_surface_count() == 2, name + " field infantry stays within two draw surfaces")
+			if painted != null:
+				var first: Array = painted.mesh.surface_get_arrays(0)
+				var second: Array = painted.mesh.surface_get_arrays(1)
+				_check(first[Mesh.ARRAY_COLOR] != null or second[Mesh.ARRAY_COLOR] != null, name + " original painted costume survived import")
 		var timing: Array = Animator.TIMINGS[name]
 		for frame in 60:
 			body.pose(0.05, float(timing[1]) * 0.05, 0.0, 1, 0.0, false, false)
@@ -91,7 +99,7 @@ func _run() -> void:
 		for frame in 78:
 			body.pose(0.05, float(timing[2]) * 0.05, 0.0, 1, 0.0, false, false)
 		_check(anim.is_playing() and anim.current_animation == &"run", name + " sustained run, not replayed as walk")
-		var attack: StringName = &"cast" if name in ["archer", "archmage", "paladin", "king"] else &"attack_1"
+		var attack: StringName = &"cast" if name in ["archer", "archmage", "paladin", "king", "fire_mage", "frost_mage", "healer", "banner", "engineer"] else &"attack_1"
 		body.pose(0.05, 0, 0.58, 1, 0.0, false, false, true)
 		_check(anim.current_animation == attack and absf(anim.current_animation_position - 0.58 * float(timing[0])) < 0.008, name + " exact normalized attack sample")
 		body.pose(0.05, 0, 0.58, 1, 0.0, false, false, true)

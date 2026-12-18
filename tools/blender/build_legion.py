@@ -12,6 +12,8 @@ HERE=Path(__file__).resolve().parent
 if str(HERE) not in sys.path: sys.path.insert(0,str(HERE))
 from build_bosses import allowed, look, setup_studio
 from forge_geometry import Forge
+from field_specialists import SPECIALISTS
+from field_adepts import FIELD_ADEPTS, bake_two_surfaces
 from legion_designs import Legionnaire, PROFILES, forge_actor, palette
 from legion_motion import bake_legion, nominal_gaits
 
@@ -24,6 +26,8 @@ def build(key,args):
     rig=h.build(key.title())
     f=Forge(palette(key));forge_actor(f,h,key)
     ob=f.mesh(key.title()+' / original legion costume',rig)
+    if key in (*FIELD_ADEPTS, *SPECIALISTS):
+        bake_two_surfaces(ob)
     actions=bake_legion(h)
     args.output.mkdir(parents=True,exist_ok=True)
     path=args.output/(key+'.glb')

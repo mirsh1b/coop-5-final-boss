@@ -3,6 +3,7 @@ extends CanvasLayer
 signal modal_changed(blocks_input: bool)
 signal local_preference_requested(key: String, value: Variant)
 
+const Recovery := preload("res://scripts/combat/recovery_rules.gd")
 const UiSkin := preload("res://ui/skin.gd")
 const Emblem := preload("res://ui/emblem.gd")
 const CATALOG_PATH := "res://scripts/progression/boss_catalog.gd"
@@ -18,7 +19,7 @@ const GUIDE := [
 const ABILITIES := [["primary", "ЛКМ", "Атака"], ["special", "ПКМ", "Особая"], ["q", "Q", "Приём I"],
 	["e", "E", "Приём II"], ["ultimate", "R", "Ульта"], ["dash", "SHIFT", "Рывок"]]
 const MODE_LIMIT := {"quick": 15, "classic": 30, "endless": 0}
-const ARENA_TITLE := {"citadel":"Вулканическая цитадель", "frostkeep":"Ледяная крепость", "sun_palace":"Дворец полудня"}
+const ARENA_TITLE := {"citadel":"Вулканическая цитадель", "frostkeep":"Ледяная крепость", "sun_palace":"Дворец полудня", "sky_terrace":"Парящие сады"}
 const MODE_TITLE := {"quick": "Быстрый", "classic": "Классика", "endless": "Бесконечный"}
 const RARITIES := {"common": "Обычное", "uncommon": "Необычное", "rare": "Редкое", "epic": "Эпическое", "legendary": "Легендарное"}
 const PHASES := ["", "Фаза I", "Фаза II · Ярость", "Фаза III · Катаклизм"]
@@ -45,6 +46,7 @@ var _wave_label: Label
 var _wave_kicker: Label
 var _wave_info: Label
 var _encounter_label: Label
+var _tactic_hint: Label
 var _gold: Label
 var _boosts: Label
 var _power: Label
@@ -54,6 +56,7 @@ var _build_hint: Label
 var _pair_bar: ProgressBar
 var _pair_status: Label
 var _network: Label
+var _local_sync_wait := false
 var _guide: CenterContainer
 var _reticle: Control
 var _combo_line: Label
@@ -370,6 +373,15 @@ func _create_ui() -> void:
 	_network.offset_top = 118
 	_main.add_child(_network)
 
+	_tactic_hint = UiSkin.outlined(UiSkin.label("", 16, UiSkin.GOLD, true), 6)
+	_tactic_hint.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_tactic_hint.set_anchors_and_offsets_preset(Control.PRESET_TOP_WIDE)
+	_tactic_hint.offset_left = 176
+	_tactic_hint.offset_right = -199
+	_tactic_hint.offset_top = 102
+	_main.add_child(_tactic_hint)
+	_tactic_hint.hide()
+
 	_guide = CenterContainer.new()
 	_guide.set_anchors_and_offsets_preset(Control.PRESET_TOP_WIDE)
 	_guide.offset_top = 127
@@ -540,6 +552,12 @@ func _state(seat: int) -> Dictionary:
 	return found
 
 
+func set_local_sync_wait(waiting: bool) -> void:
+	_local_sync_wait = waiting
+	if _active:
+		_draw_readings()
+
+
 func _draw_readings() -> void:
 	for seat in [0, 1]:
 		var hero := _state(seat)
@@ -602,6 +620,7 @@ func _draw_readings() -> void:
 	var encounter := str(_waves.get("encounter_name", ""))
 	_encounter_label.text = encounter if phase in ["wave", "endless", "combat"] else ""
 	_encounter_label.visible = not _encounter_label.text.is_empty()
+	_tactic_hint.text = str(_waves.get("tactic_hint", "")) if phase in ["wave", "endless", "combat"] else ""
 
 	var gold := int(_economy.get("team_gold", _economy.get("gold", _model.get("team_gold", 0))))
 	_gold.text = "%d золота" % gold
@@ -634,12 +653,14 @@ func _draw_readings() -> void:
 		_network.text = "Напарник потерял связь" if Lan.is_host() else _connection_detail
 	elif not Lan.world_pair_ready():
 		_network.text = "Напарник загружает арену…" if Lan.is_world_ready(_local_seat) else "Загружаем арену…"
+	elif _local_sync_wait or bool(_model.get("state_sync_wait", false)):
+		_network.text = "Сверяем поле боя с напарником… Бой на паузе."
 	elif float(_model.get("rejoin_seconds", 0.0)) > 0.0:
 		_network.text = "Снова вместе! Бой через %d…" % ceili(float(_model.rejoin_seconds))
 	else:
 		_network.text = ""
 	_network.visible = not _network.text.is_empty() and not _overlay.visible
-	if Lan.world_pair_ready() and float(_model.get("rejoin_seconds", 0.0)) <= 0.0 and phase in ["wave", "endless"] and wave == 1 and not _guide_seen and _guide_started == 0:
+	if not _local_sync_wait and not bool(_model.get("state_sync_wait", false)) and Lan.world_pair_ready() and float(_model.get("rejoin_seconds", 0.0)) <= 0.0 and phase in ["wave", "endless"] and wave == 1 and not _guide_seen and _guide_started == 0:
 		_guide_started = Time.get_ticks_msec()
 	var power := clampf(float(_combat.get("destruction", _model.get("destruction", 0.0))), 0, 1)
 	_pair_bar.value = power
@@ -698,7 +719,8 @@ func _process(delta: float) -> void:
 		return
 	var a := 1.0 if _reduced_motion else 1.0 - exp(-delta * 15.0)
 	var guide_elapsed := Time.get_ticks_msec() - _guide_started
-	_guide.visible = _guide_started > 0 and guide_elapsed < 9200 and _showing_modal.is_empty() and Lan.world_pair_ready() and float(_model.get("rejoin_seconds", 0.0)) <= 0.0
+	_tactic_hint.visible = not _tactic_hint.text.is_empty() and _showing_modal.is_empty() and not _combo_line.visible and not _network.visible
+	_guide.visible = not _local_sync_wait and not bool(_model.get("state_sync_wait", false)) and _guide_started > 0 and guide_elapsed < 9200 and _showing_modal.is_empty() and Lan.world_pair_ready() and float(_model.get("rejoin_seconds", 0.0)) <= 0.0
 	if _guide.visible and guide_elapsed > 2800 and not _guide_saved:
 		_guide_saved = true
 		_guide_seen = true
@@ -828,8 +850,8 @@ func _focus_dialog(focus_key: String = "") -> void:
 			return
 		if key == "shop:return":
 			safe_return = button
-		if not first:
-			first = button
+		if not first and key != "result:earned":
+			first = button # Keep the existing return action first, not the optional badge list.
 	# An updated or pending quote can invalidate the selected purchase.
 	# In that case choose the safe back action, not a different purchase.
 	if not focus_key.is_empty() and safe_return:
@@ -1043,6 +1065,10 @@ func _control_panel() -> void:
 		section.add_child(UiSkin.title(item[0], 19, UiSkin.GOLD))
 		section.add_child(UiSkin.label(item[1], 15, UiSkin.PAPER, true))
 		_panel.add_child(section)
+	var difficulty := int(_config.get("difficulty", 2))
+	if not Recovery.shares_break_heal(difficulty):
+		var fraction := roundi(Recovery.unattended_fraction(difficulty) * 100.0)
+		_panel.add_child(UiSkin.label("Подъём за 4 секунды вернёт %d%% здоровья. Если бросить напарника до конца волны, он встанет с %d%% и пропустит лечение передышки." % [roundi(Recovery.PARTNER_FRACTION * 100.0), fraction], 15, UiSkin.GOLD, true))
 	_panel.add_child(UiSkin.button("Закрыть [F1]", _set_panel.bind(""), true))
 
 
@@ -1165,13 +1191,30 @@ func _result_panel() -> void:
 		_panel.add_child(UiSkin.label("Открыта кошмарная сложность для вашей комнаты.", 15, UiSkin.GOLD))
 	var starts: Array = _local_reward.get("new_openings", [])
 	if not starts.is_empty():
-		_panel.add_child(UiSkin.label("Новый стартовый приём: %s. Выберите его в постоянной прокачке." % ", ".join(starts), 15, UiSkin.TEAL, true))
+		_panel.add_child(UiSkin.label("Новый стартовый приём: %s. Выберите его в лобби перед следующим забегом." % ", ".join(starts), 15, UiSkin.TEAL, true))
 	var earned: Array = _local_reward.get("new_achievements", [])
 	if not earned.is_empty() and earned[0] is Dictionary:
-		var name := str(earned[0].get("name", ""))
-		if earned.size() > 1:
-			name += "  +%d" % (earned.size() - 1)
-		_panel.add_child(UiSkin.label("Новое достижение: " + name, 15, UiSkin.TEAL, true))
+		var first := str(earned[0].get("name", ""))
+		if earned.size() == 1:
+			_panel.add_child(UiSkin.label("Новое достижение: " + first, 15, UiSkin.TEAL, true))
+		else:
+			# More than one badge often arrives on a first victory. A native popup
+			# gives every name without making a small results pane any longer.
+			var more := MenuButton.new()
+			more.text = "Достижения: %s  +%d ▾" % [first, earned.size() - 1]
+			more.tooltip_text = "Все достижения, полученные в этом забеге"
+			more.focus_mode = Control.FOCUS_ALL
+			more.set_meta(FOCUS_KEY, "result:earned")
+			more.add_theme_color_override("font_color", UiSkin.TEAL)
+			more.add_theme_font_size_override("font_size", 15)
+			more.size_flags_horizontal = Control.SIZE_SHRINK_BEGIN
+			var descriptions: Dictionary = {}
+			for goal: Dictionary in _local_reward.get("profile", {}).get("career", {}).get("achievements", []):
+				descriptions[str(goal.get("id", ""))] = str(goal.get("description", ""))
+			for goal: Dictionary in earned:
+				more.get_popup().add_item(str(goal.name))
+				more.get_popup().set_item_tooltip(more.get_popup().item_count - 1, str(descriptions.get(str(goal.get("id", "")), "")))
+			_panel.add_child(more)
 	var row := UiSkin.row()
 	_panel.add_child(row)
 	if Lan.is_host():

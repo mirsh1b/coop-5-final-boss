@@ -23,7 +23,7 @@ const MODES := [
 	["classic", "Классика · 30 волн (стандарт)"],
 	["endless", "Бесконечный · без лимита"],
 ]
-const ARENA_NAMES := {"citadel": "Вулканическая цитадель", "frostkeep": "Ледяная крепость", "sun_palace": "Дворец полудня"}
+const ARENA_NAMES := {"citadel": "Вулканическая цитадель", "frostkeep": "Ледяная крепость", "sun_palace": "Дворец полудня", "sky_terrace":"Парящие сады"}
 const DIFFICULTIES := ["Лёгкая", "Нормальная", "Высокая", "Кошмарная"]
 const KEYBOARD := "WASD движение · мышь камера · ЛКМ атака · ПКМ особая · Q E способности · R ульта · Shift рывок · Space прыжок · F взаимодействие · Tab характеристики · T совместная ульта"
 
@@ -38,6 +38,8 @@ var _home_status: Label
 var _nick: LineEdit
 var _address: LineEdit
 var _join_status: Label
+var _host_status: Label
+var _setup_report_status := false
 var _bind: OptionButton
 var _match_mode: OptionButton
 var _match_difficulty: OptionButton
@@ -49,6 +51,9 @@ var _check_ready: Button
 var _release_seat: Button
 var _lobby_caption: Label
 var _seat_widgets: Array[Dictionary] = []
+var _lobby_shop: Dictionary = {}
+var _lobby_roster_version := 0
+var _lobby_choice_serial := 0
 var _responsive: Array[BoxContainer] = []
 var _nick_value := "Босс"
 var _boss_id := "vulkan"
@@ -88,6 +93,7 @@ func _ready() -> void:
 	Lan.room_closed.connect(_on_room_closed)
 	Lan.lobby_returned.connect(func() -> void:
 		set_menu_visible(true)
+		_sync_lobby_profile()
 		_show_page("lobby"))
 	_create_shell()
 	resized.connect(_fit)
@@ -205,11 +211,14 @@ func _show_page(page: String) -> void:
 	_nick = null
 	_address = null
 	_join_status = null
+	_host_status = null
+	_setup_report_status = false
 	_bind = null
 	_lobby_caption = null
 	_responsive.clear()
 	_setup_buttons.clear()
 	_seat_widgets.clear()
+	_lobby_shop.clear()
 	_match_mode = null
 	_match_difficulty = null
 	_arena_choice = null
@@ -342,7 +351,9 @@ func _setup(host: bool) -> void:
 	_nick.text = _nick_value
 	_nick.max_length = 24
 	_nick.custom_minimum_size.y = 43
-	_nick.text_changed.connect(func(value: String) -> void: _nick_value = value)
+	_nick.text_changed.connect(func(value: String) -> void:
+		_nick_value = value
+		_setup_edited())
 	form.add_child(UiSkin.label("Никнейм", 15, UiSkin.GOLD))
 	form.add_child(_nick)
 	form.add_child(UiSkin.label("Ваш босс", 15, UiSkin.GOLD))
@@ -363,7 +374,9 @@ func _setup(host: bool) -> void:
 		_bind = OptionButton.new()
 		_bind.custom_minimum_size.y = 43
 		form.add_child(_bind)
-		_bind.item_selected.connect(func(index: int) -> void: _bind_value = str(_bind.get_item_metadata(index)))
+		_bind.item_selected.connect(func(index: int) -> void:
+			_bind_value = str(_bind.get_item_metadata(index))
+			_setup_edited())
 		_refresh_addresses()
 		_arena_choice = _arena_picker(_arena_value, true)
 		form.add_child(_field("Арена", _arena_choice))
@@ -376,6 +389,9 @@ func _setup(host: bool) -> void:
 		form.add_child(environment)
 		_match_mode.item_selected.connect(func(index: int) -> void: _mode_value = str(_match_mode.get_item_metadata(index)))
 		_match_difficulty.item_selected.connect(func(index: int) -> void: _difficulty_value = index + 1)
+		_host_status = UiSkin.label("", 15, UiSkin.DIM, true)
+		_host_status.name = "HostAddressHint"
+		form.add_child(_host_status)
 		var run := UiSkin.button("Открыть комнату", _host, true)
 		form.add_child(run)
 		_focus = _nick
@@ -389,13 +405,25 @@ func _setup(host: bool) -> void:
 		_address.custom_minimum_size.y = 45
 		_address.max_length = 32
 		_address.text = _address_value
-		_address.text_changed.connect(func(value: String) -> void: _address_value = value)
+		_address.text_changed.connect(func(value: String) -> void:
+			_address_value = value
+			_setup_edited())
 		_address.text_submitted.connect(func(_value: String) -> void: _join())
 		form.add_child(UiSkin.label("IP ведущего", 15, UiSkin.GOLD))
-		form.add_child(_address)
+		var address_row := UiSkin.row(8)
+		form.add_child(address_row)
+		_address.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		address_row.add_child(_address)
+		var paste := UiSkin.button("Вставить адрес", _paste_invite)
+		paste.name = "PasteInvite"
+		paste.tooltip_text = "Вставить IP и порт из буфера обмена. Подключение начнётся только после входа."
+		paste.size_flags_horizontal = Control.SIZE_SHRINK_END
+		address_row.add_child(paste)
+		_setup_buttons.append(paste)
 		# Keep transport feedback visible alongside the focused address even
 		# when the side instructions and common footer are below the viewport.
 		_join_status = UiSkin.label("", 15, UiSkin.DIM, true)
+		_join_status.name = "JoinAddressHint"
 		_join_status.custom_minimum_size.y = 40
 		form.add_child(_join_status)
 		var join := UiSkin.button("Войти в комнату", _join, true)
@@ -439,6 +467,61 @@ func _refresh_addresses() -> void:
 		if str(item.ip) == suggested:
 			_bind.select(index)
 	_bind_value = str(_bind.get_selected_metadata())
+	_setup_edited()
+
+
+func _setup_edited() -> void:
+	# A corrected field must replace the previous attempt's error. Do not mask a
+	# real connection in progress with a local hint.
+	if _status_code in ["connecting", "recovering"]:
+		return
+	_setup_report_status = false
+	_note = ""
+	_update_message()
+
+
+func _paste_invite() -> void:
+	if _page != "join" or _status_code in ["connecting", "recovering"] or not is_instance_valid(_address):
+		return
+	# Read the clipboard ONLY on the player's explicit button press, never on
+	# focus, page entry or a frame tick. Never display or save arbitrary text.
+	if not DisplayServer.has_feature(DisplayServer.FEATURE_CLIPBOARD):
+		_set_note("Буфер обмена недоступен. Введите IP ведущего в поле адреса.")
+		return
+	_fill_invite(DisplayServer.clipboard_get())
+
+
+func _fill_invite(raw: String) -> void:
+	if _page != "join" or _status_code in ["connecting", "recovering"] or not is_instance_valid(_address):
+		return
+	var endpoint := Lan.parse_endpoint(raw) if raw.length() <= 96 else {}
+	if endpoint.is_empty():
+		_set_note("В буфере нет адреса комнаты. Попросите ведущего нажать «Скопировать адрес» или введите IP вручную.")
+		return
+	_address_value = "%s:%d" % [endpoint.ip, endpoint.port]
+	_address.text = _address_value
+	_address.grab_focus()
+	_address.caret_column = _address_value.length()
+	_setup_edited()
+
+
+func _setup_address_hint(host: bool) -> String:
+	if host:
+		match Lan.address_kind(_bind_value):
+			"loopback": return "Этот адрес работает только на вашем компьютере. Для игры с другого ПК выберите IP из окна Radmin VPN или общей локальной сети."
+			"radmin": return "Сверьте %s с IP в вашем Radmin VPN. После открытия комнаты её адрес можно скопировать в лобби." % _bind_value
+			"local": return "Выбран IP локальной сети: %s. Если напарник в Radmin VPN, выберите IP из окна VPN." % _bind_value
+		return "Выберите IP, который видит напарник. Если только что включили Radmin VPN, нажмите «Обновить»."
+	if _address_value.strip_edges().is_empty():
+		return "Попросите ведущего скопировать адрес из лобби, затем нажмите «Вставить адрес»."
+	var endpoint := Lan.parse_endpoint(_address_value)
+	if endpoint.is_empty():
+		return "Нужен IPv4 из Radmin VPN или локальной сети, при необходимости с портом. Пример: 26.17.42.51:7777."
+	var target := "%s:%d" % [endpoint.ip, endpoint.port]
+	match Lan.address_kind(str(endpoint.ip)):
+		"loopback": return "%s ведёт на этот же компьютер. Если ведущий на другом ПК, попросите его адрес Radmin или локальной сети." % target
+		"radmin": return "%s · оба игрока должны быть в одной сети Radmin VPN. Для подключения нажмите «Войти в комнату»." % target
+	return "%s · адрес локальной сети. Для подключения нажмите «Войти в комнату»." % target
 
 
 func _host() -> void:
@@ -612,6 +695,44 @@ func _lobby_page() -> void:
 	_update_lobby()
 
 
+func show_recovered_reward(reward: Dictionary, retry: Callable) -> void:
+	if _page != "lobby" or not is_instance_valid(_content):
+		return
+	var old := _content.get_node_or_null("RecoveredRunReward")
+	var focus_owner := get_viewport().gui_get_focus_owner()
+	var replacing_focus := is_instance_valid(old) and is_instance_valid(focus_owner) and old.is_ancestor_of(focus_owner)
+	if old:
+		_content.remove_child(old)
+		old.queue_free()
+	var credited := bool(reward.get("ok", false))
+	var issue := str(reward.get("error", ""))
+	var retryable := issue in ["profile_busy", "profile_unreadable", "write_failed"]
+	if not credited and not retryable and issue not in ["unsupported_profile", "receipt_history_full"]:
+		return # A previously banked run or a zero-wave loss is not a new award.
+	var band := UiSkin.column(4)
+	band.name = "RecoveredRunReward"
+	var note := "Награда за прошлый забег сохранена: +%d крист. · +%d опыта" % [
+		int(reward.get("crystals", 0)), int(reward.get("xp", 0))] if credited else "Награда за прошлый забег ещё не записана. Проверьте доступ к профилю и повторите сохранение."
+	if issue == "unsupported_profile":
+		note = "Награда за прошлый забег не записана: эта сборка не поддерживает версию профиля."
+	elif issue == "receipt_history_full":
+		note = "Награда за прошлый забег не записана: история наград заполнена."
+	var notice := UiSkin.label(note, 15, UiSkin.TEAL if credited else UiSkin.GOLD, true)
+	band.add_child(notice)
+	var focus_target: Control = notice
+	if retryable and retry.is_valid():
+		var button := UiSkin.button("Повторить сохранение", retry)
+		band.add_child(button)
+		focus_target = button
+	_content.add_child(band)
+	_content.move_child(band, 1)
+	if replacing_focus:
+		# A retry rebuilt its own button. Keep keyboard focus here, not on Ready.
+		focus_target.focus_mode = Control.FOCUS_ALL
+		focus_target.grab_focus()
+
+
+
 func _make_seat(seat: int) -> PanelContainer:
 	var body := UiSkin.column(8)
 	var heading := UiSkin.row()
@@ -638,24 +759,219 @@ func _make_seat(seat: int) -> PanelContainer:
 	var status := UiSkin.label("", 15, UiSkin.PAPER)
 	body.add_child(status)
 	var selector: OptionButton
+	var opening: OptionButton
 	if seat == Lan.local_seat():
 		selector = _boss_picker(_boss_id)
+		selector.fit_to_longest_item = false
 		body.add_child(selector)
 		selector.item_selected.connect(func(index: int) -> void: _lobby_boss(str(selector.get_item_metadata(index))))
-	_seat_widgets.append({"ping": ping, "nickname": nickname, "identity": identity, "status": status, "selector": selector, "portrait": portrait})
+		if _profile and _profile.has_method("purchase"):
+			var details := UiSkin.column(4)
+			details.hide()
+			body.add_child(details)
+			var caption := UiSkin.label("", 14, UiSkin.PAPER, true)
+			details.add_child(caption)
+			var actions := HFlowContainer.new()
+			details.add_child(actions)
+			var buy := UiSkin.button("Открыть и выбрать", _confirm_lobby_hero, true)
+			actions.add_child(buy)
+			var cancel := UiSkin.button("Отмена", _cancel_lobby_hero)
+			actions.add_child(cancel)
+			var feedback := UiSkin.label("", 14, UiSkin.TEAL, true)
+			feedback.hide()
+			body.add_child(feedback)
+			_lobby_shop = {"picker":selector,"details":details,"caption":caption,"buy":buy,"cancel":cancel,"feedback":feedback,"id":"","room":"","cost":0,"balance":0,"pending":""}
+		if _profile and _profile.has_method("set_opening_style"):
+			opening = OptionButton.new()
+			opening.fit_to_longest_item = false
+			opening.custom_minimum_size.y = 36
+			opening.hide()
+			body.add_child(opening)
+			opening.item_selected.connect(_lobby_opening_chosen.bind(opening))
+	_seat_widgets.append({"ping": ping, "nickname": nickname, "identity": identity, "status": status, "selector": selector, "opening": opening, "portrait": portrait})
 	return UiSkin.card(body, Color("#1b1629f5"), Color("#71566b") if seat == 1 else Color("#957458"), 14)
 
 
 func _lobby_boss(boss: String) -> void:
-	_boss_id = boss
-	_save_preferences()
-	Lan.set_identity(_nick_value, boss)
+	if not _lobby_can_choose():
+		_update_lobby()
+		return
+	if boss.begins_with("hero."):
+		_quote_lobby_hero(boss)
+		return
+	_cancel_lobby_hero(false)
+	if _lobby_shop.is_empty():
+		if Lan.set_identity(_nick_value, boss):
+			_boss_id = boss
+			_save_preferences()
+		return
+	_lobby_choice_serial += 1
+	_lobby_shop.pending = boss
+	_send_lobby_hero(boss, str(Lan.lobby().get("room_id", "")), _lobby_choice_serial, 0)
+
+
+# A successful local send is not the host accepting a different hero. A quick
+# ready/unready or another control input can briefly rate-limit the guest's
+# request. Retry only this identity, never the purchase, and never in a new room.
+func _send_lobby_hero(boss: String, room_id: String, serial: int, attempt: int) -> void:
+	if _page != "lobby" or _lobby_shop.is_empty() or serial != _lobby_choice_serial or _lobby_shop.pending != boss:
+		return
+	var room := Lan.lobby()
+	var me: Dictionary = room.get("players", {}).get(Lan.local_seat(), {})
+	if room.get("room_id", "") != room_id or room.get("running", false) or room.get("finished", false) or not me.get("connected", false) or me.get("ready", false):
+		_lobby_shop.pending = ""
+		_update_lobby()
+		return
+	if me.get("boss", "") == boss:
+		_update_lobby()
+		return
+	if attempt >= 4 or not Lan.set_identity(_nick_value, boss):
+		_lobby_shop.pending = ""
+		_lobby_shop.feedback.text += "\nКомната не подтвердила выбор босса. Можно выбрать его снова."
+		_lobby_shop.feedback.show()
+		_update_lobby()
+		return
+	_update_lobby()
+	if _lobby_shop.get("pending", "") == boss:
+		get_tree().create_timer(0.65 + 0.35 * attempt).timeout.connect(_send_lobby_hero.bind(boss, room_id, serial, attempt + 1), CONNECT_ONE_SHOT)
+
+
+func _lobby_can_choose() -> bool:
+	var room := Lan.lobby()
+	var me: Dictionary = room.get("players", {}).get(Lan.local_seat(), {})
+	return _page == "lobby" and visible and str(_lobby_shop.get("pending", "")).is_empty() and not room.get("running", false) and not room.get("finished", false) and me.get("connected", false) and not me.get("ready", false)
+
+
+# The first win already pays for a different full kit. Keep that real choice
+# here with the partner, rather than asking either player to close the room.
+func _lobby_roster(picker: OptionButton) -> void:
+	if _lobby_shop.is_empty() or picker.get_meta("roster_version", -1) == _lobby_roster_version:
+		return
+	picker.set_meta("roster_version", _lobby_roster_version)
+	picker.clear()
+	for hero: Dictionary in _available():
+		picker.add_item(str(hero.name))
+		picker.set_item_metadata(picker.item_count - 1, str(hero.id))
+	if not str(_profile_info.get("read_error", "")).is_empty():
+		return
+	var first := true
+	for item: Dictionary in _profile_info.get("catalog", []):
+		if item.get("category") != "hero" or not item.get("can_purchase", false):
+			continue
+		if first:
+			picker.get_popup().add_separator("Можно открыть навсегда")
+			first = false
+		picker.add_item("Открыть: %s · %d крист." % [item.name, item.cost])
+		picker.set_item_metadata(picker.item_count - 1, str(item.id))
+		picker.get_popup().set_item_tooltip(picker.item_count - 1, str(item.description))
+
+
+func _quote_lobby_hero(id: String) -> void:
+	if _lobby_shop.is_empty() or not _lobby_can_choose():
+		return
+	# Highlight the owned, active hero until the player explicitly confirms.
+	_update_lobby()
+	for item: Dictionary in _profile_info.get("catalog", []):
+		if item.get("id") == id and item.category == "hero" and item.get("can_purchase",false):
+			_lobby_shop.id = id
+			_lobby_shop.cost = int(item.cost)
+			_lobby_shop.balance = int(_profile_info.crystals)
+			_lobby_shop.room = str(Lan.lobby().get("room_id", ""))
+			_lobby_shop.feedback.hide()
+			_lobby_shop.caption.text = "%s. %s\n%d крист. из ваших %d. Останется %d." % [item.name, item.description, item.cost, _profile_info.crystals, int(_profile_info.crystals) - int(item.cost)]
+			_lobby_shop.details.show()
+			# Safe first keyboard action: accidental double-accept never spends.
+			_lobby_shop.cancel.grab_focus()
+			return
+
+
+func _cancel_lobby_hero(focus_picker := true) -> void:
+	if _lobby_shop.is_empty():
+		return
+	_lobby_shop.id = ""
+	_lobby_shop.details.hide()
+	if focus_picker and is_instance_valid(_lobby_shop.picker) and _lobby_shop.picker.is_visible_in_tree() and not _lobby_shop.picker.disabled:
+		_lobby_shop.picker.grab_focus()
+
+
+func _confirm_lobby_hero() -> void:
+	if _lobby_shop.is_empty() or not _lobby_can_choose() or not _lobby_shop.details.visible or _lobby_shop.id == "" or str(Lan.lobby().get("room_id", "")) != str(_lobby_shop.room):
+		_cancel_lobby_hero(false)
+		return
+	var id := str(_lobby_shop.id)
+	var quoted := int(_lobby_shop.cost)
+	var balance := int(_lobby_shop.balance)
+	_cancel_lobby_hero(false)
+	for item: Dictionary in _profile_info.get("catalog", []):
+		if item.get("id") != id or item.get("category") != "hero" or int(item.get("cost",-1)) != quoted or not item.get("can_purchase",false):
+			continue
+		var receipt: Dictionary = _profile.purchase(id, balance)
+		if not receipt.get("ok",false):
+			# Another running copy may have changed the wallet since the quote.
+			_profile_changed(_profile.load_from_disk())
+			_lobby_shop.feedback.text = "Баланс изменился. Откройте предложение ещё раз; кристаллы не списаны." if receipt.get("error") == "stale_quote" else "Покупка не состоялась. Ваш босс не изменён."
+			_lobby_shop.feedback.show()
+			return
+		_lobby_boss(str(item.target))
+		var note := "Открыто: %s. Осталось %d крист." % [receipt.name, receipt.profile.crystals]
+		for badge: Dictionary in receipt.get("new_achievements", []):
+			note += " Достижение: %s." % badge.name
+		_lobby_shop.feedback.text = note
+		_lobby_shop.feedback.show()
+		_lobby_shop.picker.grab_focus()
+		return
+
+
+## In a rematch neither player should need to abandon the room to use a move
+## just earned. Rebuild only on a real option-list change, not on ping updates
+## while a player is reading the dropdown.
+func _lobby_opening_options(picker: OptionButton, hero: String, ready: bool, daily: bool) -> void:
+	var record: Dictionary = _profile_info.get("mastery", {}).get(hero, {})
+	var earned: Array = (record.get("openings", []) as Array).filter(func(choice: Dictionary) -> bool: return bool(choice.get("available", false)))
+	picker.visible = not earned.is_empty()
+	if not picker.visible:
+		return
+	var ids: Array = earned.map(func(choice: Dictionary) -> String: return str(choice.id))
+	var signature := hero + ":" + ",".join(ids)
+	if picker.get_meta("opening_list", "") != signature:
+		picker.set_meta("opening_list", signature)
+		picker.set_meta("opening_hero", hero)
+		picker.clear()
+		picker.add_item("Старт: обычный набор")
+		picker.set_item_metadata(0, "")
+		for choice: Dictionary in earned:
+			picker.add_item("Старт: %s · %s" % [choice.key, choice.name])
+			picker.set_item_metadata(picker.item_count - 1, str(choice.id))
+			picker.get_popup().set_item_tooltip(picker.item_count - 1, str(choice.description))
+	picker.disabled = ready or daily
+	picker.tooltip_text = "В испытании дня старт всегда обычный." if daily else (
+		"Снимите готовность, чтобы изменить личный стартовый приём." if ready else "Выберите одну замену с первой волны этого забега.")
+	_select_metadata(picker, "" if daily else str(record.get("opening_style", "")))
+
+
+func _lobby_opening_chosen(index: int, picker: OptionButton) -> void:
+	var me: Dictionary = Lan.lobby().get("players", {}).get(Lan.local_seat(), {})
+	var hero := str(me.get("boss", ""))
+	if _page != "lobby" or not is_instance_valid(picker) or picker.disabled or index < 0 or index >= picker.item_count or hero != str(picker.get_meta("opening_hero", "")) or not bool(me.get("connected", false)) or bool(me.get("ready", false)) or bool(_lobby_data.get("daily", false)):
+		_update_lobby()
+		return
+	var selection := str(picker.get_item_metadata(index))
+	var result: Dictionary = _profile.set_opening_style(hero, selection)
+	if not bool(result.get("ok", false)):
+		_set_note("Стартовый приём не сохранён. Предыдущий выбор не изменился.")
+	_update_lobby()
 
 
 func _update_lobby() -> void:
 	if not is_instance_valid(_check_ready) or _lobby_data.is_empty() or _seat_widgets.size() != 2:
 		return
 	var players: Dictionary = _lobby_data.get("players", {})
+	var waiting_hero := str(_lobby_shop.get("pending", ""))
+	if not waiting_hero.is_empty() and str(players.get(Lan.local_seat(), {}).get("boss", "")) == waiting_hero:
+		_boss_id = waiting_hero
+		_lobby_shop.pending = ""
+		waiting_hero = ""
+		_save_preferences()
 	for seat in [0, 1]:
 		var player: Dictionary = players.get(seat, {})
 		var widgets: Dictionary = _seat_widgets[seat]
@@ -670,7 +986,18 @@ func _update_lobby() -> void:
 		widgets.status.text = "Готов" if ready else ("Выбирает босса" if connected else ("Место зарезервировано" if not player.is_empty() else "Не подключён"))
 		widgets.status.add_theme_color_override("font_color", UiSkin.TEAL if ready else UiSkin.DIM)
 		if is_instance_valid(widgets.selector):
+			_lobby_roster(widgets.selector)
+			widgets.selector.disabled = ready or not connected or not waiting_hero.is_empty()
+			if widgets.selector.disabled:
+				_cancel_lobby_hero(false)
 			_select_metadata(widgets.selector, str(player.get("boss", "")))
+		if is_instance_valid(widgets.get("opening")):
+			_lobby_opening_options(widgets.opening, str(player.get("boss", "")), ready or not connected or not waiting_hero.is_empty(), bool(_lobby_data.get("daily", false)))
+		elif not str(player.get("opening_style", "")).is_empty() and _catalog and _catalog.has_method("mastery_openings"):
+			for option: Dictionary in _catalog.mastery_openings(str(player.get("boss", ""))):
+				if option.id == player.opening_style:
+					widgets.identity.text += " · " + str(option.name)
+					break
 	_select_metadata(_match_mode, str(_lobby_data.get("mode", "")))
 	_match_difficulty.select(clampi(int(_lobby_data.get("difficulty", 2)) - 1, 0, 3))
 	var daily := bool(_lobby_data.get("daily", false))
@@ -689,8 +1016,10 @@ func _update_lobby() -> void:
 	var guest: Dictionary = players.get(1, {})
 	var paired := bool(guest.get("connected", false))
 	var ready_count := int(bool(players.get(0, {}).get("ready", false))) + int(bool(guest.get("ready", false)))
-	_check_ready.disabled = not me.get("connected", false) or Lan.status() == "recovering"
-	_check_ready.text = "Снять готовность" if me.get("ready", false) else "Я готов"
+	var own_record: Dictionary = _profile_info.get("mastery", {}).get(str(me.get("boss", "")), {})
+	var synchronizing := not daily and bool(me.get("connected", false)) and str(own_record.get("opening_style", "")) != str(me.get("opening_style", ""))
+	_check_ready.disabled = not me.get("connected", false) or Lan.status() == "recovering" or synchronizing or not waiting_hero.is_empty()
+	_check_ready.text = "Согласуем босса…" if not waiting_hero.is_empty() else ("Согласуем приём…" if synchronizing else ("Снять готовность" if me.get("ready", false) else "Я готов"))
 	if is_instance_valid(_leader_lobby):
 		_leader_lobby.disabled = not paired or ready_count < 2
 	if is_instance_valid(_release_seat):
@@ -763,8 +1092,17 @@ func _on_lobby(data: Dictionary) -> void:
 func _on_status(code: String, detail: String) -> void:
 	_status_code = code
 	_status_message = detail
-	if code in ["recovering", "unreachable"] and _page == "lobby" and code == "unreachable":
+	if code == "unreachable" and _page == "lobby":
 		_show_page("join")
+	if _page in ["host", "join"]:
+		_setup_report_status = true
+		_note = ""
+	if _page == "join":
+		var editable := not code in ["connecting", "recovering"]
+		if is_instance_valid(_address):
+			_address.editable = editable
+		if is_instance_valid(_nick):
+			_nick.editable = editable
 	for button in _setup_buttons:
 		if is_instance_valid(button):
 			button.disabled = code in ["connecting", "recovering"]
@@ -801,9 +1139,11 @@ func _update_message() -> void:
 	if is_instance_valid(_home_status):
 		_home_status.text = text if show_home_status else ""
 		_home_status.visible = show_home_status
-	if is_instance_valid(_join_status):
-		_join_status.text = text if not text.is_empty() else "Ведущий может скопировать адрес из своего лобби."
-		_join_status.add_theme_color_override("font_color", UiSkin.DIM if text.is_empty() else ink)
+	var setup_label := _host_status if is_instance_valid(_host_status) else _join_status
+	if is_instance_valid(setup_label):
+		var feedback := _note if not _note.is_empty() else (_status_message if _setup_report_status else "")
+		setup_label.text = _setup_address_hint(_page == "host") if feedback.is_empty() else feedback
+		setup_label.add_theme_color_override("font_color", UiSkin.DIM if feedback.is_empty() else ink)
 		_message.text = ""
 	elif show_home_status:
 		_message.text = ""
@@ -919,7 +1259,8 @@ func _profile_page() -> void:
 		var upcoming: Array = career.get("next", [])
 		for next: Variant in upcoming.slice(0, 2):
 			if next is Dictionary:
-				snapshot.add_child(UiSkin.label("%s · %d / %d" % [str(next.get("name", "")), int(next.get("progress", 0)), int(next.get("target", 0))],
+				var current := str(next.get("progress_caption", "%d / %d" % [int(next.get("progress", 0)), int(next.get("target", 0))]))
+				snapshot.add_child(UiSkin.label("%s · %s" % [str(next.get("name", "")), current],
 					14, UiSkin.DIM, true))
 		_content.add_child(UiSkin.card(snapshot, Color("#1b1529f8"), Color("#796153"), 9, 3))
 	var summary := UiSkin.row()
@@ -1009,6 +1350,8 @@ func _purchase(id: String) -> void:
 		_profile_notice("Не удалось открыть награду. Проверьте кристаллы и доступность.", true)
 		return
 	var message := "Открыто: %s." % str(receipt.get("name", id))
+	for opening: String in receipt.get("new_openings", []):
+		message += " Доступен стартовый приём: %s." % opening
 	for badge: Dictionary in receipt.get("new_achievements", []):
 		message += " Достижение: %s." % str(badge.name)
 	_profile_notice(message)
@@ -1035,9 +1378,12 @@ func _equip_pack(id: String, enabled: bool) -> void:
 
 func _profile_changed(profile: Dictionary) -> void:
 	_profile_info = profile
+	_lobby_roster_version += 1
 	_sync_lobby_profile()
 	if _page in ["profile", "career", "openings"]:
 		_show_page(_page)
+	elif _page == "lobby":
+		_update_lobby()
 
 
 func _openings_page() -> void:
@@ -1152,8 +1498,10 @@ func _career_page() -> void:
 		name.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 		name.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 		heading.add_child(name)
-		heading.add_child(UiSkin.label("ПОЛУЧЕНО" if received else "%d / %d" % [progress, goal], 12, UiSkin.GOLD))
+		heading.add_child(UiSkin.label("ПОЛУЧЕНО" if received else str(item.get("progress_caption", "%d / %d" % [progress, goal])), 12, UiSkin.GOLD))
 		badge.add_child(UiSkin.label(str(item.get("description", "")), 14, UiSkin.DIM, true))
+		if not str(item.get("detail", "")).is_empty():
+			badge.add_child(UiSkin.label(str(item.detail), 13, UiSkin.GOLD, true))
 		var bar := UiSkin.bar(UiSkin.TEAL if received else UiSkin.GOLD, 5)
 		bar.value = 1.0 if received else float(progress) / goal
 		badge.add_child(bar)
@@ -1316,7 +1664,10 @@ func _save_preferences() -> void:
 	cfg.load(PREF_PATH)
 	cfg.set_value("identity", "nickname", _nick_value)
 	cfg.set_value("identity", "boss", _boss_id)
-	cfg.set_value("network", "address", _address_value)
+	# Persist only an endpoint the LAN connection actually accepts, not arbitrary
+	# text the player happened to paste into an unfinished form.
+	if _address_value.is_empty() or not Lan.parse_endpoint(_address_value).is_empty():
+		cfg.set_value("network", "address", _address_value)
 	cfg.set_value("network", "bind", _bind_value)
 	cfg.set_value("network", "mode", _mode_value)
 	cfg.set_value("network", "arena_id", _arena_value)

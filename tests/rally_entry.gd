@@ -128,6 +128,11 @@ func _host() -> void:
 	var help_flag: Label3D = room.get_node("AlliedSignals/Seat1Call/Flag")
 	if not _check(help_flag.text == "ПОМОГИ" and "помощь" in str(hud._help.text).to_lower(), "different rescue marker and useful HUD guidance"):
 		return
+	# With uneven frame caps, a legitimate fast V can coalesce with the
+	# initial help snapshot. When checking both captions, acknowledge only
+	# after the other real viewport actually saw its unanswered caption.
+	if not await _until(func() -> bool: return _marked("saw-unanswered-help"), "guest saw unanswered help"):
+		return
 	_key(KEY_V)
 	if not await _until(func() -> bool: return _marked("saw-rescue-reply"), "downed player received I-am-coming response"):
 		return
@@ -192,6 +197,7 @@ func _guest() -> void:
 		return
 	if not _check(int(_call(1).id) > first and "Вы позвали на помощь" in str(hud._help.text), "downed call replaces gather and confirms locally"):
 		return
+	_mark("saw-unanswered-help")
 	if not await _until(func() -> bool: return bool(_call(1).get("answered", false)), "rescuer confirmed the current help marker"):
 		return
 	if not _check("Напарник спешит на помощь" in str(hud._help.text), "downed guest receives positive rescue feedback"):

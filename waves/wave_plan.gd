@@ -31,6 +31,13 @@ const CREWS := {
 	"blink": ["Отряд фокусников", "assassin", "banner", "archer", "berserker"],
 	"rabble": ["Упрямый отряд", "berserker", "swordsman", "rider", "shieldbearer"],
 }
+# High-tier counterplay uses real existing roles, never extra bodies or hidden
+# multipliers. Both crews reveal what to do before combat; the two seats can split jobs.
+const PRESSURE_CREWS := {
+	"relay": ["Лекарь под щитом", "Зайдите с двух сторон", ["shieldbearer", "healer", "archer", "swordsman"]],
+	"crossfire": ["Ледяной перекрёсток", "Разойдитесь и выйдите из меток", ["frost_mage", "archer", "swordsman", "archer"]],
+}
+const PRESSURE_LEAD := 1.35
 const EVENTS := [
 	{"id": "gold", "label": "Золото на сапогах", "hint": "Первый отряд привёл золотого героя с дополнительной наградой."},
 	{"id": "opposite_gates", "label": "Два звонка", "hint": "Отряды будут выходить из двух противоположных ворот по очереди."},
@@ -115,7 +122,8 @@ static func pace_for(wave: int) -> Dictionary:
 static func make_plan(wave: int, limit: int = 15, difficulty: Variant = "normal", seed: int = 1) -> Dictionary:
 	var n: int = maxi(1, wave)
 	var max_waves := normalize_limit(limit)
-	var tier: Dictionary = DIFFICULTIES[normalize_difficulty(difficulty)]
+	var difficulty_name := normalize_difficulty(difficulty)
+	var tier: Dictionary = DIFFICULTIES[difficulty_name]
 	var rng := RandomNumberGenerator.new()
 	rng.seed = posmod(seed, 2147483647) + n * 91493
 	var event: Dictionary = event_for(n, seed)
@@ -136,11 +144,23 @@ static func make_plan(wave: int, limit: int = 15, difficulty: Variant = "normal"
 			key = FIRST_WAVE[i % FIRST_WAVE.size()]
 		var squad: Array = CREWS[key]
 		var count: int = mini(6, 2 + floori(float(n) / 8.5) + int(i % 4 == 2) + (int(tier["extra"]) if i % 2 == 1 else 0))
+		var pressure_id := _pressure_crew(n, i, groups, difficulty_name)
+		var pressure: Array = PRESSURE_CREWS.get(pressure_id, [])
+		# Only the Nightmare crossfire divides its existing fighters between known safe gates.
+		# The ranged wing can keep casting when the other entrance is covered by one local area attack.
+		var two_gates := difficulty_name == "nightmare" and pressure_id == "crossfire"
+		var other_gate := 2 if posmod(seed + n, 2) == 0 else -2
+		var wing_lane := posmod(lane + (4 if event_id == "opposite_gates" else other_gate), LANES)
 		var units: Array[Dictionary] = []
 		for j in count:
 			var middle: int = floori(float(groups) * 0.5)
 			var first: bool = j == 0
 			var unit: String = str(squad[1 + j % 4])
+			if not pressure.is_empty():
+				unit = str(pressure[2][j % 4])
+				# The wounded-target specialist joins only in the late campaign.
+				if pressure_id == "crossfire" and j == 1 and n >= 16:
+					unit = "hunter"
 			if event_id == "cover" and first and (i == 1 or i == middle):
 				unit = "shieldbearer"
 			if event_id == "care" and first and i == middle:
@@ -148,7 +168,12 @@ static func make_plan(wave: int, limit: int = 15, difficulty: Variant = "normal"
 			var special := {"elite": first and ((n >= 7 and (n + i) % 4 == 0) or (event_id == "spotlight" and i == middle))}
 			if event_id == "gold" and i == 0 and j == 0:
 				special["gold"] = true
-			units.append(_unit(unit, lane, j, count, n, tier, rng, special))
+			if two_gates:
+				var main_wing := j % 2 == 0
+				var wing_size := ceili(count * .5) if main_wing else floori(count * .5)
+				units.append(_unit(unit, lane if main_wing else wing_lane, floori(j * .5), wing_size, n, tier, rng, special))
+			else:
+				units.append(_unit(unit, lane, j, count, n, tier, rng, special))
 		var scheduled: float = lerpf(1.38, active, float(i) / float(groups - 1))
 		if event_id == "quickstep":
 			scheduled = 1.38 + (scheduled - 1.38) * 0.91
@@ -157,10 +182,18 @@ static func make_plan(wave: int, limit: int = 15, difficulty: Variant = "normal"
 			batch_label = "Усиленные щиты"
 		if event_id == "care" and i == floori(float(groups) * 0.5):
 			batch_label = "Группа с поддержкой"
-		batches.append({
+		var batch := {
 			"at": scheduled, "lane": lane, "group": key,
 			"label": batch_label, "units": units, "lead": 0.90,
-		})
+		}
+		if not pressure.is_empty():
+			batch.group = "pressure_" + pressure_id
+			batch.label = str(pressure[0])
+			batch.lead = PRESSURE_LEAD
+			batch["tactic_hint"] = "%s\n%s" % [pressure[0], "Два фланга · разделите цели" if two_gates else pressure[1]]
+			if two_gates:
+				batch.lead = 1.7
+		batches.append(batch)
 		lane = posmod(lane + (4 if event_id == "opposite_gates" else rng.randi_range(2, 5)), LANES)
 	var encounter: Array = ENCOUNTERS.get(milestone, [])
 	if not encounter.is_empty():
@@ -190,3 +223,18 @@ static func make_plan(wave: int, limit: int = 15, difficulty: Variant = "normal"
 		"draft_seconds": 17.0 if n == 1 else (9.0 if max_waves == 5 else (10.0 if max_waves == 15 else 10.5)),
 		"max_alive": mini(36, 12 + floori(float(n) * 0.5) + int(tier["cap"])), "empty_gap": 2.78, "min_between_batches": 1.07,
 	}
+
+
+static func _pressure_crew(wave: int, batch: int, groups: int, difficulty: String) -> String:
+	if wave < 6 or difficulty not in ["hard", "nightmare"]:
+		return ""
+	# Stay away from the first gate, the middle event squad and legendary entrance.
+	# Schedules and difficulty caps are unchanged; only the roles inside this squad change.
+	var first := floori(float(groups - 1) * .30)
+	var second := floori(float(groups - 1) * .87)
+	var relay_first := wave % 2 == 0
+	if batch == first:
+		return "relay" if relay_first else "crossfire"
+	if difficulty == "nightmare" and batch == second:
+		return "crossfire" if relay_first else "relay"
+	return ""

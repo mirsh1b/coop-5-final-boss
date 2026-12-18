@@ -32,6 +32,7 @@ var _gold_fractions: Array[float] = [0.0, 0.0]
 var _started := false
 var _ended := false
 var _finished_victory := false
+var _pair_casts := 0
 var _ready_choices: Dictionary = {}
 
 func configure(config: Dictionary, allow_test_practice := false) -> bool:
@@ -71,6 +72,7 @@ func configure(config: Dictionary, allow_test_practice := false) -> bool:
 	difficulty = clampi(int(config.get("difficulty", 2)), 1, 4)
 	seed_value = int(config.get("seed", 1))
 	run_id = Crypto.new().generate_random_bytes(16).hex_encode()
+	_pair_casts = 0
 	team_gold = 0
 	_gold_fractions = [0.0, 0.0]
 	players = usable
@@ -211,6 +213,12 @@ func record_kill(entity_id: int, seat: int, gold: int) -> bool:
 	team_gold = mini(MAX_GOLD, team_gold + payout)
 	return true
 
+## Called only for a completed two-seat cast, never for a key press, an armed
+## invitation or an effect tick. One team count, independent of who pressed last.
+func record_pair_cast() -> void:
+	if _started and not _ended and director.phase in ["wave", "endless"]:
+		_pair_casts = mini(9_999_999, _pair_casts + 1)
+
 func tally(seat: int, key: String, value: float) -> void:
 	if _ended or not _started or not seat in SEATS or not key in ["damage", "healing", "revives", "downs"] or not is_finite(value) or value <= 0.0:
 		return
@@ -229,5 +237,5 @@ func result() -> Dictionary:
 		"run_id": run_id, "mode": mode, "victory": _finished_victory,
 		"waves": int(clock.get("completed_waves", 0)), "completed_waves": int(clock.get("completed_waves", 0)),
 		"active_seconds": float(clock.get("active_elapsed", 0.0)), "difficulty": difficulty,
-		"team_gold": team_gold, "players": records, "stats": records.duplicate(true),
+		"team_gold": team_gold, "pair_casts": _pair_casts, "players": records, "stats": records.duplicate(true),
 	}

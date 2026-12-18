@@ -13,6 +13,12 @@ Materialize all returned spawn requests before the next advance.
   before spawning. `spawn`: `kind, pos, spawn_id, hp_scale, damage_scale, elite, gold, legend`
   plus context fields `wave, lane, batch_id, group, token, encounter/boss_slot/label` when relevant.
   Unit IDs are deterministic and unique across waves in one run.
+- From wave 6, Hard replaces one regular formation, Nightmare two, with complementary
+  existing roles (protected healer or frost/ranged crossfire). They replace, not add,
+  bodies. The standard tactical warning lasts `1.35s`. Nightmare’s crossfire divides its existing
+  actors across two marked safe gates with a longer `1.7s` warning. `positions` contains the exact
+  footprints of both wings; `lane` is the primary one. `tactic_hint` names the counterplay on
+  both HUDs until 3.2 seconds after arrival. Story/Normal remain unchanged.
 - `snapshot()` is read-only. `phase` is `idle/wave/break/win/endless/defeat`. `remaining` and
   `enemies_remaining` include enemies still scheduled; `live_remaining` is the separate physical count.
   `seconds_left` is next spawn/draft timing, not a mandatory combat clock.

@@ -16,24 +16,28 @@ signal offer_acknowledged(offer_id: String, card_id: String)
 signal upgrade_chosen(seat: int, offer_id: String, card_id: String)
 signal action_received(seat: int, kind: String, data: Dictionary)
 signal match_ended(result: Dictionary)
+signal previous_result_received(result: Dictionary)
 
 const PORT := 7777
-const PROTOCOL := 3
+const PROTOCOL := 4 # live-state receipts are required; older guests would pause forever
+const DAILY_RULESET := 3 # transport-only changes must not reroll today’s challenge
 const DAILY_RULE_SALT := "boss-brothers.daily.rules-1"
 const DAILY_ARENA := "citadel"
 const SERVER := 1
 const MODES := ["quick", "classic", "endless"]
-const ARENAS := ["citadel", "frostkeep", "sun_palace"]
+const ARENAS := ["citadel", "frostkeep", "sun_palace", "sky_terrace"]
 const FROSTKEEP_RESOURCE := "res://arena/frostkeep.tscn"
 const SUN_PALACE_RESOURCE := "res://arena/sun_palace.tscn"
+const SKY_TERRACE_RESOURCE := "res://arena/sky_terrace.tscn"
 const BOSS_IDS := ["vulkan", "mortis", "gromm", "zevron", "drakar", "glups"]
 const INPUT_COUNTERS := ["primary", "special", "q", "e", "ultimate", "dash", "jump", "pair"]
-const ACTIONS := ["build", "endless", "reroll", "world_ready", "rally", "rally_reply"]
+const ACTIONS := ["build", "endless", "reroll", "world_ready", "rally", "rally_reply", "frame_seen"]
 const DRAFT_PACKS := ["draft.ember_ledger", "draft.bone_registry", "draft.half_throne", "draft.storm_mason"]
 const STATE_BYTES := 196608
 const CHUNK_BYTES := 900
 const WIRE_BYTES := CHUNK_BYTES * 144
 const CHUNK_EXPIRES_MS := 600
+const BASELINE_EXPIRES_MS := 3600
 const HANDSHAKE_MS := 7000
 const RETRY_MS := 33000
 const RESERVATION_MS := 55000
@@ -59,14 +63,29 @@ var _world_loaded: Array[bool] = [false, false]
 var _lobby_cache: Dictionary = {}
 var _match: Dictionary = {}
 var _result: Dictionary = {}
+var _previous_result: Dictionary = {} # one finished run, only for the same reserved guest
 var _tx_wire := PackedByteArray()
 var _tx_raw_size := 0
-var _rx_wire := PackedByteArray()
-var _rx_sequence := -1
-var _rx_expected := 0
-var _rx_bytes := 0
-var _rx_raw_size := 0
-var _rx_expires := 0
+# Reliable catch-up frames and replaceable live frames use independent bounded
+# slots: a newer incomplete live sample cannot erase a complete recovery copy.
+class FrameParts:
+	var wire := PackedByteArray()
+	var sequence := -1
+	var expected := 0
+	var byte_count := 0
+	var raw_count := 0
+	var expires := 0
+
+	func clear() -> void:
+		wire = PackedByteArray()
+		sequence = -1
+		expected = 0
+		byte_count = 0
+		raw_count = 0
+		expires = 0
+
+var _rx_live := FrameParts.new()
+var _rx_base := FrameParts.new()
 var _offers: Dictionary = {}
 var _offer: Dictionary = {}
 var _offer_pending := ""
@@ -298,6 +317,8 @@ static func available_arenas() -> Array[String]:
 		arenas.append("frostkeep")
 	if ResourceLoader.exists(SUN_PALACE_RESOURCE, "PackedScene"):
 		arenas.append("sun_palace")
+	if ResourceLoader.exists(SKY_TERRACE_RESOURCE, "PackedScene"):
+		arenas.append("sky_terrace")
 	return arenas
 
 
@@ -316,7 +337,7 @@ static func daily_setup(day: String = "") -> Dictionary:
 	if day != "%04d-%02d-%02d" % [int(year), int(month), int(date)]:
 		return {}
 	# Use explicit byte order, not platform hash() or the guest's local date.
-	var bytes := ("%s|%d|%s" % [DAILY_RULE_SALT, PROTOCOL, day]).sha256_buffer()
+	var bytes := ("%s|%d|%s" % [DAILY_RULE_SALT, DAILY_RULESET, day]).sha256_buffer()
 	var seed := ((int(bytes[0]) << 24) | (int(bytes[1]) << 16) | (int(bytes[2]) << 8) | int(bytes[3])) & 0x7fffffff
 	return {"challenge_day": day, "seed": maxi(1, seed), "arena_id": DAILY_ARENA, "mode": "quick", "difficulty": 2}
 
@@ -600,6 +621,7 @@ func request_start() -> bool:
 	for entry: Dictionary in _players.values():
 		if not entry.get("ready", false):
 			return false
+	_previous_result.clear()
 	_round += 1
 	_world_loaded = [false, false]
 	_match = {
@@ -625,6 +647,7 @@ func release_disconnected_guest() -> bool:
 		return false
 	_players[1] = {}
 	_host_token = ""
+	_previous_result.clear()
 	_reserve_until = 0
 	_broadcast_lobby()
 	return true
@@ -665,6 +688,11 @@ func publish_snapshot(snapshot: Dictionary) -> void:
 		_send_frame(_guest_peer, false)
 
 
+func repeat_world_baseline() -> void:
+	if is_host() and is_running() and _guest_peer > 0 and not _tx_wire.is_empty():
+		_send_frame(_guest_peer, true)
+
+
 func _send_frame(peer: int, baseline: bool) -> void:
 	var bytes := _tx_wire.size()
 	for offset in range(0, bytes, CHUNK_BYTES):
@@ -677,12 +705,9 @@ func _send_frame(peer: int, baseline: bool) -> void:
 
 
 func _clear_assembly() -> void:
-	_rx_wire = PackedByteArray()
-	_rx_sequence = -1
-	_rx_expected = 0
-	_rx_bytes = 0
-	_rx_raw_size = 0
-	_rx_expires = 0
+	_rx_base.clear()
+	_rx_live.clear()
+
 
 func publish_offer(seat: int, offer: Dictionary) -> bool:
 	if not is_host() or not is_running() or seat < 0 or seat > 1:
@@ -767,6 +792,10 @@ func publish_match_end(result: Dictionary) -> bool:
 func return_to_lobby() -> bool:
 	if not is_host() or _result.is_empty():
 		return false
+	# A disconnected guest may never have received the final reliable packet.
+	# Parking only this room's final receipt lets its original seat bank the
+	# result from the lobby rather than reopening the old match or its UI.
+	_previous_result = _result.duplicate(true) if not str(_result.get("run_id", "")).is_empty() else {}
 	_match.clear()
 	_world_loaded = [false, false]
 	_result.clear()
@@ -782,6 +811,9 @@ func return_to_lobby() -> bool:
 	_broadcast_lobby()
 	if _guest_peer > 0:
 		_return_remote.rpc_id(_guest_peer)
+		# Local listeners are now free to leave or close the window. Hand the
+		# queued reliable room transition to ENet before notifying them.
+		_flush()
 	_emit_status("hosting", "Лобби открыто. Оба игрока могут подготовиться к новому забегу.")
 	lobby_returned.emit()
 	return true
@@ -846,8 +878,10 @@ func _process(_delta: float) -> void:
 			_reset_room()
 			_emit_status("offline", "")
 		return
-	if _rx_expires > 0 and now > _rx_expires:
-		_clear_assembly()
+	if _rx_live.expires > 0 and now > _rx_live.expires:
+		_rx_live.clear()
+	if _rx_base.expires > 0 and now > _rx_base.expires:
+		_rx_base.clear()
 	if is_host():
 		if _daily and _match.is_empty() and now >= _next_day_check:
 			_refresh_daily_day()
@@ -931,7 +965,10 @@ func _public_player(seat: int) -> Dictionary:
 	var ret: Dictionary = _players.get(seat, {}).duplicate()
 	if not ret.is_empty():
 		ret.erase("draft_unlocks")
-		ret.erase("opening_style")
+		# The equipped move for this lobby hero is visible to the pair, like
+		# the hero itself. Other heroes, private packs and XP stay private.
+		if _daily or str(ret.get("opening_style", "")).is_empty():
+			ret.erase("opening_style")
 		ret["connected"] = seat_connected(seat)
 		ret["ping_ms"] = 0 if seat == 0 else _ping()
 	return ret
@@ -1039,6 +1076,7 @@ func _reset_room() -> void:
 	_next_day_check = 0
 	_players.clear()
 	_match.clear()
+	_previous_result.clear()
 	_world_loaded = [false, false]
 	_result.clear()
 	_offers.clear()
@@ -1194,6 +1232,7 @@ func _guest_disconnected(release: bool) -> void:
 		if release:
 			_players[1] = {}
 			_host_token = ""
+			_previous_result.clear()
 			_reserve_until = 0
 		else:
 			_reserve_until = Time.get_ticks_msec() + RESERVATION_MS
@@ -1265,6 +1304,8 @@ static func _valid_action(kind: String, data: Dictionary) -> bool:
 		return false
 	if kind in ["world_ready", "rally"]:
 		return data.is_empty()
+	if kind == "frame_seen":
+		return data.size() == 1 and data.get("seq") is int and int(data.seq) > 0 and int(data.seq) <= 2_000_000_000
 	if kind == "rally_reply":
 		return data.size() == 1 and data.get("id") is int and int(data.id) > 0 and int(data.id) <= 2_000_000_000
 	for key: Variant in data:
@@ -1331,6 +1372,7 @@ func _hello(version: int, nickname: String, boss: String, token: String, drafts:
 		_reject_peer(id, "Некорректное имя или выбранный босс.")
 		return
 	if not returning:
+		_previous_result.clear()
 		_host_token = Crypto.new().generate_random_bytes(24).hex_encode()
 		_players[1] = _member(clean, boss, drafts)
 	_guest_peer = id
@@ -1339,7 +1381,10 @@ func _hello(version: int, nickname: String, boss: String, token: String, drafts:
 	_next_action_at.clear()
 	_next_control_at = 0
 	_reserve_until = 0
-	_welcome.rpc_id(id, _make_lobby(), _host_token, _guest_config(), returning)
+	var welcome := _make_lobby()
+	if returning and _match.is_empty() and not _previous_result.is_empty():
+		welcome["_previous_result"] = _previous_result
+	_welcome.rpc_id(id, welcome, _host_token, _guest_config(), returning)
 	if not _match.is_empty():
 		_send_loaded()
 		if not _tx_wire.is_empty():
@@ -1361,7 +1406,9 @@ func _welcome(incoming: Dictionary, token: String, config: Dictionary, returning
 	_retry_at = 0
 	_recover_until = 0
 	_guest_token = token
-	_lobby_cache = incoming
+	var previous: Variant = incoming.get("_previous_result", {})
+	_lobby_cache = incoming.duplicate()
+	_lobby_cache.erase("_previous_result")
 	_room_id = str(incoming.get("room_id", ""))
 	var own: Dictionary = incoming.get("players", {}).get(1, {})
 	_nick = str(own.get("nickname", _nick))
@@ -1377,6 +1424,8 @@ func _welcome(incoming: Dictionary, token: String, config: Dictionary, returning
 		_emit_status("match", "Связь восстановлена." if returning else "")
 	seat_status_changed.emit(0, true)
 	seat_status_changed.emit(1, true)
+	if returning and config.is_empty() and previous is Dictionary and not previous.is_empty() and str(previous.get("match_id", "")).begins_with(_room_id + ":"):
+		previous_result_received.emit(previous.duplicate(true))
 
 
 @rpc("authority", "call_remote", "reliable", 0)
@@ -1469,11 +1518,12 @@ func _snapshot_remote(match_id: String, number: int, part: int, wire_size: int, 
 
 @rpc("authority", "call_remote", "reliable", 0)
 func _baseline_remote(match_id: String, number: int, part: int, wire_size: int, raw_size: int, payload: PackedByteArray) -> void:
-	_consume_chunk(match_id, number, part, wire_size, raw_size, payload)
+	_consume_chunk(match_id, number, part, wire_size, raw_size, payload, true)
 
 
-func _consume_chunk(match_id: String, number: int, part: int, wire_size: int, raw_size: int, payload: PackedByteArray) -> void:
-	if not _admitted or not _for_match(match_id) or number <= _seen_snapshot or number < _rx_sequence:
+func _consume_chunk(match_id: String, number: int, part: int, wire_size: int, raw_size: int, payload: PackedByteArray, baseline := false) -> void:
+	var slot := _rx_base if baseline else _rx_live
+	if not _admitted or not _for_match(match_id) or number <= _seen_snapshot or number < slot.sequence:
 		return
 	if (wire_size < 1 or wire_size > WIRE_BYTES or raw_size < 0 or raw_size > STATE_BYTES
 			or (raw_size > 0 and raw_size <= wire_size) or part < 0 or part >= ceili(float(wire_size) / CHUNK_BYTES)):
@@ -1482,25 +1532,25 @@ func _consume_chunk(match_id: String, number: int, part: int, wire_size: int, ra
 	if payload.size() != count:
 		return
 	var now := Time.get_ticks_msec()
-	if part == 0 and number > _rx_sequence:
-		_clear_assembly()
-		_rx_sequence = number
-		_rx_bytes = wire_size
-		_rx_raw_size = raw_size
-		_rx_expires = now + CHUNK_EXPIRES_MS
-	if number != _rx_sequence or _rx_bytes != wire_size or _rx_raw_size != raw_size or now > _rx_expires:
+	if part == 0 and number > slot.sequence:
+		slot.clear()
+		slot.sequence = number
+		slot.byte_count = wire_size
+		slot.raw_count = raw_size
+		slot.expires = now + (BASELINE_EXPIRES_MS if baseline else CHUNK_EXPIRES_MS)
+	if number != slot.sequence or slot.byte_count != wire_size or slot.raw_count != raw_size or now > slot.expires:
 		return
-	if part != _rx_expected:
+	if part != slot.expected:
 		# With lost samples, use only the last whole frame; no partial transforms are legal.
-		if part > _rx_expected:
-			_clear_assembly()
+		if part > slot.expected:
+			slot.clear()
 		return
-	_rx_wire.append_array(payload)
-	_rx_expected += 1
-	if _rx_wire.size() != wire_size:
+	slot.wire.append_array(payload)
+	slot.expected += 1
+	if slot.wire.size() != wire_size:
 		return
-	var raw := _rx_wire if raw_size == 0 else _rx_wire.decompress(raw_size, FileAccess.COMPRESSION_ZSTD)
-	_clear_assembly()
+	var raw := slot.wire if raw_size == 0 else slot.wire.decompress(raw_size, FileAccess.COMPRESSION_ZSTD)
+	slot.clear()
 	if raw.is_empty() or (raw_size > 0 and raw.size() != raw_size):
 		return
 	var snapshot: Variant = bytes_to_var(raw)
@@ -1542,7 +1592,7 @@ func _action_remote(match_id: String, kind: String, data: Dictionary) -> void:
 	var now := Time.get_ticks_msec()
 	# Calling and acknowledging the other player's call are independent
 	# intents. A rapid reply should not discard a valid purchase or call.
-	var bucket := kind if kind in ["rally", "rally_reply"] else "other"
+	var bucket := kind if kind in ["rally", "rally_reply", "frame_seen"] else "other"
 	if now >= int(_next_action_at.get(bucket, 0)):
 		_next_action_at[bucket] = now + 150
 		action_received.emit(1, kind, data)

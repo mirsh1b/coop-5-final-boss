@@ -8,6 +8,7 @@ signal enemy_defeated(enemy: Node3D, killer_id: int)
 
 const Avatar = preload("res://scripts/combat/boss_avatar.gd")
 const FX = preload("res://scripts/combat/combat_fx.gd")
+const Recovery = preload("res://scripts/combat/recovery_rules.gd")
 const Kits = preload("res://scripts/combat/combat_kits.gd")
 const Synergy = preload("res://scripts/combat/combat_synergy.gd")
 const SummonArt = preload("res://scripts/combat/summon_visual.gd")
@@ -776,7 +777,7 @@ func _update_revives(delta: float) -> void:
 		if float(mate.revive_progress) >= 0.99995:
 			mate.down = false
 			mate.revive_progress = 0.0
-			mate.hp = float(mate.max_hp) * 0.38
+			mate.hp = float(mate.max_hp) * Recovery.PARTNER_FRACTION
 			mate.inv_until = clock + INVULNERABILITY
 			p.stats.revives += 1
 			p.reviving = false
@@ -1605,7 +1606,7 @@ func _element(value: String) -> String:
 func apply_build(seat: int, build: Dictionary) -> void:
 	set_player_build(seat, build)
 
-func settle_break() -> void:
+func settle_break(difficulty: int = 2) -> void:
 	if not authoritative or wipe:
 		return
 	schedule.clear()
@@ -1623,11 +1624,15 @@ func settle_break() -> void:
 		p.horizontal = Vector3.ZERO
 		if bool(p.down):
 			p.down = false
-			p.hp = float(p.max_hp) * 0.31
+			p.hp = float(p.max_hp) * Recovery.unattended_fraction(difficulty)
 			p.revive_progress = 0.0
 			p.inv_until = clock
 			_force_pose(p, "revive", 0.6)
-		heal_player(seat, float(p.max_hp) * 0.15)
+			if not Recovery.shares_break_heal(difficulty):
+				# Correct the form without a phase attack or an automatic healing credit.
+				_refresh_phase(seat, false)
+				continue
+		heal_player(seat, float(p.max_hp) * Recovery.BREAK_HEAL)
 
 func _character(id: String) -> Dictionary:
 	var base: Dictionary = Kits.character(id)

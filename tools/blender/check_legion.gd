@@ -1,7 +1,7 @@
 ## Real Godot GLTFDocument import and sampled animation check for the Citadel models.
 extends SceneTree
 
-const MODELS := {"swordsman": 0.64, "shieldbearer": 0.78, "archer": 0.91, "captain": 1.10, "king": 1.42, "archmage": 1.22, "paladin": 1.25, "golem": 1.14}
+const MODELS := {"banner": 0.91, "engineer": 1.12, "swordsman": 0.64, "shieldbearer": 0.78, "archer": 0.91, "captain": 1.10, "king": 1.42, "archmage": 1.22, "paladin": 1.25, "golem": 1.14, "frost_mage": 1.09, "fire_mage": 1.12, "healer": 1.08}
 const CLIPS := [&"idle", &"walk", &"run", &"attack_1", &"cast", &"hurt", &"death"]
 
 func _initialize() -> void:
@@ -51,7 +51,7 @@ func _check() -> void:
 		root.add_child(actor)
 		var skeleton := _find(actor,"Skeleton3D") as Skeleton3D
 		var player := _find(actor,"AnimationPlayer") as AnimationPlayer
-		if skeleton==null or player==null or skeleton.get_bone_count()!=23:
+		if skeleton==null or player==null or skeleton.get_bone_count()!=(25 if model=="banner" else 23):
 			printerr("LEGION bad skin/player ",model)
 			failed=true
 			actor.free()

@@ -41,7 +41,9 @@ func _initialize() -> void:
 	for i: int in range(3, 7):
 		p.award_run(receipt("clear-%d" % i))
 	check(p.summary().mastery.vulkan.level >= 25 and not p.set_opening_style("vulkan", "crater_seal").ok, "second route needs its original pack as well as mastery")
-	check(p.purchase("draft.ember_ledger").ok and p.set_opening_style("vulkan","crater_seal").ok and p.opening_styles() == {"vulkan":"crater_seal"}, "second loadout replaces first, never stacks with it")
+	var expanded := p.purchase("draft.ember_ledger")
+	check(expanded.new_openings == ["Печать жерла"], "buying a prerequisite announces the already-mastered opening")
+	check(expanded.ok and p.set_opening_style("vulkan","crater_seal").ok and p.opening_styles() == {"vulkan":"crater_seal"}, "second loadout replaces first, never stacks with it")
 	check(p.set_opening_style("vulkan", "").ok and p.opening_styles().is_empty(), "restoring ordinary kit is free and reversible")
 	for h: Dictionary in Catalog.roster(false):
 		var routes := Catalog.mastery_openings(str(h.id))

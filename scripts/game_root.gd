@@ -29,6 +29,8 @@ func _ready() -> void:
 	if is_instance_valid(lan):
 		lan.connect("match_started", _match_started)
 		lan.connect("room_closed", _room_closed)
+		if lan.has_signal("previous_result_received"):
+			lan.connect("previous_result_received", _record_returned_result)
 		if lan.has_signal("lobby_returned"):
 			lan.connect("lobby_returned", _lobby_returned)
 	print("BOSS BROTHERS: project entry loaded")
@@ -190,14 +192,25 @@ func _lobby_returned(_data: Variant = null) -> void:
 	_drop_match()
 	_show_menu()
 
-func _record_result(result: Dictionary) -> void:
-	if not is_instance_valid(lan) or not is_instance_valid(_profile):
+func _record_returned_result(result: Dictionary) -> void:
+	if _quitting or is_instance_valid(active_match) or not is_instance_valid(lan) or int(lan.call("local_seat")) != 1:
 		return
+	var room := str((lan.call("lobby") as Dictionary).get("room_id", ""))
+	if room.is_empty() or not str(result.get("match_id", "")).begins_with(room + ":"):
+		return
+	var reward := _record_result(result)
+	if not reward.is_empty() and is_instance_valid(real_menu) and real_menu.has_method("show_recovered_reward"):
+		real_menu.call("show_recovered_reward", reward, _record_returned_result.bind(result))
+
+
+func _record_result(result: Dictionary) -> Dictionary:
+	if not is_instance_valid(lan) or not is_instance_valid(_profile):
+		return {}
 	var seat := int(lan.call("local_seat"))
 	var members: Dictionary = result.get("players", {})
 	var member: Dictionary = members.get(seat, members.get(str(seat), {}))
 	if seat not in [0, 1] or member.is_empty():
-		return
+		return {}
 	var receipt := {
 		"run_id": String(result.get("run_id", "")),
 		"boss": String(member.get("boss", "")),
@@ -222,11 +235,23 @@ func _record_result(result: Dictionary) -> void:
 			stats[key] = value
 	if not stats.is_empty():
 		receipt["stats"] = stats
+	var teamwork: Dictionary = {}
+	var casts: Variant = result.get("pair_casts")
+	if casts is int or casts is float:
+		teamwork["pair_casts"] = casts # Bounds and integrality are checked in the ledger.
+	# One positive, manual helper record proves a rescue for both seats. Missing
+	# optional fields, automatic returns and downs alone cannot prove one.
+	for row: Dictionary in [member, other]:
+		var helps: Variant = row.get("revives")
+		if (helps is int or helps is float) and is_finite(float(helps)) and helps > 0 and helps <= 9_999_999 and floorf(float(helps)) == float(helps):
+			teamwork["manual_rescue"] = true
+	receipt["teamwork"] = teamwork
 	var local_reward: Dictionary = _profile.call("award_run", receipt)
 	if is_instance_valid(active_match):
 		var player_hud: Variant = active_match.get("hud")
 		if is_instance_valid(player_hud) and player_hud.has_method("set_local_reward"):
 			player_hud.call("set_local_reward", local_reward)
+	return local_reward
 
 func _make_splash() -> void:
 	shell = CanvasLayer.new()

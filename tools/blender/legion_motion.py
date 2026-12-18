@@ -5,6 +5,8 @@ import bpy
 from forge_actions import blend, p, sampled_cycle_end, soft_step, stage
 from forge_rig import PoseRig
 from legion_designs import PROFILES
+from field_specialists import SPECIALISTS, pose_pennon, performance as specialist_performance
+from field_adepts import FIELD_ADEPTS, performance
 
 FPS=30
 CYCLE = {'walk': (.76, .565, .730, .134),
@@ -16,7 +18,7 @@ def stride_scale(key,kind):
     # local stride so pose playback does not race against the authored timing.
     return ({'captain': .85,'king': .67,'archmage': .85,'paladin': .81,'golem': .69} if kind=='walk' else
             {'shieldbearer': .779,'archer': .968,'captain': .716,'king': .473,
-             'archmage': .646,'paladin': .629,'golem': .438}).get(key,1.)
+             'archmage': .646,'paladin': .629,'golem': .438,'banner': .824, 'engineer':.907,'healer': .842,'frost_mage': .787,'fire_mage': .804}).get(key,1.)
 
 
 def nominal_gaits(key):
@@ -40,7 +42,11 @@ def attack(h, t, c):
     is_bow=h.key=='archer'
     shield=h.key=='shieldbearer'
     king=h.key=='king'
-    if h.key=='archmage':
+    if h.key in SPECIALISTS:
+        load,aiming,release=specialist_performance(h)
+    elif h.key in FIELD_ADEPTS:
+        load,aiming,release=performance(h)
+    elif h.key=='archmage':
         load=p(hip=(.01,.047,-.075),chest=(-9,-8,19),head=(5,-5,-16),r=(-.245,-.146,1.427),
                l=(.192,-.344,1.211),ra=(-38,-31,-9),la=(16,24,18),lf=(-.11,0,4),rf=(.08,0,-1),cape=22)
         aiming=p(hip=(.008,.038,-.020),chest=(-16,-9,25),head=(-7,-10,-24),r=(-.271,-.108,1.612),
@@ -110,7 +116,7 @@ def evaluate(r,clip,t,contact_fraction=0.0,sample_stride=1.0):
                'head':(-8 if run else -4,-3*w,(5 if run else 3)*w),'cape':(29 if run else 12)+8*w}
         state.update(shift)
         state['lf']=soft_step(t,span,stance,lift);state['rf']=soft_step(t+.5,span,stance,lift)
-        factor=.63 if h.key in ('shieldbearer','archer','archmage','paladin') else 1
+        factor=.63 if h.key in (*SPECIALISTS,*FIELD_ADEPTS,'shieldbearer','archer','archmage','paladin') else 1
         rx,ry,rz=rest['r'];lx,ly,lz=rest['l']
         state['r']=(rx,ry+.145*w*factor,rz+.073*w)
         state['l']=(lx,ly-.143*w*factor,lz-.045*w)
@@ -156,6 +162,7 @@ def evaluate(r,clip,t,contact_fraction=0.0,sample_stride=1.0):
         c=state['cape']
         r.local('Cape.'+side,(-c,sign*c*.23,sign*c*.09))
         r.hand(side,h.v(state[hand]),state[hand+'a'])
+    pose_pennon(r,clip,t,contact_fraction)
 
 
 def bake_legion(h):
