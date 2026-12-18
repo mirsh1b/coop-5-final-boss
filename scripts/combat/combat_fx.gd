@@ -135,7 +135,10 @@ func play_event(event: Dictionary, slot: int, local_position: Vector3, age: floa
 		"land":
 			_sparks(at + Vector3.UP * 0.12, tone.darkened(0.12), 6, radius * 1.12)
 		"beam":
-			_beam(at, event.get("end", at), tone, float(event.get("width", 0.33)))
+			var wire_preview: bool = event.get("wire_preview",false) and event.get("relic","") == "storm_wire"
+			var remaining: float = _wire_lifetime(float(event.get("duration",0.0)),age) if wire_preview else 0.21
+			if remaining > 0.025:
+				_beam(at, event.get("end", at), tone, float(event.get("width", 0.33)), remaining, wire_preview)
 		"hit", "player_hit":
 			if kind == "player_hit":
 				_notice_player_impact(event, slot, age)
@@ -429,10 +432,22 @@ func _sparks(at: Vector3, tint: Color, count: int, speed: float) -> void:
 			return # The rest of this uniform burst would lose to the same live effects.
 		_spark_batches.add_spark(self, _spark_mesh, m, part, tint, _spark_palette.has(tint), FX_BUDGET)
 
-func _beam(from: Vector3, to: Vector3, tint: Color, width: float) -> void:
+static func _wire_lifetime(requested: float, age: float) -> float:
+	if not is_finite(requested) or not is_finite(age): return 0.0
+	return maxf(0.0,clampf(requested,0.0,1.0)-maxf(0.0,age))
+
+func _beam(from: Vector3, to: Vector3, tint: Color, width: float, lifetime: float=0.21, wire_preview: bool=false) -> void:
 	var length: float = from.distance_to(to)
 	if length < 0.05:
 		return
+	if wire_preview:
+		# Adjacent snapshots may contain both the tail of the old line and the
+		# refresh. One physical tether should never draw twice or eat extra slots.
+		for i: int in range(items.size()-1,-1,-1):
+			var old: Dictionary=items[i]
+			if not old.get("wire_preview",false): continue
+			if is_instance_valid(old.node): old.node.hide()
+			items.remove_at(i); _discard_item(old)
 	var shape := CylinderMesh.new()
 	shape.height = length
 	shape.top_radius = maxf(0.018, width * 0.12)
@@ -441,7 +456,7 @@ func _beam(from: Vector3, to: Vector3, tint: Color, width: float) -> void:
 	var m := _material(tint, 0.93, 1.9)
 	var line := _mesh((from + to) * 0.5, shape, m)
 	line.quaternion = Quaternion(Vector3.UP, (to - from).normalized())
-	_track(line, 0.21, "beam", {"material": m})
+	_track(line, lifetime, "beam", {"material": m, "world_timed":wire_preview,"wire_preview":wire_preview})
 
 func _glyph_beacon(center: Vector3, tint: Color, radius: float, lifetime: float, world_timed: bool = false) -> void:
 	var m := _material(tint, 0.64, 1.16)

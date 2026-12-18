@@ -2,6 +2,7 @@ extends RefCounted
 ## Host-only run coordinator. It neither reads inputs nor opens sockets.
 ## The root forwards only validated seat requests and renders public copies.
 
+const TeamRoute = preload("res://waves/team_route.gd")
 const Waves = preload("res://waves/wave_director.gd")
 const Catalog = preload("res://scripts/progression/boss_catalog.gd")
 const Build = preload("res://scripts/progression/run_build.gd")
@@ -17,6 +18,8 @@ const SEATS: Array[int] = [0, 1]
 const MAX_GOLD := 999_999
 
 var director := Waves.new()
+var team_route := TeamRoute.new()
+var _daily := false
 var draft := Draft.new()
 var mode := "quick"
 var difficulty := 2
@@ -68,6 +71,8 @@ func configure(config: Dictionary, allow_test_practice := false) -> bool:
 				if id is String and owned.has(id) and not safe.has(id) and safe.size() < 2:
 					safe.append(id)
 		unlocked_drafts[seat] = safe
+	team_route = TeamRoute.new()
+	_daily = config.has("challenge_day")
 	mode = choice
 	difficulty = clampi(int(config.get("difficulty", 2)), 1, 4)
 	seed_value = int(config.get("seed", 1))
@@ -121,27 +126,50 @@ func snapshot() -> Dictionary:
 	frame["private_pick_complete"] = {
 		0: bool(_ready_choices.get(0, false)), 1: bool(_ready_choices.get(1, false))
 	}
+	if not team_route.state.is_empty() and director.phase not in ["win", "defeat"]:
+		var left := float(frame.get("seconds_left", 0.0))
+		if _ready_choices.get(0, false) and _ready_choices.get(1, false):
+			left = minf(left, float(frame.get("minimum_break_left", left)))
+		frame["team_choice"] = team_route.snapshot(director.wave_elapsed, left)
 	return frame
+
+func vote_team_choice(seat: int, offer_id: String, choice: String) -> bool:
+	if not _started or _ended or director.phase != "break" or not team_route.vote(seat, offer_id, choice):
+		return false
+	if team_route.state == "accepted" and not director.reserve_charter(team_route.target_wave):
+		team_route.state = "normal" # fail closed without delaying the private draft
+	return true
 
 func advance(delta: float, live_count: int, pair_connected: bool) -> void:
 	if not _started or _ended or not pair_connected:
 		return
 	for event: Dictionary in director.advance(delta, live_count):
 		_handle_lifecycle(event)
+	team_route.tick(director.wave_elapsed)
 
 func _handle_lifecycle(event: Dictionary) -> void:
 	var kind := String(event.get("type", ""))
 	if kind == "wave_started":
+		team_route.begin_wave(int(event.get("wave", 0)))
 		_ready_choices.clear()
+	elif kind == "spawn" and bool(event.get("route_guard", false)):
+		team_route.spawned(event, director.wave_elapsed)
 	elif kind == "wave_cleared":
 		var wave := int(event.get("wave", 0))
+		team_route.finish_wave(wave)
 		team_gold = mini(MAX_GOLD, team_gold + 19 + wave * 3)
 		_evolve(wave)
 	elif kind == "break_started":
+		team_route.open_after(int(event.get("wave", 0)), mode, _daily, run_id)
 		_begin_draft(int(event.get("wave", 0)))
 	elif kind == "break_timeout":
+		team_route.finish_offer()
 		_close_unanswered()
+	elif kind == "break_finished":
+		team_route.finish_offer()
 	elif kind in ["run_won", "run_failed"]:
+		if kind == "run_failed":
+			team_route.stop_on_defeat()
 		_ended = true
 		_finished_victory = kind == "run_won"
 		finished.emit(result())
@@ -179,6 +207,11 @@ func choose(seat: int, offer_id: String, card_id: String) -> bool:
 	offer_changed.emit(seat, draft.offer_for(seat))
 	if bool(_ready_choices.get(0, false)) and bool(_ready_choices.get(1, false)):
 		director.accept_break()
+		# If both cards were chosen after the regular minimum, the ordinary
+		# break is now committed. Don't accept a late ballot in the fraction of
+		# a frame before the director emits break_finished.
+		if team_route.state == "open" and float(director.snapshot().minimum_break_left) <= 0.0:
+			team_route.finish_offer()
 	return true
 
 func _close_unanswered() -> void:
@@ -211,6 +244,10 @@ func record_kill(entity_id: int, seat: int, gold: int) -> bool:
 		payout = floori(earned + 0.000001)
 		_gold_fractions[seat] = maxf(0.0, earned - float(payout))
 	team_gold = mini(MAX_GOLD, team_gold + payout)
+	var earned := team_route.defeated(entity_id, seat, director.wave_elapsed)
+	if earned > 0:
+		team_route.paid = mini(earned, MAX_GOLD - team_gold)
+		team_gold += team_route.paid
 	return true
 
 ## Called only for a completed two-seat cast, never for a key press, an armed
@@ -233,9 +270,13 @@ func result() -> Dictionary:
 		row.merge(players.get(seat, {}), false)
 		row["hero"] = str(row.get("boss", "vulkan"))
 		records[seat] = row
-	return {
+	var result_data := {
 		"run_id": run_id, "mode": mode, "victory": _finished_victory,
 		"waves": int(clock.get("completed_waves", 0)), "completed_waves": int(clock.get("completed_waves", 0)),
 		"active_seconds": float(clock.get("active_elapsed", 0.0)), "difficulty": difficulty,
 		"team_gold": team_gold, "pair_casts": _pair_casts, "players": records, "stats": records.duplicate(true),
 	}
+	if _ended:
+		var receipt := team_route.final_receipt()
+		if not receipt.is_empty(): result_data["team_route_receipt"] = receipt
+	return result_data

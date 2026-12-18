@@ -7,11 +7,12 @@ import concurrent.futures
 import os
 import re
 import shutil
-import subprocess
 import sys
 import tempfile
 import time
 from pathlib import Path
+
+from native_check_process import run_native_check
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -24,7 +25,8 @@ STRICT = {
 }
 PEERS = ['test_lan_enet', 'test_daily_enet', 'test_ui_shell', 'test_entry_battle', 'test_endless_entry',
          'test_profile_receipt_entry', 'test_lan_resume_choice', 'test_rally_entry', 'test_coop_checkpoints',
-         'test_mastery_opening_entry', 'test_late_result_entry', 'test_sun_palace_entry', 'test_frame_stall_entry', 'test_rescue_guidance_entry', 'test_frame_backlog_entry', 'test_frame_stall_pose_entry']
+         'test_mastery_opening_entry', 'test_late_result_entry', 'test_sun_palace_entry', 'test_frame_stall_entry', 'test_rescue_guidance_entry', 'test_frame_backlog_entry', 'test_frame_stall_pose_entry', 'test_team_route_entry',
+         'test_team_route_ui', 'test_duet_relic_entry', 'test_frost_pass_entry']
 ERROR = re.compile(r'^\s*ERROR:|^SCRIPT ERROR|\bParse Error\b|\bSMOKE FAIL\b|Traceback \(most recent call last\)|ObjectDB instances.*leaked|resources still in use', re.M)
 
 
@@ -64,11 +66,9 @@ def run():
                    'XDG_CONFIG_HOME': str(home / 'config'), 'BB_LAN_PORT': '0', 'LAN_TEST_PORT': '0',
                    'GODOT_SILENCE_ROOT_WARNING': '1', 'BB_REQUIRE_AUDIO': '1', 'BB_TEST_COMFORT': '1', 'BB_EXPECT_SHOP': '1'}
             started = time.monotonic()
-            with log.open('wb') as out:
-                try:
-                    code = subprocess.run(command, cwd=ROOT, env=env, stdout=out, stderr=subprocess.STDOUT, timeout=timeout).returncode
-                except subprocess.TimeoutExpired:
-                    code = 124
+            code, stopped = run_native_check(command, cwd=ROOT, env=env, log=log, timeout=timeout)
+            if stopped:
+                print(f'{name}: {stopped}; only this test process group was stopped.', flush=True)
             output = log.read_text(encoding='utf-8', errors='replace')
             ok = code == 0 and not ERROR.search(output)
             print(f'{"PASS" if ok else "FAIL"} {name} ({time.monotonic()-started:.1f}s)', flush=True)
@@ -79,7 +79,8 @@ def run():
             return 1
         def test(name):
             if name in PEERS:
-                return check(name, [sys.executable, '-u', str(TESTS / (name + '.py'))], 260)
+                extra = ['--recap-ui'] if name == 'test_team_route_entry' else []
+                return check(name, [sys.executable, '-u', str(TESTS / (name + '.py')), *extra], 260)
             cadence = '--max-fps' if name == 'boss_audio_smoke' else '--fixed-fps'
             args2 = [args.godot, '--headless', '--path', str(ROOT), cadence, '60', '--script', f'res://tests/{name}.gd']
             if name in STRICT:

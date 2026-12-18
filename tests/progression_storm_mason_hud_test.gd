@@ -26,9 +26,15 @@ func _go() -> void:
 	for row: Dictionary in CASES:
 		var build: Build = Build.new(row.boss)
 		var draft: Draft = Draft.new()
-		draft.configure(1451, "compact-" + str(row.boss))
-		var offer: Dictionary = draft.open_offer(0, 2, build, ["draft.storm_mason"])
-		var views: Array = offer.get("cards", []).filter(func(card: Dictionary) -> bool: return str(card.id) == str(row.id))
+		var offer: Dictionary = {}
+		var views: Array = []
+		# The book's earned slot can now contain either branch. Find a natural
+		# board for the spell whose exact real three-pulse UI is under test.
+		for sample: int in range(1451,1483):
+			draft.configure(sample,"compact-" + str(row.boss))
+			offer = draft.open_offer(0,2,build,["draft.storm_mason"])
+			views = offer.get("cards",[]).filter(func(card: Dictionary) -> bool: return str(card.id)==str(row.id))
+			if views.size()==1: break
 		if views.size() != 1:
 			_check(false, "exact earned card resolves in public offer")
 			continue

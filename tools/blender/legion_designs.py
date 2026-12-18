@@ -7,12 +7,15 @@ from mathutils import Vector
 
 from forge_geometry import mat, mix, weight
 from forge_rig import Humanoid
+from court_marshals import KEY as COURT, PAINT as COURT_PAINT, add_props as court_props, costume as court_costume
+from sky_vanguard import HERO as SKY, PAINT as SKY_PAINT, add_vanes, costume as sky_costume
 from celestial_duet import DUET, DYES, costume as duet_costume
 from field_specialists import SPECIALISTS, FIELD_PAINT, add_pennon_bones, costume as specialist_costume
 from field_adepts import FIELD_ADEPTS, costume as field_costume
 
 # Exact model size, locomotion and cue timings copied from the gameplay catalogue.
 PROFILES = {
+    COURT: (2.44,4.15,1.08), SKY: (2.79,4.25,1.29),
     'twins': (2.45,4.88,1.05), 'twins_moon': (2.45,4.88,1.05),
     'banner': (1.92, 3.82, .91), 'engineer': (1.69, 3.66, 1.12),
     'swordsman': (1.78, 4.40, .64),
@@ -27,7 +30,7 @@ PROFILES = {
 }
 
 SCHEMES = {
-    **FIELD_PAINT, **DYES,
+    **FIELD_PAINT, **DYES, SKY: SKY_PAINT, COURT: COURT_PAINT,
     # Dark fabric, cloth facets, metal, crest, shadow on crest, trim, ornament.
     'swordsman': ('322937', '655368', 'aaa6ad', 'b04039', '652c35', 'ceac76', 'f2ab69'),
     'shieldbearer': ('1c2b40', '344a60', '90abc4', '365986', '273d69', 'c1c2ae', '70cfff'),
@@ -69,6 +72,8 @@ class Legionnaire(Humanoid):
             self.add(j('Cape'), v(.20, .178, 1.38), v(.253, .275, .78), 'Chest')
 
         add_pennon_bones(self)
+        add_vanes(self)
+        court_props(self)
 
     def v(self, xyz):
         x, y, z = xyz
@@ -80,12 +85,15 @@ class Legionnaire(Humanoid):
 
 def palette(key):
     cloth, cloth2, metal, crest, crest2, trim, gold = SCHEMES[key]
-    return [mat('cloth', cloth, .06, .92), mat('cloth_high', cloth2, .02, .83),
+    colors = [mat('cloth', cloth, .06, .92), mat('cloth_high', cloth2, .02, .83),
             mat('dark_metal', '3c4457', .49, .48), mat('metal', metal, .51, .43),
             mat('edge', 'd9dfe1', .53, .44), mat('crest', crest, .12, .70),
             mat('crest_dark', crest2, .14, .76), mat('trim', trim, .47, .47),
             mat('glyph', gold, .22, .44, .44), mat('void', '1c2030', .10, .68),
             mat('face', 'c59f78', .0, .75), mat('wood', '57443b', .12, .71)]
+    if key==COURT:
+        colors.extend([mat('blue','42668c'),mat('heat','ef7943'),mat('ice','77d9e3'),mat('moss','569477')])
+    return colors
 
 
 def curve(f, h, points, radii, material, bone, n=6):
@@ -285,6 +293,12 @@ def equipment(f,h,key):
 
 
 def forge_actor(f,h,key):
+    if key == COURT:
+        court_costume(f,h)
+        return
+    if key == SKY:
+        sky_costume(f,h)
+        return
     if key in DUET:
         duet_costume(f,h)
         return

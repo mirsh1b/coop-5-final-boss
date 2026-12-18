@@ -101,6 +101,17 @@ def run():
                  ('ready', 'test_ui_ready_room', ['--pack', pack], False),
                  ('mastery', 'test_mastery_opening_entry', ['--pack', pack, '--godot', godot, '--teamwork', '--lobby-rematch',
                                     '--roster-rematch', '--opening-difficulty', 4], False)]
+        # Separate receipts preserve the distinction between an ordinary run,
+        # dissent, earned consent/return, and an expired optional objective.
+        for route in ('default', 'split', 'agree', 'lapse'):
+            cases.append(('team_' + route, 'test_team_route_entry',
+                          ['--pack', pack, '--godot', godot, '--case', route, '--recap-ui'], False))
+        cases.extend([
+            ('team_menu', 'test_team_route_ui', ['--pack', pack, '--godot', godot], False),
+            ('paid_relic', 'test_duet_relic_entry', ['--pack', pack, '--godot', godot], False),
+            ('frost_pass', 'test_frost_pass_entry', ['--pack', pack, '--host-fps', args.host_fps,
+                                                     '--guest-fps', args.guest_fps], False),
+        ])
         arena_source = (TESTS / 'test_sun_palace_entry.py').read_text(encoding='utf-8')
         for arena in ('sun_palace', 'sky_terrace', 'astral_borough'):
             if repr(arena) in arena_source:

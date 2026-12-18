@@ -21,6 +21,7 @@ const DYES := {
 	&"gate_jewel": Color("bce4eb"),
 }
 const LANDMARK_DIRECTORY := "res://assets/models/arena/frostkeep/"
+const PressurePass = preload("res://arena/frost_pressure_pass.gd")
 const SnowWind = preload("res://arena/frost_weather.gd")
 var _snow: CPUParticles3D
 var _ambient_enabled := true
@@ -32,6 +33,32 @@ func arena_id() -> String:
 
 func _prop_layout() -> Array:
 	return FROST_LAYOUT
+
+
+# Keep the fourteen original objects and every workshop/start at their historical
+# coordinates; the optional shortcut occupies a previously empty side district.
+func _make_props() -> void:
+	super._make_props()
+	var cut := PressurePass.new()
+	cut.setup(PressurePass.ID,"bluefall_curtain",PressurePass.CENTRE,_authority)
+	cut.name="Prop%d"%PressurePass.ID
+	cut.rotation.y=PressurePass.YAW
+	cut.set_presentation_enabled(_ambient_enabled)
+	cut.broke.connect(func(id: int, point: Vector3, kind: String) -> void: prop_broken.emit(id,point,kind))
+	get_node("Breakables").add_child(cut)
+	_props[PressurePass.ID]=cut
+
+func damage_at(point: Vector3, radius: float, amount: float) -> Array[int]:
+	var changed: Array[int]=[]
+	if not _authority or not point.is_finite() or not is_finite(radius) or not is_finite(amount) or radius<=0.0 or amount<=0.0: return changed
+	var ground:=Vector3(point.x,0.0,point.z)
+	var reach:=minf(radius,16.0)
+	for id in _props:
+		var piece: Variant=_props[id]
+		if piece.broken: continue
+		var touches: bool=piece.extra_terrain_hit_region(point,reach) if int(id)==PressurePass.ID else (piece.position as Vector3).distance_squared_to(ground)<=pow(reach+.36,2)
+		if touches and piece.receive_terrain_hit(amount,point): changed.append(int(id))
+	return changed
 
 
 func _tone(feature: StringName, fallback: Color) -> Color:
@@ -53,6 +80,8 @@ func _battle_theme(milestone: int) -> Dictionary:
 func set_ambient_effects(enabled: bool) -> void:
 	# Preferences may be applied before the arena is attached to the match.
 	_ambient_enabled = enabled
+	var cut: Variant=_props.get(PressurePass.ID)
+	if is_instance_valid(cut): cut.set_presentation_enabled(enabled)
 	if is_instance_valid(_snow):
 		_snow.call("set_effects_enabled", enabled)
 

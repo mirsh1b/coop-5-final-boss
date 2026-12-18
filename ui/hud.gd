@@ -6,6 +6,7 @@ signal local_preference_requested(key: String, value: Variant)
 const DuoStanceHints = preload("res://scripts/combat/duo_stances.gd")
 const Recovery := preload("res://scripts/combat/recovery_rules.gd")
 const UiSkin := preload("res://ui/skin.gd")
+const TeamRoute := preload("res://ui/team_choice_panel.gd")
 const Emblem := preload("res://ui/emblem.gd")
 const CATALOG_PATH := "res://scripts/progression/boss_catalog.gd"
 const GUIDE_PATH := "user://boss_controls_guide.cfg"
@@ -64,6 +65,12 @@ var _reticle: Control
 var _combo_line: Label
 var _modal_note: Label
 var _draft_shop_button: Button
+var _route_banner: Label
+var _route_link: Button
+var _route_view: TeamRoute
+var _route_card: Dictionary = {}
+var _route_pending: Dictionary = {}
+var _route_note := ""
 var _hero_widgets: Array[Dictionary] = []
 var _skills: Dictionary = {}
 var _catalog: Script
@@ -171,6 +178,9 @@ func start_match(config: Dictionary) -> void:
 	_stats_widgets.clear()
 	_model = {}
 	_draft_cursor.clear()
+	_route_card.clear()
+	_route_pending.clear()
+	_route_note = ""
 	_waves = {}
 	_economy = {}
 	_combat = {}
@@ -191,6 +201,9 @@ func start_match(config: Dictionary) -> void:
 
 
 func _closed() -> void:
+	_route_card.clear()
+	_route_pending.clear()
+	_route_note = ""
 	_draft = {}
 	_result = {}
 	_config = {}
@@ -207,6 +220,7 @@ func apply_snapshot(snapshot: Dictionary) -> void:
 	_combat = battle if battle is Dictionary else snapshot
 	var timeline: Variant = snapshot.get("waves", snapshot.get("wave_state", snapshot.get("wave", snapshot)))
 	_waves = timeline if timeline is Dictionary else snapshot
+	_read_team_route(_waves.get("team_choice", {}))
 	var treasury: Variant = snapshot.get("economy", snapshot)
 	_economy = treasury if treasury is Dictionary else snapshot
 	if not _shop_pending.is_empty():
@@ -251,7 +265,7 @@ func show_offer(offer: Dictionary) -> void:
 	if not _draft.is_empty() and not _chosen_panel.is_empty() and _chosen_panel != "leave":
 		# A genuinely new private choice takes priority. A retransmission of the
 		# same choice must not tear down the shop the player deliberately opened.
-		if _chosen_panel != "build" or different_offer:
+		if _chosen_panel not in ["build", "route"] or different_offer:
 			_chosen_panel = ""
 	_refresh_modal()
 
@@ -268,6 +282,12 @@ func show_result(result: Dictionary) -> void:
 		return
 	_result = result
 	_draft = {}
+	# No world frames are accepted after a terminal result. Retire the last
+	# live objective/pending vote now, not on a next snapshot that never comes.
+	_route_card.clear()
+	_route_pending.clear()
+	_route_note = ""
+	_sync_route_widgets()
 	_chosen_panel = ""
 	_combo_until = 0
 	_combo_line.hide()
@@ -372,6 +392,11 @@ func _create_ui() -> void:
 	right.add_child(_boosts)
 	right.add_child(_power)
 	right.add_child(_build_hint)
+	_route_banner = UiSkin.label("", 13, UiSkin.GOLD, true)
+	_route_banner.name = "TeamRouteStatus"
+	_route_banner.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
+	_route_banner.hide()
+	right.add_child(_route_banner)
 	var treasury := UiSkin.card(right, Color("#181528e6"), Color("#7c6259"), 8, 2)
 	treasury.set_anchors_and_offsets_preset(Control.PRESET_TOP_RIGHT)
 	treasury.offset_top = 108
@@ -673,6 +698,7 @@ func _draw_readings() -> void:
 		_update_stats_widgets()
 	_build_hint.text = "B · Постройки" if _construction_available() else ""
 	_build_hint.visible = not _build_hint.text.is_empty()
+	_sync_route_widgets()
 	if _offline:
 		_network.text = "Напарник потерял связь" if Lan.is_host() else _connection_detail
 	elif not Lan.world_pair_ready():
@@ -776,6 +802,10 @@ func _process(delta: float) -> void:
 		hero.bar.value = lerpf(float(hero.bar.value), float(hero.target), a)
 	for label: Dictionary in _skills.values():
 		label.bar.value = lerpf(float(label.bar.value), float(label.target), a)
+	if not _route_pending.is_empty() and Time.get_ticks_msec() >= int(_route_pending.get("until", 0)):
+		_route_pending.clear()
+		_route_note = "Подтверждения пока нет. Если голос не появился, можно повторить."
+		_sync_route_widgets()
 	if not _shop_pending.is_empty() and Time.get_ticks_msec() >= int(_shop_pending.get("expiry", 0)):
 		_shop_pending = {}
 		_refresh_modal()
@@ -783,6 +813,82 @@ func _process(delta: float) -> void:
 		_combo_line.hide()
 		_combo_until = 0
 	_update_note()
+
+
+func _read_team_route(value: Variant) -> void:
+	if value is Dictionary and value.is_empty() and _route_card.is_empty() and _route_pending.is_empty(): return
+	var before: String = str(_route_card.get("id", ""))
+	_route_card = TeamRoute.read(value)
+	if not _route_card.is_empty():
+		var wave := int(_waves.get("wave", 0))
+		var at_break := str(_waves.get("phase", "")) in ["break", "draft", "intermission"]
+		var ballot: bool = _route_card.state in ["open", "normal"] or (_route_card.state == "accepted" and at_break)
+		# A complete but delayed ballot cannot become actionable on a later
+		# break just because it still has a plausible ID and two empty seats.
+		if (ballot and (not at_break or int(_route_card.target_wave) != wave + 1)) or (not ballot and int(_route_card.target_wave) != wave):
+			_route_card = {}
+	if _route_card.is_empty() or _route_card.id != before or _route_card.state != "open" or not str(_route_card.votes[_local_seat]).is_empty():
+		_route_pending.clear()
+		_route_note = ""
+
+
+func _route_break() -> bool:
+	return _active and _result.is_empty() and not _route_card.is_empty() and str(_waves.get("phase", "")) in ["break", "draft", "intermission"] and str(_route_card.state) in ["open", "normal", "accepted"]
+
+
+func _route_connected() -> bool:
+	return not _offline and not _local_sync_wait and not bool(_model.get("state_sync_wait", false)) and bool(_model.get("world_pair_ready", true)) and float(_model.get("rejoin_seconds", 0.0)) <= 0.0
+
+
+func _open_team_route() -> void:
+	if _route_break() and not _offline and _showing_modal in ["", "draft"]: _set_panel("route")
+
+
+func _team_route_panel() -> void:
+	_route_view = TeamRoute.new()
+	_route_view.build(_route_card, _vote_team_route, _set_panel.bind(""))
+	_panel.add_child(_route_view)
+
+
+func _vote_team_route(id: String, option: String, origin: int) -> void:
+	# A saved signal from an old screen or break cannot cast on a newer one.
+	if not _route_break() or not _route_connected() or _showing_modal != "route" or not is_instance_valid(_route_view) or _route_view.get_instance_id() != origin or not _route_view.is_visible_in_tree() or id != _route_card.id or _route_card.state != "open" or option not in ["normal", "risk"] or not str(_route_card.votes[_local_seat]).is_empty() or not _route_pending.is_empty(): return
+	_route_note = ""
+	_route_pending = {"id":id, "option":option, "until":Time.get_ticks_msec() + 2300}
+	if not _send_team_route_action(id, option):
+		_route_pending.clear()
+		_route_note = "Голос не отправлен. Проверьте связь; обычный путь остаётся доступен."
+	_sync_route_widgets()
+
+
+func _send_team_route_action(id: String, option: String) -> bool:
+	return Lan.submit_action("team_choice", {"id":id, "choice":option})
+
+
+func _sync_route_widgets() -> void:
+	if is_instance_valid(_route_banner):
+		var banner := ""
+		if not _route_card.is_empty():
+			banner = "M · Маршрут вдвоём" if _route_card.state == "open" and _route_break() else TeamRoute.compact(_route_card, _local_seat)
+			if _route_card.state == "active" and not _route_connected(): banner += " · на паузе"
+		if _route_banner.text != banner: _route_banner.text = banner
+		_route_banner.visible = not banner.is_empty()
+	if is_instance_valid(_route_link) and _route_link.is_inside_tree():
+		_route_link.visible = _route_break()
+		if _route_link.visible:
+			var summary := TeamRoute.ballot_label(_route_card, _local_seat)
+			if _route_link.text != summary: _route_link.text = summary
+			_route_link.tooltip_text = "Посмотреть оба голоса отдельно от ваших личных карт."
+			_route_link.accessibility_description = _route_link.tooltip_text
+	if is_instance_valid(_route_view) and _route_view.is_inside_tree() and not _route_card.is_empty():
+		var names: Array[String] = []
+		for seat in [0, 1]:
+			var who: Dictionary = _state(seat)
+			names.append(str(who.get("nickname", who.get("nick", ""))).left(24))
+		var vote_seconds := float(_route_card.seconds_left)
+		var ordinary_seconds := float(_waves.get("seconds_left", -1.0))
+		if ordinary_seconds >= 0.0: vote_seconds = minf(vote_seconds, ordinary_seconds)
+		_route_view.show_state(_route_card, _local_seat, names, _route_connected(), str(_route_pending.get("option", "")), _route_note, vote_seconds)
 
 
 func _construction_available() -> bool:
@@ -803,6 +909,9 @@ func _panel_name() -> String:
 		return "leave"
 	if _offline:
 		return "lost"
+	if _chosen_panel == "route":
+		if _route_break(): return "route"
+		_chosen_panel = "" # Combat never waits for someone to close a vote panel.
 	if _chosen_panel == "build":
 		if _construction_available():
 			return "build"
@@ -820,6 +929,8 @@ func _refresh_modal() -> void:
 	match next:
 		"draft":
 			identity += str(_draft.get("offer_id", "")) + _pending_pick + _last_pick
+		"route":
+			identity += str(_route_card.get("id", "")) # Votes refresh in place, not via a destructive rebuild.
 		"lost":
 			identity += _connection_code
 		"result":
@@ -835,7 +946,7 @@ func _refresh_modal() -> void:
 	_drawn_offer_id = str(_draft.get("offer_id", "")) if next == "draft" else ""
 	var rebuild_focus := previous == next and next in ["build", "result"]
 	var focus_key := ""
-	if previous == "build" and next == "draft" and not _draft_cursor.is_empty() and _draft_cursor.get("offer") == _draft.get("offer_id") and _pending_pick.is_empty() and _last_pick.is_empty():
+	if previous in ["build", "route"] and next == "draft" and not _draft_cursor.is_empty() and _draft_cursor.get("offer") == _draft.get("offer_id") and _pending_pick.is_empty() and _last_pick.is_empty():
 		# B visits the shared shop, but it does not consume your own offer. Restore
 		# only a card from this exact private offer, never a lookalike in a new draft.
 		focus_key = "draft:" + str(_draft_cursor.card)
@@ -865,6 +976,8 @@ func _refresh_modal() -> void:
 		child.queue_free()
 	_modal_note = null
 	_draft_shop_button = null
+	_route_link = null
+	_route_view = null
 	_stats_widgets.clear()
 	if not blocks:
 		return
@@ -872,6 +985,7 @@ func _refresh_modal() -> void:
 	match next:
 		"stats": _stats_panel()
 		"draft": _draft_panel()
+		"route": _team_route_panel()
 		"lost": _lost_panel()
 		"result": _result_panel()
 		"build": _build_panel()
@@ -879,7 +993,8 @@ func _refresh_modal() -> void:
 		"controls": _control_panel()
 		"comfort": _comfort_panel()
 		_: _pause_panel()
-	if previous != next or rebuild_focus or new_visible_offer:
+	_sync_route_widgets()
+	if previous != next or rebuild_focus or new_visible_offer or next == "route":
 		_focus_dialog.call_deferred(focus_key)
 
 
@@ -891,6 +1006,7 @@ func _focus_dialog(focus_key: String = "") -> void:
 		return
 	var first: Button
 	var safe_return: Button
+	var route_fallback: Button
 	for node: Node in _panel.find_children("*", "Button", true, false):
 		var button := node as Button
 		if not button or not button.is_visible_in_tree() or button.disabled:
@@ -899,6 +1015,9 @@ func _focus_dialog(focus_key: String = "") -> void:
 		if not focus_key.is_empty() and key == focus_key:
 			button.grab_focus()
 			return
+		if key == "route:open" and _showing_modal == "draft":
+			route_fallback = button
+			continue # A fresh private offer always starts on a card, never a team decision.
 		if key == "shop:return":
 			safe_return = button
 		if not first and key != "result:earned":
@@ -909,6 +1028,8 @@ func _focus_dialog(focus_key: String = "") -> void:
 		safe_return.grab_focus()
 	elif first:
 		first.grab_focus()
+	elif route_fallback:
+		route_fallback.grab_focus()
 
 
 func _panel_heading(kicker: String, title: String, subtitle: String) -> void:
@@ -919,6 +1040,13 @@ func _panel_heading(kicker: String, title: String, subtitle: String) -> void:
 
 func _draft_panel() -> void:
 	_panel_heading("ДАР ПОСЛЕ ВОЛНЫ", "Выберите одно улучшение", "Выбор личный: нажмите 1–3, в том числе на цифровом блоке, или выберите мышью. Если время истечёт, игра назначит карту по умолчанию.")
+	_route_link = UiSkin.button("Маршрут вдвоём [M]", _open_team_route)
+	_route_link.name = "TeamRouteLink"
+	_route_link.set_meta(FOCUS_KEY, "route:open")
+	_route_link.custom_minimum_size.y = 36
+	_route_link.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_route_link.visible = _route_break()
+	_panel.add_child(_route_link)
 	if not _last_pick.is_empty():
 		var selected := str(_last_pick)
 		for card: Dictionary in _draft.get("cards", []):
@@ -1208,14 +1336,17 @@ func _visible_relics() -> Array[Dictionary]:
 	var claims: Variant = _local_build.get("relics", [])
 	if not _catalog or not claims is Array:
 		return selected
-	for value: Variant in claims.slice(0, 5):
+	for value: Variant in claims.slice(0, 8):
 		if not value is String:
 			continue
 		var id := String(value).trim_prefix("relic.")
 		if not _relic_labels.has(id):
 			var catalogue: Dictionary = _catalog.get_relic(id) if _catalog.has_method("get_relic") else {}
 			var upgrade: Dictionary = _catalog.get_upgrade("relic." + id)
-			var title := str(upgrade.get("name", ""))
+			# Pack cards have their own upgrade IDs, not necessarily relic.<effect>.
+			# Prefer the effect's explicit title; legacy effects use the old upgrade label.
+			var title := str(catalogue.get("name", "")).strip_edges()
+			if title.is_empty(): title = str(upgrade.get("name", ""))
 			_relic_labels[id] = {"name": title, "summary": str(catalogue.get("summary", upgrade.get("description", "")))} if not title.is_empty() else {}
 		if not _relic_labels[id].is_empty():
 			selected.append(_relic_labels[id])
@@ -1298,6 +1429,15 @@ func _result_panel() -> void:
 	else:
 		_panel.add_child(UiSkin.label("Можно остаться в комнате и дождаться ведущего.", 15, UiSkin.DIM, true))
 	row.add_child(UiSkin.button("В главное меню", func() -> void: Lan.leave(false)))
+	# Informational only: action focus, private receipts and ordinary results
+	# stay where they were. A returning player can trust the terminal record
+	# even if they missed the objective's last world snapshot.
+	var route_receipt := TeamRoute.result_caption(_result.get("team_route_receipt")) if day.is_empty() else ""
+	if not route_receipt.is_empty():
+		var recap := UiSkin.label(route_receipt, 14, UiSkin.PAPER, true)
+		recap.name = "TeamRouteRecap"
+		recap.focus_mode = Control.FOCUS_NONE
+		_panel.add_child(recap)
 	# Keep the earned total and actionable next reward in view even when keyboard focus
 	# follows these actions. The shared statistics remain in the same scrollable pane.
 	_stats_table(players)
@@ -1405,6 +1545,9 @@ func _input(event: InputEvent) -> void:
 		if code in [KEY_KP_1, KEY_KP_2, KEY_KP_3] and event.keycode not in [0, KEY_KP_1, KEY_KP_2, KEY_KP_3, KEY_1, KEY_2, KEY_3]:
 			return # With Num Lock off the keypad can be a navigation key.
 		_choose_card(code - KEY_KP_1 if code >= KEY_KP_1 else code - KEY_1)
+	elif code == KEY_M and not (event.ctrl_pressed or event.alt_pressed or event.meta_pressed or event.shift_pressed) and _showing_modal in ["", "draft", "route"] and _route_break():
+		if _showing_modal == "route": _set_panel("")
+		else: _open_team_route()
 	elif code == KEY_ESCAPE:
 		if _showing_modal in ["lost", "result", "draft"]:
 			return

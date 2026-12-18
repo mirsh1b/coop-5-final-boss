@@ -24,6 +24,11 @@ class Target extends Node3D:
 		return true
 
 class RelicHooks extends RefCounted:
+	# This isolated observer implements the same positive-direct-contact and
+	# suspend protocol as the actual BattleRelics, without installing effects.
+	var tracks_duet_hits := true
+	var direct_targets: Dictionary = {}
+	var interruptions := 0
 	var ticks: int = 0
 	var seats: Array[int] = []
 	var sources: Array[String] = []
@@ -31,6 +36,13 @@ class RelicHooks extends RefCounted:
 		ticks = 0
 		seats.clear()
 		sources.clear()
+		direct_targets.clear()
+		interruptions = 0
+	func direct_hit(_world: Node3D, _seat: int, enemy: Node3D, _at: Vector3) -> void:
+		var id := enemy.get_instance_id()
+		direct_targets[id] = int(direct_targets.get(id,0))+1
+	func interrupt_duets() -> void:
+		interruptions += 1
 	func set_build(seat: int, _stats: Dictionary) -> void:
 		seats.append(seat)
 	func step(_world: Node3D, _dt: float) -> void:
@@ -218,13 +230,18 @@ func _run() -> void:
 	var sacrificed := _target(from + Vector3(1.7,0,0), 20.0)
 	host._relic_pull(from, 5.0, 4.0)
 	_check(sacrificed.impulse_origin.x > sacrificed.global_position.x, "pull pushes toward the well but never through a wall")
+	var victim := sacrificed.get_instance_id()
 	_check(float(host._hit_enemy(sacrificed, 0, from, 5.0, 0.0, "", "fire")) > 0.0 and sacrificed.status == "slow", "actual eligible hits consult on-hit relic modifiers")
+	_check(int(relics.direct_targets.get(victim,0)) == 1, "one real positive direct hit reaches the observer")
 	host._relic_burst(0.03, 0, sacrificed.global_position, 2.5, 38.0, "burn", "fire", 2.0, "relic")
 	await _frames(5)
 	_check(not sacrificed.is_alive() and relics.sources == ["relic"], "lethal relic splash has explicit nonrecursive source")
+	_check(int(relics.direct_targets.get(victim,0)) == 1, "secondary damage does not count as another direct contact")
 	_check(relics.ticks > 0, "integrated combat ticks relic effects")
 	var live_ticks: int = relics.ticks
+	var cuts: int = relics.interruptions
 	host.set_active(false)
+	_check(relics.interruptions == cuts+1,"pausing interrupts pending cooperative contacts before combat resumes")
 	await _frames(9)
 	_check(relics.ticks == live_ticks, "leaving battle pauses the relic cooldown")
 	host.set_active(true)

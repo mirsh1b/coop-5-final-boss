@@ -220,3 +220,17 @@ its eighth clip settles on one knee instead of playing its death. Paired
 defeat switches to a separate, final pose. Rebuild them with
 `build_legion.py -- --enemies twins,twins_moon`. The two sculpted props,
 costumes, masks and performances are original geometry and animation.
+
+### Sky vanguard major rig
+The storm-catcher has a weighted wind dial, a beaked mask, three nested breastplates and two hinged four-feather back panels. Three windup/contact/recoil clips are sampled against the host's *existing* attack progress. Each newly observed health threshold also has a short, interruptible hand-and-mantle gesture. Joining an existing phase only applies the correct armor; it does not replay the gesture. Its phase silhouette persists while moving or idle: both panels folded, one panel deployed, then both. It reuses the real warning shape, collider, damage, release event and recovery timer; no impact event is emitted by the animation.
+
+Rebuild and audit the original GLB with `build_legion.py -- --enemies dragon_slayer` and `python3 tools/blender/check_legion.py assets/models/enemies/dragon_slayer.glb`. The external/native `tests/sky_vanguard_rig_smoke.gd` drives all three real authoritative casts alongside a replica, including held and duplicate snapshots.
+
+### Court marshal roles
+The four existing encounter slots share one 27-joint uniform and 2,136-triangle, two-surface mesh rather than four copies. The original implements have independent weighted pivots: tower shield, suspended censer, three-point prism and a split standard. Unused geometry nests inside the opaque hand; slot selection never alters the collider or AI. Four separate looping neutral stances make the jobs legible even before the warning: shield up, brazier low, prism across the coat, standard at the flank. Four original cast preparations follow the host clock; the standard has a fifth, separate hostile command. A support standard rises above the head, while its hostile line points toward the threat. The shape/damage/status, ward and actual hit still belong to ordinary host combat.
+
+Regenerate with `build_legion.py -- --enemies general`; verify in an imported game with `tests/court_roles_rig_smoke.gd`, which exercises all five real host actions with paused/returning guests.
+
+The two checked-in editable Blender files live under `assets/source/enemy_rigs/`. Godot ignores that directory, and the player export excludes it. Verify the actual saved rigs without allowing Python autorun using `blender -b --disable-autoexec --python-exit-code 2 -P tools/blender/check_major_editables.py -- assets/source/enemy_rigs`.
+
+For either of the two major rigs, `--source /path/outside/repo` produces an editable, compressed `.blend` with its named actions and an artist-only viewport selector on the selected armature: **Object Properties → Custom Properties → review_phase** (1–3) or **review_slot** (1–4). The selectors use simple local Blender drivers and require no addon or script autorun. They are installed only after the GLB has been exported; they never become game scripts, extra animation tracks, colliders or VFX. The studio `--preview` command uses those same controls.

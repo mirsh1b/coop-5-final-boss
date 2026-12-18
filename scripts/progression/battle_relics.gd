@@ -3,16 +3,27 @@ extends RefCounted
 ## One host-authoritative instance per combat world. No wall clock, packets, profile or extra nodes.
 
 const Catalog = preload("res://scripts/progression/boss_catalog.gd")
+const DuetRelics = preload("res://scripts/progression/duet_relics.gd")
 const SRC := "relic"
 const SKIP_SCAN := 0.45
 const CLUSTER_SAMPLES := 10
 const SUPPORTED := ["hit_status", "kill_burst", "kill_growth", "timed_pull", "timed_meteor"]
 var _seats: Array[Dictionary] = [{}, {}]
 var _combat_time: float = 0.0
+var _duet := DuetRelics.new()
+var tracks_duet_hits := false
 
 func reset() -> void:
 	_seats = [{}, {}]
 	_combat_time = 0.0
+	_duet.reset()
+	tracks_duet_hits = false
+
+func interrupt_duets() -> void:
+	_duet.interrupt()
+
+func direct_hit(world: Node3D, seat: int, enemy: Node3D, point: Vector3) -> void:
+	_duet.direct_hit(world,seat,enemy,point,_combat_time)
 
 func set_build(seat: int, stats: Dictionary) -> void:
 	if not seat in [0, 1]:
@@ -20,10 +31,12 @@ func set_build(seat: int, stats: Dictionary) -> void:
 	var claims: Variant = stats.get("relics", [])
 	if not claims is Array:
 		return
+	_duet.set_seat(seat,claims)
+	tracks_duet_hits = _duet.tracks_hits
 	var existing: Dictionary = _seats[seat]
 	var live: Dictionary = {}
 	for option: Variant in claims:
-		if not option is String or live.has(option):
+		if not option is String or live.has(option) or option in DuetRelics.IDS:
 			continue
 		var id: String = str(option)
 		if existing.has(id):
@@ -55,6 +68,7 @@ func step(world: Node3D, dt: float) -> void:
 		return
 	var slice: float = minf(dt, 0.25)
 	_combat_time += slice
+	if _duet.tracks_line: _duet.tick(world,_combat_time)
 	for seat: int in [0, 1]:
 		if _seats[seat].is_empty():
 			continue
@@ -117,8 +131,9 @@ func _center_of_cluster(targets: Array, radius: float) -> Vector3:
 
 func on_kill(world: Node3D, seat: int, point: Vector3, source: String) -> void:
 	# Secondary splash or burn from any relic and innate explosion must not mint another proc.
-	if not source.is_empty() or not seat in [0, 1] or not point.is_finite() or _seats[seat].is_empty() or _actor(world, seat).is_empty():
+	if not source.is_empty() or not seat in [0, 1] or not point.is_finite() or (_seats[seat].is_empty() and not _duet.tracks_kills) or _actor(world, seat).is_empty():
 		return
+	if _duet.tracks_kills: _duet.direct_kill(world,seat,point,_combat_time)
 	for record: Dictionary in _seats[seat].values():
 		var spec: Dictionary = record.spec
 		match str(spec.kind):

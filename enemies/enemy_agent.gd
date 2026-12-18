@@ -847,7 +847,7 @@ func step_host(delta: float) -> void:
 func _present(delta: float, moved: float, released: bool = false) -> void:
 	var windup: float = 0.0 if _intent.is_empty() else clampf(1.0 - _intent_time / maxf(0.01, float(_intent.get("duration", 1.0))), 0, 1)
 	if _skin != null:
-		_skin.call("pose", delta, moved, windup, boss_phase, _hurt, twin_down, _dead, not _intent.is_empty(), released)
+		_skin.call("pose", delta, moved, windup, boss_phase, _hurt, twin_down, _dead, not _intent.is_empty(), released, bool(_intent.get("support",false)))
 	if _marker != null:
 		_marker.call("update_marker", _intent, windup)
 	if _ward_left > 0 and _ward_visual == null and is_inside_tree():

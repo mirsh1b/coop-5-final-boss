@@ -11,7 +11,10 @@ import bpy
 HERE=Path(__file__).resolve().parent
 if str(HERE) not in sys.path: sys.path.insert(0,str(HERE))
 from build_bosses import allowed, look, setup_studio
+from legion_review_controls import install as install_review, select as review_mode
 from forge_geometry import Forge
+from court_marshals import KEY as COURT, CLIPS as KIT_CLIPS, READIES as KIT_IDLE
+from sky_vanguard import HERO as SKY
 from celestial_duet import DUET
 from field_specialists import SPECIALISTS
 from field_adepts import FIELD_ADEPTS, bake_two_surfaces
@@ -27,7 +30,7 @@ def build(key,args):
     rig=h.build(key.title())
     f=Forge(palette(key));forge_actor(f,h,key)
     ob=f.mesh(key.title()+' / original legion costume',rig)
-    if key in (*FIELD_ADEPTS, *SPECIALISTS, *DUET):
+    if key in (*FIELD_ADEPTS, *SPECIALISTS, *DUET, SKY, COURT):
         bake_two_surfaces(ob)
     actions=bake_legion(h)
     args.output.mkdir(parents=True,exist_ok=True)
@@ -48,6 +51,7 @@ def build(key,args):
     print('FORGE-LEGION '+json.dumps({'kind':key,'bytes':path.stat().st_size,'joints':len(rig.data.bones),
       'triangles':len(ob.data.loop_triangles),'actions':[a.name for a in actions],
       'speed':nominal_gaits(key),'contact':next(a['visible_contact_seconds'] for a in actions if a.name=='cast')}),flush=True)
+    control=install_review(rig,actions,key) if args.source or args.preview else None
     if args.source:
         args.source.mkdir(parents=True,exist_ok=True)
         bpy.ops.wm.save_as_mainfile(filepath=str(args.source/(key+'.blend')),compress=True)
@@ -57,12 +61,23 @@ def build(key,args):
         camera=s.camera;camera.data.ortho_scale=(2.84 if key in (*DUET,*SPECIALISTS) else 2.52)*h.size
         samples=[('idle',15),('cast',round(PROFILES[key][2]*30)+1)]
         if key in DUET: samples.extend([('kneel',24),('death',36)])
+        if key==COURT:
+            samples=[(clip,17) for clip in KIT_IDLE]+[(clip,n) for clip in KIT_CLIPS for n in (26,33,39)]
+            camera.data.ortho_scale=2.68*h.size
+        if key==SKY:
+            samples=[('idle',15)]+[(clip,n) for clip in ('cast','cast_crosswind','cast_downbeat') for n in (30,40,47)]
+            camera.data.ortho_scale=2.86*h.size
         for name,frame in samples:
             rig.animation_data.action=next(a for a in actions if a.name==name)
             s.frame_set(frame)
+            if key==COURT:
+                role=KIT_IDLE.index(name) if name in KIT_IDLE else min(KIT_CLIPS.index(name),3)
+                review_mode(rig,control,role+1,frame)
+            elif key==SKY:
+                review_mode(rig,control,{'cast_crosswind':2,'cast_downbeat':3}.get(name,1),frame)
             camera.location=(3.2,-8,3.4)
             look(camera,(0,0,1.01*h.size))
-            s.render.filepath=str(args.preview/(key+'-'+name+'.png'))
+            s.render.filepath=str(args.preview/(key+'-'+name+('-'+str(frame) if key in (COURT,SKY) else '')+'.png'))
             bpy.ops.render.render(write_still=True)
 
 

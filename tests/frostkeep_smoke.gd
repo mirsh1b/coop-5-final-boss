@@ -30,7 +30,7 @@ func _run() -> void:
 	_check(court.player_spawn(0) == known.player_spawn(0) and court.player_spawn(1) == known.player_spawn(1), "both seats keep their named safe spawns")
 	_check(known.arena_id() == "citadel" and known.snapshot()["arena_id"] == "citadel", "the default scene still identifies as citadel")
 	known.free()
-	_check(props.get_child_count() == 14, "fourteen genuinely new frozen arena cover props")
+	_check(props.get_child_count() == 15, "the fourteen original ice props plus one optional side-cut curtain")
 	var ice: Vector3 = props.get_node("Prop1").position
 	_check(ice.is_equal_approx(Vector3(-4.5, 0, -12.6)) and not court.is_clear_ground(ice), "north glacier has a working collider")
 	_check(court.is_clear_ground(Vector3(-9, 0, 7)), "the old stone layout does not live under the ice map")

@@ -5,6 +5,8 @@ import bpy
 from forge_actions import blend, p, sampled_cycle_end, soft_step, stage
 from forge_rig import PoseRig
 from legion_designs import PROFILES
+from court_marshals import KEY as COURT, CLIPS as COURT_CASTS, READIES as COURT_IDLE, performance as court_cast, watch as court_watch
+from sky_vanguard import HERO as SKY, cast_pose as sky_cast, change_pose as sky_change, planted_toe
 from celestial_duet import DUET, performance as duet_performance, kneel
 from field_specialists import SPECIALISTS, pose_pennon, performance as specialist_performance
 from field_adepts import FIELD_ADEPTS, performance
@@ -17,8 +19,8 @@ CYCLE = {'walk': (.76, .565, .730, .134),
 def stride_scale(key,kind):
     # A royal model's torso is taller, not proportionally faster. Shorten its
     # local stride so pose playback does not race against the authored timing.
-    return ({'twins':.85,'twins_moon':.85,'captain': .85,'king': .67,'archmage': .85,'paladin': .81,'golem': .69} if kind=='walk' else
-            {'shieldbearer': .779,'archer': .968,'captain': .716,'king': .473,
+    return ({COURT:.83,SKY:.77,'twins':.85,'twins_moon':.85,'captain': .85,'king': .67,'archmage': .85,'paladin': .81,'golem': .69} if kind=='walk' else
+            {COURT:.72,SKY:.653,'shieldbearer': .779,'archer': .968,'captain': .716,'king': .473,
              'archmage': .646,'paladin': .629,'golem': .438,'twins':.83,'twins_moon':.83,'banner': .824, 'engineer':.907,'healer': .842,'frost_mage': .787,'fire_mage': .804}).get(key,1.)
 
 
@@ -106,7 +108,9 @@ def evaluate(r,clip,t,contact_fraction=0.0,sample_stride=1.0):
     h=r.h
     rest=default(h)
     state=rest.copy()
-    if clip=='idle':
+    if h.key==COURT and clip in COURT_IDLE:
+        state=court_watch(h,t,COURT_IDLE.index(clip)+1)
+    elif clip=='idle':
         w=sin(2*pi*t)
         state.update(hip=(.009*w,0,-.047+.022*(1-cos(2*pi*t))),chest=(4+3*w,2*w,2.2*w),
                      head=(-2-2*w,1.4*w,-7*w),cape=6*w)
@@ -125,6 +129,12 @@ def evaluate(r,clip,t,contact_fraction=0.0,sample_stride=1.0):
         state['l']=(lx,ly-.143*w*factor,lz-.045*w)
         state['ra']=blend(rest['ra'],(36,-32,21),.35+.35*w)
         state['la']=blend(rest['la'],(-17,12,-12),.35+.35*w if factor==1 else .19+.19*w)
+    elif h.key==COURT and (clip in COURT_CASTS or clip=='attack_1'):
+        state=court_cast(h,t,contact_fraction,COURT_CASTS.index(clip)+1 if clip in COURT_CASTS else 1)
+    elif h.key==SKY and clip in ('open_single','open_double'):
+        state=sky_change(h,t,clip=='open_double')
+    elif h.key==SKY and clip in ('attack_1','cast','cast_crosswind','cast_downbeat'):
+        state=sky_cast(h,t,contact_fraction,2 if clip=='cast_crosswind' else (3 if clip=='cast_downbeat' else 1))
     elif clip in ('attack_1','cast'):
         state=attack(h,t,contact_fraction)
     elif clip=='kneel':
@@ -149,7 +159,7 @@ def evaluate(r,clip,t,contact_fraction=0.0,sample_stride=1.0):
         bone='Foot.'+side
         fore,lift,pitch=state[key]
         ground[side]=(h.head(bone)+h.v((state['spread']*sign,fore,lift)),pitch)
-        if clip in ('walk','run','idle') and lift<.019:
+        if (clip in ('walk','run','idle') or (h.key==COURT and clip in COURT_IDLE)) and lift<.019:
             top=h.head('Thigh.'+side)
             length=(h.tail('Thigh.'+side)-top).length+(h.tail('Shin.'+side)-h.head('Shin.'+side)).length
             horizontal=(ground[side][0].x-top.x-hip.x)**2+(ground[side][0].y-top.y-hip.y)**2
@@ -161,11 +171,17 @@ def evaluate(r,clip,t,contact_fraction=0.0,sample_stride=1.0):
     r.local('Head',(hx*.60,hy*.58,hz*.59))
     for side,sign,hand in [('L',1,'l'),('R',-1,'r')]:
         loc,pitch=ground[side]
+        if h.key in (SKY,COURT) and clip=='death':
+            # The heavy sabaton settles flat; its extended sole cannot hinge
+            # into the floor as if the ankle and toe were a single point.
+            pitch*=.22
         r.foot(side,loc,(pitch,0,-sign*4))
+        if h.key in (SKY,COURT) and clip in ('walk','run','death'):
+            planted_toe(r,h,side,loc,pitch,sign)
         r.local('Toe.'+side,(-pitch*.34,0,0))
         # A downed counterpart's tabard spills forward and long mantle
         # fans back over the floor instead of cutting through the stone.
-        spill = max(0,min(1,(t-.15)/.60)) if clip=='death' and h.key in DUET else 0
+        spill = max(0,min(1,(t-.15)/.60)) if clip=='death' and h.key in (*DUET,SKY,COURT) else 0
         r.local('Flap.'+side,(-state[hand+'f'][1]*88-78*spill,sign*(4+16*spill),ang[2]*-.19))
         c=state['cape'] + 110*spill
         r.local('Cape.'+side,(-c,sign*c*.23,sign*c*.09))
@@ -177,6 +193,11 @@ def bake_legion(h):
     windup=PROFILES[h.key][2]
     durations = {'idle':2.10,'walk':CYCLE['walk'][0],'run':CYCLE['run'][0],
                  'attack_1':windup+.43,'cast':windup+.43,'hurt':.46,'death':1.27}
+    if h.key==COURT:
+        durations.update({name:windup+.43 for name in COURT_CASTS[1:]})
+        durations.update({name:1.60 for name in COURT_IDLE[1:]})
+    if h.key==SKY:
+        durations.update(cast_crosswind=windup+.43, cast_downbeat=windup+.43, open_single=.50, open_double=.50)
     if h.key in DUET:
         durations['kneel']=.80
     rig=h.rig
@@ -184,11 +205,11 @@ def bake_legion(h):
     poses=PoseRig(h)
     actions=[]
     for name,duration in durations.items():
-        loop=name in ('idle','walk','run')
+        loop=name in ('idle','walk','run') or (h.key==COURT and name in COURT_IDLE)
         authored_end=round(duration*FPS)
         end=sampled_cycle_end(duration,FPS) if loop else authored_end
         sample_stride=end/authored_end if loop else 1.0
-        contact=round(windup*FPS) if name in ('attack_1','cast') else None
+        contact=round(windup*FPS) if name in ('attack_1',*COURT_CASTS,'cast_crosswind','cast_downbeat') else None
         action=bpy.data.actions.new(name)
         rig.animation_data.action=action
         action.use_fake_user=True

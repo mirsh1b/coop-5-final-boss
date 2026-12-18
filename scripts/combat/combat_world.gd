@@ -232,6 +232,7 @@ func set_active(active: bool, same_wave: bool = true) -> void:
 		return
 	enabled = active
 	if not enabled:
+		if battle_relics != null: battle_relics.interrupt_duets()
 		_end_partner_view()
 		_clear_intentions()
 		_set_mouse(false)
@@ -1306,6 +1307,12 @@ func _process_projectiles(delta: float) -> void:
 		if float(shot.range) <= 0.01 or not cover.is_empty() or int(shot.hits) <= 0 or _flat(next).length() > ARENA_RADIUS + 2.0:
 			if not cover.is_empty() and str(shot.style) in ["fire_wave","acid_spit","boulder"]:
 				_damage_terrain(shot.seat, next, maxf(1.0, float(shot.radius) * 0.76), float(shot.damage) * 0.64)
+			elif not cover.is_empty() and int(shot.hits) > 0 and str(shot.style) in ["bolt", "shock_bolt"]:
+				# Soft bolts still stop harmlessly on all ordinary scenery and on
+				# enemies in front of it. Only a directly struck fragile surface opts in.
+				var touched := cover.get("collider") as Node3D
+				if is_instance_valid(touched) and _belongs(touched) and touched.has_method(&"receive_fragile_ice_bolt"):
+					touched.call(&"receive_fragile_ice_bolt",float(shot.damage)*.64,Vector3(cover.position))
 			if str(shot.style) == "boulder":
 				_burst(shot.seat, next, float(shot.radius) * 1.13, float(shot.damage) * 0.37, "stun", shot.knockback, shot.element)
 			_emit("projectile_end", shot.seat, next, {"projectile": shot.id, "element": shot.element})
@@ -1478,12 +1485,14 @@ func _hit_enemy(enemy: Node3D, seat: int, origin: Vector3, power: float, force: 
 	if dealt <= 0.0 and not enemy.has_method("is_alive"):
 		dealt = minf(before, power)
 	if dealt > 0.0:
+		if battle_relics != null and battle_relics.tracks_duet_hits and source.is_empty():
+			battle_relics.direct_hit(self,seat,enemy,enemy_at)
 		p.stats.damage += dealt
 		var entity: Variant = enemy.get("entity_id")
 		var target_id: int = int(entity) if typeof(entity) == TYPE_INT else enemy.get_instance_id()
 		_emit("hit", seat, enemy_at, {"amount": dealt, "damage": dealt, "critical": critical, "element": element, "target": target_id})
 		var vamp: float = clampf(float(p.build.get("lifesteal", 0.0)), 0.0, 0.32)
-		if vamp > 0.0:
+		if vamp > 0.0 and source != "duet_relic":
 			if float(p.get("vamp_window", -1.0)) <= clock:
 				p.vamp_window = clock + 1.0
 				p.vamp_used = 0.0

@@ -47,6 +47,9 @@
       "status": "burn",
       "element": "fire",
       "summary": "Метеор ищет плотную группу раз в 30 боевых секунд"
-    }
+    },
+    "relay_seal": {"id":"relay_seal","name":"Печать на троих","kind":"duet_sequence","window":2.8,"interval":7.0,"damage":46,"radius":3.7,"element":"pair","summary":"Один враг, три удара: вы → напарник → вы за 2,8 с. Печать оглушает врагов вокруг; базовый урон в центре — 46, к краю меньше. Командная пауза 7 с."},
+    "wake_bell": {"id":"wake_bell","name":"Колокол дозора","kind":"duet_rescue","interval":11.0,"kill_near":5.5,"reach":11.0,"radius":6.2,"force":11.0,"element":"bone","summary":"Добейте врага не дальше 5,5 м от лежащего напарника: колокол оттолкнёт охрану. Не даёт HP, прогресса подъёма или неуязвимости. Пауза 11 с."},
+    "storm_wire": {"id":"storm_wire","name":"Натянутая жила","kind":"duet_crossing","interval":7.5,"brace":0.65,"min_range":5.0,"max_range":14.0,"damage":52,"radius":1.5,"max_targets":3,"element":"storm","summary":"Замрите в 5–14 м друг от друга на 0,65 с. Пересечение вашей линии врагом даёт разряд по нему и максимум двум целям на линии. Пауза 7,5 с."}
   }
 }

@@ -36,6 +36,8 @@ var hud: Node
 var fallback_label: Label
 var opponents: Dictionary = {}
 var _fallen: Dictionary = {}
+var _charter_marks: Dictionary = {} # at most three; ordinary snapshots still use the original hot loop
+var _charter_marks_retired := false
 var _support_id := 1_000_000_000
 var _arena: Node3D
 var _workshop: Workshop
@@ -384,6 +386,8 @@ func _physics_process(delta: float) -> void:
 			if is_instance_valid(actor):
 				actor.queue_free()
 			_fallen.erase(id)
+			if not _charter_marks.is_empty():
+				_charter_marks.erase(id)
 		else:
 			actor.call("step_host", delta)
 	if connected and run.director.phase in ["wave", "endless"]:
@@ -420,6 +424,17 @@ func _publish_snapshot() -> void:
 		var actor: Node3D = record["actor"]
 		if is_instance_valid(actor) and visible.size() < MAX_ENEMIES:
 			visible.append(actor.call("snapshot"))
+	if not _charter_marks.is_empty():
+		if run.team_route.state == "missed" and not _charter_marks_retired:
+			_charter_marks_retired = true
+			for key: Variant in _charter_marks:
+				var survivor := opponents.get(key) as Node3D
+				if is_instance_valid(survivor):
+					(survivor.get_node("CharterSeal") as Label3D).hide()
+		for figure: Dictionary in visible:
+			var number := int(_charter_marks.get(int(figure.get("id", -1)), 0))
+			if number > 0:
+				figure["charter_mark"] = number
 	var chart: Dictionary = run.snapshot()
 	var player_data: Dictionary = combat.call("snapshot")
 	var battle_cues: Array[Dictionary] = []
@@ -488,7 +503,8 @@ func _receive_snapshot(frame: Dictionary) -> void:
 		_set_local_sync_wait(false)
 		combat.call("apply_snapshot", battle)
 		_call_if(_arena, &"apply_snapshot", [frame.get("arena", {})])
-		_ghost_snapshot(frame.get("enemies", []))
+		var charter: Dictionary = chart.get("team_choice", {})
+		_ghost_snapshot(frame.get("enemies", []), charter.get("state", "") == "active")
 		for record: Dictionary in frame.get("cues", []):
 			var event_id := int(record.get("id", 0))
 			if event_id <= _peer_cue:
@@ -542,17 +558,41 @@ func _spawn_enemy(request: Dictionary) -> void:
 	enemy.name = "Enemy_%s" % key
 	enemy.call("configure", request, Callable(combat, "get_targets"), Callable(combat, "damage_player"))
 	if enemy.has_signal("killed"):
-		var gold := 2 + (3 if bool(request.get("elite", false)) else 0) + (15 if bool(request.get("legend", false)) else 0) + (10 if bool(request.get("gold", false)) else 0)
+		var gold := 0 if bool(request.get("route_guard", false)) else 2 + (3 if bool(request.get("elite", false)) else 0) + (15 if bool(request.get("legend", false)) else 0) + (10 if bool(request.get("gold", false)) else 0)
 		enemy.connect("killed", _enemy_killed.bind(key, gold))
 	if enemy.has_signal("enemy_event"):
 		enemy.connect("enemy_event", _enemy_event)
+	if bool(request.get("route_guard", false)):
+		var number := int(request.get("slot", 0)) + 1
+		_charter_marks[key] = number
+		_add_charter_mark(enemy, number)
 	opponents[key] = enemy
 	enemy_space.add_child(enemy)
+
+func _add_charter_mark(actor: Node3D, number: int) -> void:
+	if number < 1 or number > 3 or actor.has_meta(&"charter_mark"):
+		return
+	# Gold loot already exists in ordinary waves. Mark the contractor's three
+	# *specific* actors on both clients without drawing them through cover.
+	actor.set_meta(&"charter_mark", number)
+	var badge := Label3D.new()
+	badge.name = "CharterSeal"
+	badge.text = "ОБОЗ · %d" % number
+	badge.billboard = BaseMaterial3D.BILLBOARD_ENABLED
+	badge.font_size = 43
+	badge.outline_size = 8
+	badge.pixel_size = 0.008
+	badge.modulate = Color("ffe8ae")
+	badge.outline_modulate = Color("46334b")
+	badge.position.y = 3.25 if number == 2 else 2.8
+	actor.add_child(badge)
 
 func _enemy_killed(enemy: Node3D, player: int, key: int, reward: int) -> void:
 	if not authority or not opponents.has(key):
 		return
 	opponents.erase(key)
+	if enemy.has_meta(&"charter_mark"):
+		(enemy.get_node("CharterSeal") as Label3D).hide()
 	_fallen[key] = {"actor": enemy, "left": 0.74}
 	run.record_kill(key, player, reward)
 	_call_if(combat, &"on_enemy_killed", [enemy, player])
@@ -626,7 +666,7 @@ func _queue_cue(event: Dictionary) -> void:
 func _show_cue(event: Dictionary) -> void:
 	cues.call("display", event)
 
-func _ghost_snapshot(frames: Array) -> void:
+func _ghost_snapshot(frames: Array, show_charter := true) -> void:
 	var living: Dictionary = {}
 	for record: Dictionary in frames.slice(0, MAX_ENEMIES):
 		var key := int(record.get("id", record.get("spawn_id", 0)))
@@ -638,6 +678,12 @@ func _ghost_snapshot(frames: Array) -> void:
 			if _replica_actors_held:
 				_call_if(ghosts[key], &"set_replica_hold", [true])
 		var ghost: Node3D = ghosts[key]
+		if record.has("charter_mark"):
+			if show_charter:
+				_add_charter_mark(ghost, int(record.charter_mark))
+			var badge := ghost.get_node_or_null("CharterSeal") as Label3D
+			if badge != null:
+				badge.visible = show_charter and not bool(record.get("dead", false))
 		if ghost.has_method("apply_snapshot"):
 			ghost.call("apply_snapshot", record)
 		else:
@@ -774,6 +820,10 @@ func _unhandled_key_input(event: InputEvent) -> void:
 
 func _action(seat: int, kind: String, data: Dictionary) -> void:
 	if not authority or run == null:
+		return
+	if kind == "team_choice":
+		if _pair_available() and run.vote_team_choice(seat, str(data.get("id", "")), str(data.get("choice", ""))):
+			_snapshot_wait = 0.0
 		return
 	if kind == "frame_seen":
 		if seat == 1 and _pair_available() and _frame_watch.observe(Time.get_ticks_msec(), int(data.get("seq", -1)), _snapshot_id):

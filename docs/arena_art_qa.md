@@ -29,3 +29,20 @@ godot --headless --fixed-fps 60 --path . --script tests/astral_ward_routes_test.
 GODOT=godot python3 tests/test_sun_palace_entry.py --arena astral_borough --pack /absolute/path/to/BossBrothers.pck
 GODOT=godot python3 tests/test_sun_palace_entry.py --arena astral_borough --shutter --pack /absolute/path/to/BossBrothers.pck
 ```
+
+## Frostkeep: pressure-ice side passage
+
+The existing six workshop anchors, every deployment lane, both player starts and all 14 original cover objects remain in place. The peripheral cut at `(12,0,17)` reuses the ordinary broken-prop contract with ID 15. Two separate fixed moraine bodies always remain; only the ice curtain changes on damage, resets and reconnects. Both outside sled trails are open even with a fully grown hero. There is no speed bonus or navigation teleport, no new input, and no synced particle emitter. A live break sheds nine small opaque flakes in one local draw for 0.44 seconds. Rejoins restore only the final state; low graphics and reduced motion skip the effect entirely.
+
+```sh
+blender -b --python-exit-code 2 -t 2 -P tools/blender/build_frost_pass.py --
+python3 tools/blender/check_frost_pass_alignment.py
+godot --headless --fixed-fps 60 --path . --script tests/frost_pressure_routes_test.gd
+godot --headless --fixed-fps 60 --path . --script tests/frost_soft_bolts_test.gd
+GODOT=godot python3 tests/test_frost_pass_entry.py --pack /absolute/path/to/BossBrothers.pck
+GODOT=godot python3 tests/test_frost_pass_entry.py --frost-walk --frost-attacker mortis --pack /absolute/path/to/BossBrothers.pck
+```
+
+The peer driver confirms the actual sealed collider and both flank routes in the host and guest physics worlds. It kills the guest, rejoins with a new process while the ice is still closed, opens the curtain through that returning player's ordinary combat input, kills that process and returns once more from a fresh process. Old lanterns, snow and the open centre are unchanged. The five-map `max_avatar_arena_route.gd` and `arena_routing_smoke.gd` remain independent checks.
+
+The two soft primary bolts chip only a direct hit on this fragile ice. Ordinary stone, old ice pillars and both permanent banks still stop those bolts without damage. The native peer driver records the real server-side cast direction and the projectile ending on the welded face. On a pre-fix R4 pack, add `--frost-attacker mortis --frost-expect-solid` to reproduce the five confirmed impacts that did not change its HP; this is a negative control, not a successful ordinary-gate run.

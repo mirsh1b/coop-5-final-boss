@@ -1,5 +1,6 @@
 extends RefCounted
 ## Only the host advances this clock. Caller spawns returned units synchronously.
+const TeamRoute = preload("res://waves/team_route.gd")
 const Plan = preload("res://waves/wave_plan.gd")
 const MIN_BREAK_SECONDS := 4.2
 
@@ -26,6 +27,7 @@ var _break_elapsed: float = 0.0
 var _break_requested: bool = false
 var _timeout_fired: bool = false
 var _queued: Array[Dictionary] = []
+var _charter_wave := 0
 
 
 func configure(limit: int = 15, difficulty: Variant = "normal", seed: int = 1) -> void:
@@ -46,6 +48,14 @@ func configure(limit: int = 15, difficulty: Variant = "normal", seed: int = 1) -
 	_warning_due = -1.0
 	_warning_token = 0
 	_queued.clear()
+	_charter_wave = 0
+
+
+func reserve_charter(number: int) -> bool:
+	if phase != "break" or number != wave + 1 or _charter_wave != 0:
+		return false
+	_charter_wave = number
+	return true
 
 
 func start_run() -> bool:
@@ -92,6 +102,9 @@ func _begin_wave(number: int) -> void:
 	_tactic_until = -1.0
 	_tactic_hint = ""
 	_recipe = Plan.make_plan(number, max_waves, difficulty_key, session_seed)
+	if _charter_wave == number:
+		TeamRoute.add_squad(_recipe, difficulty_key, session_seed)
+		_charter_wave = 0
 	_batches = _recipe["batches"]
 	_batch_index = 0
 	_living = 0

@@ -1,7 +1,7 @@
 ## Real Godot GLTFDocument import and sampled animation check for the Citadel models.
 extends SceneTree
 
-const MODELS := {"twins":1.05,"twins_moon":1.05, "banner": 0.91, "engineer": 1.12, "swordsman": 0.64, "shieldbearer": 0.78, "archer": 0.91, "captain": 1.10, "king": 1.42, "archmage": 1.22, "paladin": 1.25, "golem": 1.14, "frost_mage": 1.09, "fire_mage": 1.12, "healer": 1.08}
+const MODELS := {"general":1.08,"dragon_slayer":1.29,"twins":1.05,"twins_moon":1.05, "banner": 0.91, "engineer": 1.12, "swordsman": 0.64, "shieldbearer": 0.78, "archer": 0.91, "captain": 1.10, "king": 1.42, "archmage": 1.22, "paladin": 1.25, "golem": 1.14, "frost_mage": 1.09, "fire_mage": 1.12, "healer": 1.08}
 const CLIPS := [&"idle", &"walk", &"run", &"attack_1", &"cast", &"hurt", &"death"]
 
 func _initialize() -> void:
@@ -51,7 +51,7 @@ func _check() -> void:
 		root.add_child(actor)
 		var skeleton := _find(actor,"Skeleton3D") as Skeleton3D
 		var player := _find(actor,"AnimationPlayer") as AnimationPlayer
-		if skeleton==null or player==null or skeleton.get_bone_count()!=(25 if model=="banner" else 23):
+		if skeleton==null or player==null or skeleton.get_bone_count()!=(27 if model=="general" else 25 if model in ["dragon_slayer","banner"] else 23):
 			printerr("LEGION bad skin/player ",model)
 			failed=true
 			actor.free()
@@ -61,7 +61,17 @@ func _check() -> void:
 				printerr("LEGION missing ",model," ",clip)
 				failed=true
 		var extra := 1 if model in ["twins","twins_moon"] else 0
-		if player.get_animation_list().size()!=CLIPS.size()+extra or (extra>0 and not player.has_animation(&"kneel")):
+		if model=="general":
+			extra = 7
+			for kit_clip: StringName in [&"cast_censer",&"cast_prism",&"cast_standard",&"cast_command",&"ready_censer",&"ready_prism",&"ready_standard"]:
+				if not player.has_animation(kit_clip):
+					failed = true
+		if model=="dragon_slayer":
+			extra = 4
+			for specialized: StringName in [&"cast_crosswind",&"cast_downbeat",&"open_single",&"open_double"]:
+				if not player.has_animation(specialized):
+					failed = true
+		if player.get_animation_list().size()!=CLIPS.size()+extra or (extra==1 and not player.has_animation(&"kneel")):
 			failed=true
 		var foot := skeleton.find_bone("Foot.L")
 		var hand := skeleton.find_bone("Hand.L" if model=="archer" else "Hand.R")

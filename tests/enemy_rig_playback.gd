@@ -115,7 +115,7 @@ func _run() -> void:
 			_check(anim.has_animation(clip) and anim.get_animation(clip).loop_mode == Animation.LOOP_LINEAR, name + " loop " + clip)
 		for clip: StringName in [&"attack_1", &"cast", &"death"]:
 			_check(anim.has_animation(clip) and anim.get_animation(clip).loop_mode == Animation.LOOP_NONE, name + " one-shot " + clip)
-		if name in ["fire_mage", "frost_mage", "healer", "banner", "engineer", "twins"]:
+		if name in ["fire_mage", "frost_mage", "healer", "banner", "engineer", "twins", "dragon_slayer", "general"]:
 			var pieces := body.find_children("*", "MeshInstance3D", true, false)
 			var painted: MeshInstance3D = pieces[0] if pieces.size() == 1 else null
 			_check(painted != null and painted.mesh.get_surface_count() == 2, name + " field infantry stays within two draw surfaces")
@@ -130,12 +130,13 @@ func _run() -> void:
 		for frame in 78:
 			body.pose(0.05, float(timing[2]) * 0.05, 0.0, 1, 0.0, false, false)
 		_check(anim.is_playing() and anim.current_animation == &"run", name + " sustained run, not replayed as walk")
-		var attack: StringName = &"cast" if name in ["archer", "archmage", "paladin", "king", "fire_mage", "frost_mage", "healer", "banner", "engineer", "twins"] else &"attack_1"
+		var attack: StringName = &"cast" if name in ["archer", "archmage", "paladin", "king", "fire_mage", "frost_mage", "healer", "banner", "engineer", "twins", "dragon_slayer", "general"] else &"attack_1"
 		body.pose(0.05, 0, 0.58, 1, 0.0, false, false, true)
 		_check(anim.current_animation == attack and absf(anim.current_animation_position - 0.58 * float(timing[0])) < 0.008, name + " exact normalized attack sample")
 		body.pose(0.05, 0, 0.58, 1, 0.0, false, false, true)
 		_check(absf(anim.current_animation_position - 0.58 * float(timing[0])) < 0.008, name + " paused cast holds the same pose")
 		var windup_bones := _joint_rotations(skeleton)
+		var late_attack: StringName = &"cast_downbeat" if name=="dragon_slayer" else attack
 		body.pose(0.05, 0, 1.0, 3, 0.0, false, false, true)
 		_check(absf(anim.current_animation_position - float(timing[0])) < 0.008, name + " contact frame")
 		_check(_delta_movement(windup_bones, _joint_rotations(skeleton)) > 0.035, name + " contact actually moves bones")
@@ -145,10 +146,10 @@ func _run() -> void:
 		body.pose(0.09, 0, 0.0, 3, 0.0, false, false, false, true)
 		_check(absf(anim.current_animation_position - float(timing[0])) < 0.008, name + " coarse step still lands on authored contact")
 		body.pose(0.045, 0, 0.0, 3, 0.0, false, false)
-		_check(anim.current_animation == attack and anim.current_animation_position > float(timing[0]), name + " short follow-through")
+		_check(anim.current_animation == late_attack and anim.current_animation_position > float(timing[0]), name + " short follow-through")
 		body.pose(0.05, 0, 0.78, 3, 0.0, false, false, true)
 		body.pose(0.05, 0, 0.0, 3, 0.0, false, false)
-		_check(anim.current_animation != attack, name + " canceled windup isn't played as an impact")
+		_check(anim.current_animation != late_attack, name + " canceled windup isn't played as an impact")
 		var expected_badge := "EliteBadge" if name == "shieldbearer" else ("GoldBadge" if name == "archer" else "")
 		if not expected_badge.is_empty():
 			_check(body.find_child(expected_badge, true, false) != null, name + " retains a visible status badge with imported skin")

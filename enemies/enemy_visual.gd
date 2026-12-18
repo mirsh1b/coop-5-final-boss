@@ -1,5 +1,7 @@
 extends Node3D
 ## Cheap, rigged low-poly enemy silhouettes. Gameplay never reads this visual.
+const CourtKit = preload("res://enemies/court_kit.gd")
+const SkyVanes = preload("res://enemies/sky_vanes.gd")
 const ActorAnimator = preload("res://enemies/enemy_animator.gd")
 const CAVALRY_ART := "res://assets/models/enemies/details/cavalry_mount.glb"
 static var palette: Dictionary = {}
@@ -28,6 +30,8 @@ var _look := "melee"
 var _rig_scene: PackedScene
 var _outsourced: AnimationPlayer
 var _animator: RefCounted
+var _court: CourtKit
+var _vanes: SkyVanes
 
 
 static func _mat(tint: Color, bright: bool = false) -> StandardMaterial3D:
@@ -96,6 +100,8 @@ func build(kind: String, profile: Dictionary, elite: bool, gold: bool, slot: int
 	_outsourced = null
 	_rig_scene = null
 	_animator = null
+	_vanes = null
+	_court = null
 	_height = float(profile["height"])
 	_look = str(profile["art"])
 	_held_prop = null
@@ -120,7 +126,13 @@ func build(kind: String, profile: Dictionary, elite: bool, gold: bool, slot: int
 				if _outsourced != null:
 					_rig_scene = model
 					_animator = ActorAnimator.new()
-					_animator.call("configure", _outsourced, kind)
+					_animator.call("configure", _outsourced, kind, slot)
+					if kind == "general":
+						_court = CourtKit.new()
+						_court.bind(rig,slot)
+					if kind == "dragon_slayer":
+						_vanes = SkyVanes.new()
+						_vanes.bind(rig)
 					_build_rank_badge(elite, gold)
 					return
 				_body.remove_child(rig)
@@ -306,7 +318,7 @@ func _find_animation(node: Node) -> AnimationPlayer:
 	return null
 
 
-func pose(delta: float, travel: float, windup: float, boss_phase: int, hurt: float, kneeling: bool, dead: bool, winding: bool = false, released: bool = false) -> void:
+func pose(delta: float, travel: float, windup: float, boss_phase: int, hurt: float, kneeling: bool, dead: bool, winding: bool = false, released: bool = false, supporting: bool = false) -> void:
 	if _body == null:
 		return
 	var dt := maxf(0.0, delta)
@@ -318,7 +330,11 @@ func pose(delta: float, travel: float, windup: float, boss_phase: int, hurt: flo
 			_visual_scale = phase_scale
 		_body.scale = Vector3.ONE * _visual_scale
 	if _animator != null:
-		_animator.call("pose", dt, speed, windup, winding, hurt, kneeling, dead, released)
+		_animator.call("pose", dt, speed, windup, winding, hurt, kneeling, dead, released, boss_phase, supporting)
+		if _court != null:
+			_court.apply()
+		if _vanes != null:
+			_vanes.sample(1 if dead or kneeling else boss_phase, dt)
 		return
 	_clock += dt
 	_motion = fmod(_motion + maxf(0, travel) / _stride * TAU, TAU)

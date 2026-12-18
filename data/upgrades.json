@@ -106,7 +106,10 @@
     "storm_mason.lodestone_mill",
     "storm_mason.heart_storm",
     "ember_ledger.wing_ward",
-    "bone_registry.slime_gift"
+    "bone_registry.slime_gift",
+    "half_throne.relay_seal",
+    "bone_registry.wake_bell",
+    "storm_mason.storm_wire"
   ],
   "upgrades": {
     "iron_heart": {
@@ -1571,6 +1574,9 @@
       ]
     },
     "ember_ledger.wing_ward": {"id":"ember_ledger.wing_ward","name":"Крыло напарника","description":"Q переносит защиту к напарнику: два огненных удара у его позиции вместо взмаха хвостом возле Дракара. До 14 м, без автоматического подъёма.","rarity":"rare","family":"guard","icon":"ДУЭТ","max_stacks":1,"min_wave":2,"characters":["drakar"],"unlock":"draft.ember_ledger","variant":"wing_ward","tags":["team","guard","mutation"]},
-    "bone_registry.slime_gift": {"id":"bone_registry.slime_gift","name":"Доля сердца","description":"ПКМ передаёт часть собственного здоровья напарнику в пределах 9 м вместо добивания и роста. Общий запас HP не увеличивается. Лежащему по-прежнему нужен F.","rarity":"rare","family":"guard","icon":"ДУЭТ","max_stacks":1,"min_wave":2,"characters":["glups"],"unlock":"draft.bone_registry","variant":"slime_gift","tags":["team","guard","mutation"]}
+    "bone_registry.slime_gift": {"id":"bone_registry.slime_gift","name":"Доля сердца","description":"ПКМ передаёт часть собственного здоровья напарнику в пределах 9 м вместо добивания и роста. Общий запас HP не увеличивается. Лежащему по-прежнему нужен F.","rarity":"rare","family":"guard","icon":"ДУЭТ","max_stacks":1,"min_wave":2,"characters":["glups"],"unlock":"draft.bone_registry","variant":"slime_gift","tags":["team","guard","mutation"]},
+    "half_throne.relay_seal": {"id":"half_throne.relay_seal","name":"Печать на троих","description":"Передавайте одну цель друг другу. Повторные удары одного босса, сработавшие реликвии и чужие цели не завершают связку.","rarity":"uncommon","family":"link","icon":"РЕЛИКВИЯ","max_stacks":1,"min_wave":2,"unlock":"draft.half_throne","relic":"relay_seal","tags":["team","control"]},
+    "bone_registry.wake_bell": {"id":"bone_registry.wake_bell","name":"Колокол дозора","description":"Убейте противника у павшего напарника, пока видите его с расстояния до 11 м. Колокол расчищает место для ручного подъёма, а не поднимает сам.","rarity":"uncommon","family":"guard","icon":"РЕЛИКВИЯ","max_stacks":1,"min_wave":2,"unlock":"draft.bone_registry","relic":"wake_bell","tags":["team","guard"],"characters":["mortis","glups"]},
+    "storm_mason.storm_wire": {"id":"storm_mason.storm_wire","name":"Натянутая жила","description":"Образуйте с напарником неподвижный коридор. Первый враг, который пересечёт его после подготовки, получает 52 базового урона; заряд проходит и по ближайшим врагам на линии.","rarity":"rare","family":"reach","icon":"РЕЛИКВИЯ","max_stacks":1,"min_wave":2,"unlock":"draft.storm_mason","relic":"storm_wire","tags":["team","storm","control"],"characters":["gromm","zevron"]}
   }
 }

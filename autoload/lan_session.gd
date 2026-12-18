@@ -19,9 +19,9 @@ signal match_ended(result: Dictionary)
 signal previous_result_received(result: Dictionary)
 
 const PORT := 7777
-# v4 was publicly available with four arenas and without the present roster
-# contracts. Reject it in the lobby, before it can enter an unknown arena.
-const PROTOCOL := 5
+# An older guest cannot consent to a team charter it cannot display.
+# Reject mixed games before admission, without changing old wallets or daily seeds.
+const PROTOCOL := 6
 const DAILY_RULESET := 3 # transport-only changes must not reroll today’s challenge
 const DAILY_RULE_SALT := "boss-brothers.daily.rules-1"
 const DAILY_ARENA := "citadel"
@@ -34,7 +34,7 @@ const SKY_TERRACE_RESOURCE := "res://arena/sky_terrace.tscn"
 const ASTRAL_BOROUGH_RESOURCE := "res://arena/astral_borough.tscn"
 const BOSS_IDS := ["vulkan", "mortis", "gromm", "zevron", "drakar", "glups"]
 const INPUT_COUNTERS := ["primary", "special", "q", "e", "ultimate", "dash", "jump", "pair"]
-const ACTIONS := ["build", "endless", "reroll", "world_ready", "rally", "rally_reply", "frame_seen"]
+const ACTIONS := ["build", "endless", "reroll", "world_ready", "rally", "rally_reply", "frame_seen", "team_choice"]
 const DRAFT_PACKS := ["draft.ember_ledger", "draft.bone_registry", "draft.half_throne", "draft.storm_mason"]
 const STATE_BYTES := 196608
 const CHUNK_BYTES := 900
@@ -1309,6 +1309,8 @@ static func _valid_action(kind: String, data: Dictionary) -> bool:
 		return false
 	if kind in ["world_ready", "rally"]:
 		return data.is_empty()
+	if kind == "team_choice":
+		return data.size() == 2 and data.get("id") is String and not str(data.id).is_empty() and str(data.id).length() <= 80 and data.get("choice") is String and data.choice in ["normal", "risk"]
 	if kind == "frame_seen":
 		return data.size() == 1 and data.get("seq") is int and int(data.seq) > 0 and int(data.seq) <= 2_000_000_000
 	if kind == "rally_reply":
@@ -1597,7 +1599,7 @@ func _action_remote(match_id: String, kind: String, data: Dictionary) -> void:
 	var now := Time.get_ticks_msec()
 	# Calling and acknowledging the other player's call are independent
 	# intents. A rapid reply should not discard a valid purchase or call.
-	var bucket := kind if kind in ["rally", "rally_reply", "frame_seen"] else "other"
+	var bucket := kind if kind in ["rally", "rally_reply", "frame_seen", "team_choice"] else "other"
 	if now >= int(_next_action_at.get(bucket, 0)):
 		_next_action_at[bucket] = now + 150
 		action_received.emit(1, kind, data)
