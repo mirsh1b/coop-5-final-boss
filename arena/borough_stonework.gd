@@ -1,8 +1,12 @@
 extends "res://arena/terrace_mesh_batch.gd"
 ## Single-batch low-contrast surfaces. No mesh/shape per paving stone and no
 ## physical lips underneath combat effects, exits or workshop pedestals.
-const ROAD := [Color("747282"),Color("797787"),Color("777584"),Color("727481")]
-const WALK := [Color("89808b"),Color("86818c"),Color("8c8590"),Color("817d88")]
+const Opening := preload("res://arena/borough_opening.gd")
+const ROAD := [Color("677d87"),Color("6d818a"),Color("6a7e89"),Color("6c7f87")]
+const WALK := [Color("8a848d"),Color("89858d"),Color("8c868d"),Color("88838c")]
+const BOOK := [Color("857b79"),Color("887f7c"),Color("8c817b"),Color("8a7f7b")]
+const MARKET := [Color("72898c"),Color("748a88"),Color("778c8d"),Color("74888b")]
+const ZONE_PAINT: Array = [ROAD,BOOK,MARKET]
 const INLAY := Color("a5947a")
 var sites: Array[Vector3] = []
 var cables: Array = []
@@ -22,15 +26,15 @@ func _pave() -> void:
 	for i in 80:
 		var a := float(i)*TAU/80.0
 		var b := float(i+1)*TAU/80.0
-		_tri(base,base+Vector3(sin(a),0,cos(a))*32.57,base+Vector3(sin(b),0,cos(b))*32.57,Vector3.UP,Color("757080"))
+		_tri(base,base+Vector3(sin(a),0,cos(a))*32.57,base+Vector3(sin(b),0,cos(b))*32.57,Vector3.UP,Color("7d7982"))
 	for iz in range(-23, 24):
 		for ix in range(-16, 17):
 			var z := iz * 1.43
 			var x := ix * 2.15 + (.97 if posmod(iz, 2) else 0.0)
 			if Vector2(absf(x)+1.08, absf(z)+.74).length() > 32.39: continue
-			var main := absf(x + z * .33) < 3.9 or absf(z - x * .26) < 3.5
+			var route := Opening.pavement_key(Vector2(x,z))
 			var key := posmod(ix*5+iz*7+ix*iz, 4)
-			var ink: Color = ROAD[key] if main else WALK[key]
+			var ink: Color = ZONE_PAINT[route][key] if route>=0 else WALK[key]
 			var center := Vector3(x, .012, z)
 			var half := Vector2(1.039, .681)
 			var clipped := .17 + .045 * posmod(ix+iz, 3)

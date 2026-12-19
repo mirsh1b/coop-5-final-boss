@@ -15,6 +15,10 @@ const SNAP_PERIOD := 1.0 / 16.0
 const REJOIN_GRACE_SECONDS := 3.0
 const FrameWatch := preload("res://scripts/frame_watch.gd")
 const MAX_ENEMIES := 86
+# One controller faces the real schedule and roles, not two players' combined
+# damage budget. All cooperative requests retain their original multipliers.
+const SOLO_ENEMY_HEALTH := 0.70
+const SOLO_ENEMY_ATTACK := 0.78
 
 signal setup_failed(detail: String)
 signal local_run_result(result: Dictionary)
@@ -23,6 +27,7 @@ signal local_preference_requested(key: String, value: Variant)
 var config: Dictionary = {}
 var lan: Node
 var authority := false
+var _solo := false
 var seat_local := -1
 var run: HostRun
 var combat: Node3D
@@ -79,8 +84,16 @@ var _last_input_enabled: Variant = null
 func with_room(link: Node, params: Dictionary, soundtrack: Node = null) -> Node3D:
 	lan = link
 	config = params.duplicate(true)
+	config.erase("solo") # Only the local launcher can request offline rules.
 	audio = soundtrack
 	_configured = true
+	return self
+
+func with_solo(link: Node, params: Dictionary, soundtrack: Node = null) -> Node3D:
+	with_room(link, params, soundtrack)
+	_solo = true
+	config["solo"] = true
+	seat_online = {0: true}
 	return self
 
 func _ready() -> void:
@@ -96,7 +109,7 @@ func _ready() -> void:
 		_fail("В этой промежуточной сборке бой пока недоступен.")
 		return
 	if not _build_arena(String(config.get("arena_id", "citadel"))):
-		_fail("В этой сборке нет выбранной арены. Обоим нужна одинаковая версия игры.")
+		_fail("В этой сборке нет выбранной арены." if _solo else "В этой сборке нет выбранной арены. Обоим нужна одинаковая версия игры.")
 		return
 	_workshop_view = WorkshopView.new()
 	_workshop_view.name = "KeepWorkshop"
@@ -119,7 +132,10 @@ func _ready() -> void:
 	combat.name = "CombatWorld"
 	add_child(combat)
 	var profiles: Dictionary = config.get("players", {})
-	combat.call("setup", profiles, authority, seat_local, int(config.get("difficulty", 2)))
+	if _solo:
+		combat.call("setup", profiles, authority, seat_local, int(config.get("difficulty", 2)), true)
+	else:
+		combat.call("setup", profiles, authority, seat_local, int(config.get("difficulty", 2)))
 	_call_if(combat, &"configure_seed", [int(config.get("seed", 1))])
 	_set_combat_active(false)
 	if combat.has_signal("input_sample"):
@@ -132,14 +148,16 @@ func _ready() -> void:
 	apply_preferences(_preferences)
 	_connect_lan()
 	_add_hud()
+	if _failure_sent:
+		return
 	if authority:
 		run = HostRun.new()
 		run.world_event.connect(_on_wave_event)
 		run.build_changed.connect(_push_build)
 		run.offer_changed.connect(_publish_offer)
 		run.finished.connect(_run_finished)
-		if not run.configure(config):
-			_fail("Состав комнаты или режим не поддерживается этой сборкой.")
+		if not run.configure(config, false, _solo):
+			_fail("Не удалось приготовить тренировку." if _solo else "Состав комнаты или режим не поддерживается этой сборкой.")
 			return
 	_initialized = true
 	_ack_after_world_frame.call_deferred()
@@ -161,6 +179,8 @@ func _ack_world_when_possible(delta: float) -> void:
 		lan.call("submit_action", "world_ready", {})
 
 func _pair_available() -> bool:
+	if _solo:
+		return is_instance_valid(lan) and bool(lan.call("is_world_ready", 0))
 	var online := bool(seat_online.get(0, false)) and bool(seat_online.get(1, false))
 	return online and is_instance_valid(lan) and (not lan.has_method("world_pair_ready") or bool(lan.call("world_pair_ready")))
 
@@ -271,6 +291,13 @@ func _add_hud() -> void:
 		var panel := load(HUD_PATH) as PackedScene
 		if panel != null:
 			hud = panel.instantiate()
+			if _solo:
+				if not hud.has_method("bind_session"):
+					hud.free()
+					hud = null
+					_fail("Не удалось открыть интерфейс тренировки.")
+					return
+				hud.call("bind_session", lan)
 			add_child(hud)
 			if combat.has_signal("partner_view_changed") and hud.has_method("set_partner_view"):
 				combat.connect("partner_view_changed", Callable(hud, "set_partner_view"))
@@ -357,7 +384,7 @@ func _physics_process(delta: float) -> void:
 			_set_combat_active(false)
 		return
 	var connected := _pair_available()
-	if connected and run.director.phase in ["wave", "endless"]:
+	if not _solo and connected and run.director.phase in ["wave", "endless"]:
 		if _frame_watch.tick(now, _snapshot_id):
 			_set_combat_active(false)
 			_snapshot_wait = 0.0
@@ -405,7 +432,7 @@ func _physics_process(delta: float) -> void:
 	if _snapshot_wait <= 0.0:
 		_snapshot_wait += SNAP_PERIOD
 		_publish_snapshot()
-		if _frame_watch.needs_copy(now, _snapshot_id):
+		if not _solo and _frame_watch.needs_copy(now, _snapshot_id):
 			lan.call("repeat_world_baseline")
 
 func _set_local_sync_wait(waiting: bool) -> void:
@@ -526,7 +553,7 @@ func _receive_snapshot(frame: Dictionary) -> void:
 	else:
 		_set_music_stage("calm")
 	if is_instance_valid(fallback_label):
-		if not bool(connected.get(1, false)):
+		if not _solo and not bool(connected.get(1, false)):
 			fallback_label.text = "Ожидаем напарника"
 		elif phase == "idle":
 			fallback_label.text = "Арена готовится…"
@@ -548,7 +575,7 @@ func _sync_guest_wave_audio(phase: String, wave: int, initial_snapshot: bool) ->
 	elif phase == "break" and was_battle and wave > 0 and wave == prior_wave:
 		_call_if(audio, &"play", ["wave_clear"])
 
-func _spawn_enemy(request: Dictionary) -> void:
+func _spawn_enemy(request: Dictionary, inherited_attack := false) -> void:
 	if not authority or opponents.size() >= MAX_ENEMIES:
 		return
 	var key := int(request.get("spawn_id", request.get("id", 0)))
@@ -556,7 +583,13 @@ func _spawn_enemy(request: Dictionary) -> void:
 		return
 	var enemy: Node3D = _script(ENEMY_PATH).new()
 	enemy.name = "Enemy_%s" % key
-	enemy.call("configure", request, Callable(combat, "get_targets"), Callable(combat, "damage_player"))
+	var spec := request
+	if _solo:
+		spec = request.duplicate()
+		spec["hp_scale"] = float(request.get("hp_scale", 1.0)) * SOLO_ENEMY_HEALTH
+		if not inherited_attack:
+			spec["damage_scale"] = float(request.get("damage_scale", 1.0)) * SOLO_ENEMY_ATTACK
+	enemy.call("configure", spec, Callable(combat, "get_targets"), Callable(combat, "damage_player"))
 	if enemy.has_signal("killed"):
 		var gold := 0 if bool(request.get("route_guard", false)) else 2 + (3 if bool(request.get("elite", false)) else 0) + (15 if bool(request.get("legend", false)) else 0) + (10 if bool(request.get("gold", false)) else 0)
 		enemy.connect("killed", _enemy_killed.bind(key, gold))
@@ -611,7 +644,7 @@ func _enemy_event(event: Dictionary) -> void:
 				_support_id += 1
 				unit["id"] = _support_id
 				unit["spawn_id"] = _support_id
-				_spawn_enemy(unit)
+				_spawn_enemy(unit, true)
 		"summon_warning":
 			var cue := event.duplicate(true)
 			cue["type"] = "spawn_warning"
@@ -631,7 +664,7 @@ func _enemy_event(event: Dictionary) -> void:
 				var strikes: Dictionary = event.get("telegraph", {})
 				var broken: Array[String] = _workshop.damage_from(strikes)
 				if not broken.is_empty() and run != null:
-					for index: int in [0,1]:
+					for index: int in range(1 if _solo else 2):
 						_push_build(index, run.build_for(index))
 					_last_order = {"broken": broken, "id": "", "level": 0}
 		_:
@@ -805,7 +838,7 @@ func _choose(seat: int, offer_id: String, card_id: String) -> void:
 		run.choose(seat, offer_id, card_id)
 
 func _unhandled_key_input(event: InputEvent) -> void:
-	if not _initialized or not _last_input_enabled or not _battle_active or not event is InputEventKey or not event.pressed or event.echo:
+	if _solo or not _initialized or not _last_input_enabled or not _battle_active or not event is InputEventKey or not event.pressed or event.echo:
 		return
 	var key: int = event.physical_keycode if event.physical_keycode != 0 else event.keycode
 	if key == KEY_G:
@@ -849,7 +882,7 @@ func _action(seat: int, kind: String, data: Dictionary) -> void:
 	run.team_gold -= int(order["paid"])
 	_last_order = order
 	_last_order["seat"] = seat
-	for index: int in [0,1]:
+	for index: int in range(1 if _solo else 2):
 		_push_build(index, run.build_for(index))
 	_snapshot_wait = 0.0
 
@@ -930,4 +963,5 @@ func _result_received(result: Dictionary) -> void:
 	_set_combat_active(false)
 	_set_music_stage("results")
 	_call_if(audio, &"play", ["run_end"])
-	local_run_result.emit(result)
+	if not _solo:
+		local_run_result.emit(result)

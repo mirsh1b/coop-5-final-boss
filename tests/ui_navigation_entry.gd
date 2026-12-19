@@ -20,6 +20,11 @@ func _run() -> void:
 	viewport.add_child(menu)
 	await _frames()
 	var lan: Variant = root.get_node("Lan")
+	var host_action := _button("Создать сервер LAN")
+	var join_action := _button("Подключиться по IP")
+	_ok(host_action != null and join_action != null and _inside_scroll(host_action) and _inside_scroll(join_action), "both LAN launch paths fit immediately without scrolling")
+	_ok(_inside_scroll(_button("Настройки")) and _inside_scroll(_button("Выбор персонажа")) and _inside_scroll(_button("Постоянная прокачка")), "loadout, career and preferences visible on the first screen")
+	_ok(viewport.gui_get_focus_owner() == host_action and host_action.name == "HostRoom" and join_action.name == "JoinRoom", "native initial focus is a safe entry page, not an actual connection")
 	await _keyboard_journey()
 	await _click(_button("Подключиться по IP"))
 	var address: LineEdit = menu._address
@@ -27,6 +32,9 @@ func _run() -> void:
 	_ok(menu._page == "join" and viewport.gui_get_focus_owner() == address, "join opens focused on IP")
 	var paste := _button("Вставить адрес")
 	_ok(paste != null and not paste.disabled, "explicit paste button is available")
+	_ok(_inside_scroll(address) and _inside_scroll(paste) and _inside_scroll(_button("Войти в комнату")), "address, paste and matching primary action visible on one screen")
+	var back_join := _button("В главное меню")
+	_ok(_inside_scroll(menu._nick) and _inside_scroll(back_join), "identity and exit visible; nick=%s back=%s scroll=%s vp=%s" % [menu._nick.get_global_rect(),back_join.get_global_rect(),menu._scroller.scroll_vertical,viewport.size])
 	# With an isolated display this exercises the OS clipboard through the actual
 	# mouse button. Headless checks both the honest fallback and the same parser.
 	var clip := DisplayServer.has_feature(DisplayServer.FEATURE_CLIPBOARD)
@@ -150,6 +158,45 @@ func _pack_journey() -> void:
 	var local_wire: Array = root.get_node("Lan").call("_wire_loadout", "mortis")
 	_ok(local_wire == [a,c], "production LAN synchronizer now carries only the chosen pair")
 	_ok(not menu._profile_feedback.text.is_empty() and _inside_scroll(menu._profile_feedback), "compact viewport communicates which two packs moved")
+	await _shop_journey(profile, path)
+
+func _shop_journey(profile: Variant, path: String) -> void:
+	await _key(KEY_ESCAPE)
+	_ok(menu._page == "profile" and _inside_scroll(_button("Магазин")), "redesigned career hub exposes its separate store")
+	if not (profile.summary().get("next_steps", []) as Array).is_empty():
+		var goals: Node = (menu._content as VBoxContainer).find_child("NextCareerSteps", true, false)
+		_ok(goals != null and goals.get_child(0).get_child_count() in [2,3,4], "local profile roadmap has only one to three verified actionable rows")
+	await _click(_button("Магазин"))
+	var cost := 32
+	var id := "hero.gromm"
+	var buy := _shop_button("shop:buy:"+id)
+	if not is_instance_valid(buy): return
+	var original := FileAccess.get_file_as_string(path)
+	var balance: int = profile.summary().crystals
+	await _click(buy)
+	var cancel := (menu._content as VBoxContainer).find_child("ShopQuoteCancel", true, false) as Button
+	var quote := (menu._content as VBoxContainer).find_child("ShopQuoteAmount", true, false) as Label
+	_ok(menu._page == "shopbuy" and quote != null and str(cost) in quote.text and str(balance-cost) in quote.text, "shop quotes exact price and post-purchase balance")
+	_ok(viewport.gui_get_focus_owner() == cancel and FileAccess.get_file_as_string(path) == original, "opening price sheet focuses Cancel, never spends")
+	await _key(KEY_ENTER)
+	_ok(menu._page == "shop" and FileAccess.get_file_as_string(path) == original and viewport.gui_get_focus_owner() == _shop_button("shop:buy:"+id), "Enter safely backs out to the same offer")
+	await _click(_shop_button("shop:buy:"+id))
+	var reward: Dictionary = profile.award_run({"run_id":"nav-new-balance","boss":"mortis","waves_cleared":15,"mode":"quick","difficulty":2,"outcome":"win"})
+	_ok(reward.ok and profile.summary().crystals > balance, "second real receipt changes balance while quote is open")
+	var newest := FileAccess.get_file_as_string(path)
+	await _click(_button("Подтвердить покупку"))
+	_ok(not profile.is_unlocked(id) and FileAccess.get_file_as_string(path) == newest and not menu._profile_feedback.text.is_empty(), "old quote cannot spend at a changed balance")
+	balance = int(profile.summary().crystals)
+	await _click(_shop_button("shop:buy:"+id))
+	await _click(_button("Подтвердить покупку"))
+	_ok(profile.is_unlocked(id) and int(profile.summary().crystals) == balance - cost and _inside_scroll(menu._profile_feedback),"same genuine shop purchase only deducts the re-confirmed quote")
+
+func _shop_button(anchor: String) -> Button:
+	for node in menu.find_children("*", "Button", true, false):
+		if node is Button and node.is_visible_in_tree() and str(node.get_meta("menu_anchor", "")) == anchor:
+			return node
+	_ok(false, "missing shop navigation: " + anchor)
+	return null
 
 func _pack_button(id: String) -> Button:
 	for node in menu.find_children("*", "Button", true, false):

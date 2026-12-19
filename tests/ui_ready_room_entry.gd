@@ -53,6 +53,18 @@ func _drive() -> void:
 	if not await _until(func() -> bool: return menu._page == "lobby" and lan.seat_connected(1) and "0 из 2" in menu._lobby_caption.text, "both peers see initial 0/2"): return
 	await _frames()
 	if not _ok(_visible(menu._check_ready) and _visible(menu._lobby_caption), "both guests and hosts can read and act immediately"): return
+	var left := (menu._content as VBoxContainer).find_child("Seat0ReadyStatus", true, false) as Label
+	var right := (menu._content as VBoxContainer).find_child("Seat1ReadyStatus", true, false) as Label
+	var kit := (menu._content as VBoxContainer).find_child("RoomBoss", true, false) as Control
+	if not _ok(_visible(left) and _visible(right) and _visible(kit) and left.text == "Не готов" and right.text == "Не готов", "same screen exposes both status labels and boss; left=%s right=%s kit=%s scroll=%s view=%s" % [_shape(left),_shape(right),_shape(kit),menu._scroller.scroll_vertical,view.size]): return
+	if not _ok(not menu._rules_panel.visible and _visible(menu._rules_toggle), "less common room settings do not obscure Ready"): return
+	await _activate("Параметры комнаты")
+	if not _ok(menu._rules_panel.visible and _visible(menu._rules_title), "opening room rules shows its title; panel=%s title=%s scroll=%s vp=%s" % [_shape(menu._rules_panel),_shape(menu._rules_title),menu._scroller.scroll_vertical,view.size]): return
+	var rule_view: Dictionary = lan.lobby().get("players", {})
+	if not _ok(menu._check_ready.text == "Я готов" and not rule_view.get(0, {}).get("ready", false) and not rule_view.get(1, {}).get("ready", false), "opening room rules does not mark either authoritative seat ready"): return
+	if not _ok(menu._match_mode.disabled == (not lan.is_host()) and menu._match_difficulty.disabled == (not lan.is_host()), "all room rules continue to be host authority only"): return
+	await _activate("Закрыть параметры")
+	if not _ok(not menu._rules_panel.visible and view.gui_get_focus_owner() == menu._rules_toggle and _visible(menu._check_ready), "closing rules restores launcher and Ready; ready=%s toggle=%s scroll=%s focus=%s" % [_shape(menu._check_ready),_shape(menu._rules_toggle),menu._scroller.scroll_vertical,str(view.gui_get_focus_owner())]): return
 	_mark(role + "-zero")
 	if role == "host":
 		# Identical periodic lobby snapshots are intentionally coalesced by the
@@ -65,6 +77,7 @@ func _drive() -> void:
 		if not _ok(_button("Мои наборы") == null and not lan.lobby().players[1].has("draft_unlocks"), "fresh host has no copy of guest's private pack list in lobby UI or public snapshot"): return
 		if not await _until(func() -> bool: return "1 из 2" in menu._lobby_caption.text, "guest's readiness reached host"): return
 		if not _ok("Второй игрок готов" in menu._lobby_caption.text and "Нажмите" in menu._lobby_caption.text, "host invited to mark their own Ready"): return
+		if not _ok(_visible(left) and _visible(right) and left.text == "Не готов" and right.text == "✓ Готов", "confirmed teammate readiness updates only their own stable card"): return
 		if not await _until(func() -> bool: return _marked("guest-one"), "guest saw its own mark"): return
 		await _activate("Я готов")
 		if not await _until(func() -> bool: return "2 из 2" in menu._lobby_caption.text and not menu._leader_lobby.disabled, "host can start only after both marks"): return
@@ -173,6 +186,10 @@ func _drive() -> void:
 func _status(code: String, _detail: String) -> void:
 	if role == "guest" and code == "recovering" and menu._page == "lobby":
 		saw_recovery = "Связь потеряна" in menu._lobby_caption.text and menu._check_ready.disabled
+
+func _shape(c: Control) -> String:
+	if not is_instance_valid(c): return "<missing>"
+	return "%s %s [%s]" % [str(c.name), str(c.get_global_rect()), str(c.text) if c is Label else ""]
 
 func _visible(c: Control) -> bool:
 	if not is_instance_valid(c) or not c.is_visible_in_tree(): return false

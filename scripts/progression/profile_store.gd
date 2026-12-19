@@ -10,6 +10,7 @@ const META_PATH: String = "res://data/meta_unlocks.json"
 const Catalog = preload("res://scripts/progression/boss_catalog.gd")
 const Career = preload("res://scripts/progression/career_ledger.gd")
 const School = preload("res://scripts/progression/roster_school.gd")
+const NextSteps = preload("res://scripts/progression/career_next_steps.gd")
 const MAX_LEVEL: int = 50
 const EQUIPPED_PACK_SLOTS: int = 2
 const MAX_WALLET: int = 100_000_000
@@ -279,9 +280,12 @@ func summary() -> Dictionary:
 			pack_labels[str(item.id)] = str(item.name)
 	var school := _school_for(_state) if _read_error.is_empty() else School.evaluate({})
 	var starts: Dictionary = _eligible_starts(school)
+	var levels: Dictionary = {}
 	for hero: String in values:
 		var options := Catalog.mastery_openings(hero)
 		for option: Dictionary in options:
+			var level := int(option.level)
+			levels[level] = xp_for_level(level)
 			option["basis"] = _opening_basis(_state, hero, int(option.level), school) if _read_error.is_empty() else ""
 			option["available"] = _read_error.is_empty() and _opening_allowed(_state, hero, option, school)
 			option["pack_missing"] = str(pack_labels.get(option.requires_pack, "")) if not _state.unlocks.has(option.requires_pack) else ""
@@ -293,7 +297,7 @@ func summary() -> Dictionary:
 		item["can_purchase"] = bool(item.get("implemented", false)) and not bool(item.get("auto_unlock", false)) and not bool(item.unlocked) and int(_state.crystals) >= int(item.get("cost", 0))
 		item["requirement"] = str(item.get("requirement", ""))
 	var difficulty_unlocked: bool = is_unlocked("difficulty.nightmare")
-	return {
+	var view := {
 		"version": VERSION, "crystals": int(_state.crystals), "mastery": values, "roster_school": school,
 		"unlocks": (_state.unlocks as Array).duplicate(), "equipped_packs": draft_unlocks(), "total_runs": int(_state.total_runs),
 		"wins": int(_state.wins), "catalog": goods, "read_error": _read_error,
@@ -301,6 +305,8 @@ func summary() -> Dictionary:
 		"career": Career.summarize(_state, values),
 		"unlocked_difficulties": [1, 2, 3, 4] if difficulty_unlocked else [1, 2, 3],
 	}
+	view["next_steps"] = NextSteps.suggest(view, levels)
+	return view
 
 func is_unlocked(id: String) -> bool:
 	if (_state.unlocks as Array).has(id) or (id == "difficulty.nightmare" and int(_state.wins) > 0):

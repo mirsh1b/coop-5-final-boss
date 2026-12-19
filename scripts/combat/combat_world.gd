@@ -34,6 +34,7 @@ const GUEST_LEAD_CAP: float = 0.67
 const DEFAULT_SPAWNS := [Vector3(-3, 0, 2), Vector3(3, 0, 2)]
 var players: Dictionary = {}
 var authoritative: bool = true
+var _solo_practice := false
 var enabled: bool = false
 var input_enabled: bool = true
 var my_seat: int = 0
@@ -102,17 +103,18 @@ func _ready() -> void:
 		if recipe_script != null:
 			battle_relics = recipe_script.new() as RefCounted
 
-func setup(roster: Dictionary, authority: bool, local_seat: int, selected_difficulty: int = 2) -> void:
+func setup(roster: Dictionary, authority: bool, local_seat: int, selected_difficulty: int = 2, solo := false) -> void:
 	_reset()
 	difficulty_tier = clampi(selected_difficulty, 1, 4)
 	authoritative = authority
-	my_seat = clampi(local_seat, 0, 1)
+	_solo_practice = solo
+	my_seat = 0 if solo else clampi(local_seat, 0, 1)
 	if catalog == null and ResourceLoader.exists(CATALOG_PATH):
 		catalog = load(CATALOG_PATH) as Script
 	effects = FX.new()
 	effects.name = "CombatEffects"
 	add_child(effects)
-	for seat: int in range(2):
+	for seat: int in range(1 if solo else 2):
 		var spec: Dictionary = roster.get(seat, roster.get(str(seat), {}))
 		var id: String = str(spec.get("boss", spec.get("hero", "vulkan" if seat == 0 else "mortis"))).to_lower()
 		if not Kits.HEROES.has(id):
@@ -403,7 +405,7 @@ func damage_player(seat: int, amount: float, origin: Vector3 = Vector3.ZERO, kin
 		pair_armed = -1
 		_force_pose(p, "death", 9999999.0)
 		_emit("down", seat, p.pos)
-		if not wipe and players.size() == 2 and bool(players[0].down) and bool(players[1].down):
+		if not wipe and ((_solo_practice and seat == 0) or (players.size() == 2 and bool(players[0].down) and bool(players[1].down))):
 			wipe = true
 			all_players_down.emit()
 		return true
@@ -1779,7 +1781,7 @@ func snapshot() -> Dictionary:
 		if players.has(seat):
 			all[seat] = _export_player(players[seat])
 	var summons: Array[Dictionary] = []
-	var owned: Dictionary = {0: 0, 1: 0}
+	var owned: Dictionary = {0: 0} if _solo_practice else {0: 0, 1: 0}
 	for minion: Dictionary in minions:
 		owned[minion.seat] = int(owned.get(minion.seat, 0)) + 1
 		summons.append({"id": minion.id, "seat": minion.seat, "kind": minion.kind, "pos": minion.pos,

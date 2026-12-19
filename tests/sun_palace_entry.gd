@@ -57,6 +57,21 @@ func _ready() -> void:
 	if role=="home":
 		if not _click("Создать сервер LAN"): return
 		var choice:=_arena_picker()
+		if choice==null:
+			# The current setup screen uses saved rules openly in the lobby,
+			# not a second map selector. Open the real room UI to verify them.
+			var menu: Node=game.get("real_menu")
+			var adapter:=menu.find_child("RoomAdapter",true,false) as OptionButton
+			if adapter==null:
+				_fail("could not find the room adapter in the restored setup");return
+			for i in adapter.item_count:
+				if str(adapter.get_item_metadata(i))=="127.0.0.1":
+					adapter.select(i);adapter.item_selected.emit(i);break
+			if not _click("Открыть комнату"):return
+			for frame in 6:await get_tree().process_frame
+			_open_room_rules()
+			for frame in 3:await get_tree().process_frame
+			choice=_arena_picker()
 		if choice==null or choice.get_selected_metadata()!=region or choice.get_item_text(choice.selected)!=region_title:
 			_fail("fresh host did not restore its last chosen arena in the visible selector")
 			return
@@ -96,6 +111,22 @@ func _arena_picker() -> OptionButton:
 			if picker.get_item_metadata(i)==region and picker.get_item_text(i)==region_title:
 				return picker
 	return null
+
+func _open_room_rules() -> void:
+	var menu: Node=game.get("real_menu")
+	var panel:=menu.find_child("RoomRules",true,false) as Control
+	var choose:=menu.find_child("RoomRulesToggle",true,false) as Button
+	if is_instance_valid(panel) and not panel.is_visible_in_tree() and is_instance_valid(choose) and choose.is_visible_in_tree() and not choose.disabled:
+		choose.grab_focus()
+		choose.pressed.emit()
+
+func _close_room_rules() -> void:
+	var menu: Node=game.get("real_menu")
+	var panel:=menu.find_child("RoomRules",true,false) as Control
+	var choose:=menu.find_child("RoomRulesToggle",true,false) as Button
+	if is_instance_valid(panel) and panel.is_visible_in_tree() and is_instance_valid(choose) and choose.is_visible_in_tree() and not choose.disabled:
+		choose.grab_focus()
+		choose.pressed.emit()
 
 func _seat(i: int, online: bool) -> void:
 	if role!="host" or i!=1:return
@@ -295,25 +326,27 @@ func _lobby() -> void:
 	if role not in ["host","guest"]: return
 	var lobby:=Lan.lobby();var players: Dictionary=lobby.get("players",{})
 	if not bool(players.get(1,{}).get("connected",false)):return
-	var picker:=_arena_picker()
-	if picker==null:return
 	var active:=str(lobby.get("arena_id",""))
+	var picker:=_arena_picker()
+	if not seen.has("CONSENT") and picker==null:
+		_open_room_rules()
+		return
 	var revision:=int(lobby.get("revision",-1))
 	var me: Dictionary=players.get(Lan.local_seat(),{})
-	if active==region:
+	if active==region and not seen.has("CONSENT"):
 		if picker.get_selected_metadata()!=region or (role=="guest" and not picker.disabled):return
-		if not seen.has("CONSENT"):
-			if bool(me.get("ready",false)):
-				_fail("changing an arena silently retained the old Ready consent");return
-			mark("CONSENT")
-			new_consent_after = Time.get_ticks_msec()+250
+		if bool(me.get("ready",false)):
+			_fail("changing an arena silently retained the old Ready consent");return
+		mark("CONSENT")
+		_close_room_rules()
+		new_consent_after = Time.get_ticks_msec()+250
 	var now := Time.get_ticks_msec()
 	if not bool(me.get("ready",false)) and now>=new_consent_after and (ready_sent!=revision or now>=ready_retry):
 		var ready:=_button("Я готов")
 		if ready!=null and not ready.disabled:
 			ready_sent=revision; ready_retry=now+900; ready.pressed.emit()
 	if role=="host" and bool(players.get(0,{}).get("ready",false)) and bool(players.get(1,{}).get("ready",false)):
-		if active=="citadel" and not selected:
+		if active=="citadel" and not selected and is_instance_valid(picker):
 			for i in picker.item_count:
 				if picker.get_item_metadata(i)==region:
 					selected=true;picker.select(i);picker.item_selected.emit(i);return

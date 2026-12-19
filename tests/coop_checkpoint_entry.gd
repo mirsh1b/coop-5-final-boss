@@ -74,18 +74,22 @@ func _ready() -> void:
 	elif role == "lobby":
 		if not _click("Подключиться по IP"):
 			return
-		var names: Array[Node] = game.real_menu.find_children("*", "LineEdit", true, false)
-		var selectors: Array[Node] = game.real_menu.find_children("*", "OptionButton", true, false)
-		names = names.filter(func(x: Node) -> bool: return x.is_visible_in_tree())
-		selectors = selectors.filter(func(x: Node) -> bool: return x.is_visible_in_tree())
-		if names.size() != 2 or selectors.is_empty():
-			_fail("guest setup fields not present: %d fields, %d selectors, page %s" % [names.size(), selectors.size(), menu.get("_page")])
+		# Visual order may change with the layout. Use the actual named form controls
+		# rather than writing "nickname" into whichever LineEdit comes first.
+		var player_field:=menu.get("_nick") as LineEdit
+		var address_field:=menu.get("_address") as LineEdit
+		var picker:=game.real_menu.find_child("SetupBoss",true,false) as OptionButton
+		if picker==null:
+			for child: Node in game.real_menu.find_children("*","OptionButton",true,false):
+				if child.is_visible_in_tree():
+					picker=child as OptionButton;break
+		if player_field==null or address_field==null or player_field==address_field or picker==null or not player_field.is_visible_in_tree() or not address_field.is_visible_in_tree() or not picker.is_visible_in_tree():
+			_fail("guest identity, address and boss controls not genuinely visible")
 			return
-		for idx: int in 2:
-			var edit := names[idx] as LineEdit
-			edit.text = "Напарник QA" if idx == 0 else address
-			edit.text_changed.emit(edit.text)
-		var picker := selectors[0] as OptionButton
+		player_field.text = "Напарник QA"
+		player_field.text_changed.emit(player_field.text)
+		address_field.text = address
+		address_field.text_changed.emit(address_field.text)
 		for i: int in picker.item_count:
 			if str(picker.get_item_metadata(i)) == "mortis":
 				picker.select(i)

@@ -53,6 +53,9 @@ var _gold: Label
 var _boosts: Label
 var _power: Label
 var _minions: Label
+var _followers: PanelContainer
+var _treasury: PanelContainer
+var _solo_spacer: Control
 var _help: Label
 var _build_hint: Label
 var _pair_bar: ProgressBar
@@ -61,6 +64,7 @@ var _network: Label
 var _local_sync_wait := false
 var _watching_partner := false
 var _guide: CenterContainer
+var _guide_keys: Label
 var _reticle: Control
 var _combo_line: Label
 var _modal_note: Label
@@ -113,8 +117,20 @@ var _guide_seen := false
 var _guide_started := 0
 var _guide_saved := false
 
+var _session: Variant
+var _solo := false
+var _pair_card: PanelContainer
+
+
+func bind_session(link: Node) -> void:
+	# Session ownership is selected by GameRoot before the HUD enters the tree.
+	# Never reconnect the network singleton behind local practice.
+	if not is_inside_tree():
+		_session = link
+
 
 func _ready() -> void:
+	if _session == null: _session = Lan
 	process_mode = Node.PROCESS_MODE_ALWAYS
 	_catalog = load(CATALOG_PATH) if ResourceLoader.exists(CATALOG_PATH) else null
 	_create_ui()
@@ -122,16 +138,16 @@ func _ready() -> void:
 	if prefs.load(GUIDE_PATH) == OK:
 		_guide_seen = bool(prefs.get_value("controls", "primer_seen", false))
 	set_hud_visible(false)
-	Lan.match_started.connect(start_match)
-	Lan.lobby_returned.connect(_closed)
-	Lan.room_closed.connect(func(_why: String) -> void: _closed())
-	Lan.snapshot_received.connect(apply_snapshot)
-	Lan.offer_received.connect(show_offer)
-	Lan.offer_acknowledged.connect(_acknowledge)
-	Lan.match_ended.connect(show_result)
-	Lan.seat_status_changed.connect(_seat_changed)
-	Lan.world_readiness_changed.connect(_world_status_changed)
-	Lan.connection_status_changed.connect(_status_changed)
+	_session.match_started.connect(start_match)
+	_session.lobby_returned.connect(_closed)
+	_session.room_closed.connect(func(_why: String) -> void: _closed())
+	_session.snapshot_received.connect(apply_snapshot)
+	_session.offer_received.connect(show_offer)
+	_session.offer_acknowledged.connect(_acknowledge)
+	_session.match_ended.connect(show_result)
+	_session.seat_status_changed.connect(_seat_changed)
+	_session.world_readiness_changed.connect(_world_status_changed)
+	_session.connection_status_changed.connect(_status_changed)
 	_surface.resized.connect(_refit)
 
 
@@ -163,12 +179,17 @@ func start_match(config: Dictionary) -> void:
 	if _active and not str(config.get("match_id", "")).is_empty() and config.get("match_id") == _config.get("match_id"):
 		return
 	_config = config
+	_solo = bool(config.get("solo", false))
+	_hero_widgets[1].panel.visible = not _solo
+	_solo_spacer.visible = _solo
+	_pair_card.hide()
 	_watching_partner = false
 	_reticle.visible = true
 	var day := str(config.get("challenge_day", ""))
-	_wave_kicker.text = "ИСПЫТАНИЕ ДНЯ" if not day.is_empty() else "КОРОЛЕВСКАЯ ОСАДА"
+	_wave_kicker.text = "СОЛО · ТРЕНИРОВКА" if _solo else ("ИСПЫТАНИЕ ДНЯ" if not day.is_empty() else "")
+	_wave_kicker.visible = not _wave_kicker.text.is_empty()
 	_wave_kicker.tooltip_text = day + " UTC" if not day.is_empty() else ""
-	_local_seat = maxi(0, Lan.local_seat())
+	_local_seat = maxi(0, _session.local_seat())
 	_players = config.get("players", {})
 	_draft = {}
 	_result = {}
@@ -188,7 +209,7 @@ func start_match(config: Dictionary) -> void:
 	_last_pick = ""
 	_used_default = false
 	_chosen_panel = ""
-	_offline = not Lan.seat_connected(1)
+	_offline = not _solo and (not _session.seat_connected(1))
 	_boot_targets = true
 	_guide_started = 0
 	_guide_saved = false
@@ -220,7 +241,7 @@ func apply_snapshot(snapshot: Dictionary) -> void:
 	_combat = battle if battle is Dictionary else snapshot
 	var timeline: Variant = snapshot.get("waves", snapshot.get("wave_state", snapshot.get("wave", snapshot)))
 	_waves = timeline if timeline is Dictionary else snapshot
-	_read_team_route(_waves.get("team_choice", {}))
+	_read_team_route({} if _solo else _waves.get("team_choice", {}))
 	var treasury: Variant = snapshot.get("economy", snapshot)
 	_economy = treasury if treasury is Dictionary else snapshot
 	if not _shop_pending.is_empty():
@@ -303,7 +324,7 @@ func set_local_reward(receipt: Dictionary) -> void:
 
 func _seat_changed(_seat: int, _connected: bool) -> void:
 	if _active:
-		_offline = not Lan.seat_connected(1) or not Lan.seat_connected(0)
+		_offline = not _solo and (not _session.seat_connected(1) or not _session.seat_connected(0))
 		_draw_readings()
 		_refresh_modal()
 
@@ -317,7 +338,7 @@ func _status_changed(code: String, detail: String) -> void:
 	_connection_code = code
 	_connection_detail = detail
 	if _active:
-		_offline = not Lan.seat_connected(1) or not Lan.seat_connected(0) or code in ["recovering", "unreachable"]
+		_offline = not _solo and (not _session.seat_connected(1) or not _session.seat_connected(0) or code in ["recovering", "unreachable"])
 		_draw_readings()
 		_refresh_modal()
 
@@ -338,20 +359,24 @@ func _create_ui() -> void:
 	_main = Control.new()
 	_main.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	_surface.add_child(_main)
-	var top := UiSkin.row(8)
+	# A shallow combat rail: local health, the wave, the teammate. The
+	# middle of the arena remains clear even at the supported minimum size.
+	var top := UiSkin.row(7)
+	top.name = "CombatRail"
 	top.set_anchors_and_offsets_preset(Control.PRESET_TOP_WIDE)
-	top.offset_left = 17
-	top.offset_right = -17
-	top.offset_top = 13
+	top.offset_left = 10
+	top.offset_right = -10
+	top.offset_top = 8
 	_main.add_child(top)
 	top.add_child(_make_boss_panel(0))
-
 	var wave := UiSkin.column(0)
 	wave.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
-	_wave_kicker = UiSkin.label("КОРОЛЕВСКАЯ ОСАДА", 11, UiSkin.GOLD)
+	_wave_kicker = UiSkin.eyebrow("")
 	_wave_kicker.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_wave_kicker.hide()
 	wave.add_child(_wave_kicker)
-	_wave_label = UiSkin.title("ВОЛНА  1", 22)
+	_wave_label = UiSkin.section("Волна 1", 19)
+	_wave_label.name = "ActiveWave"
 	_wave_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	wave.add_child(_wave_label)
 	_wave_info = UiSkin.label("Ожидаем героев", 13, UiSkin.DIM)
@@ -360,109 +385,126 @@ func _create_ui() -> void:
 	_encounter_label = UiSkin.label("", 13, UiSkin.GOLD)
 	_encounter_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	_encounter_label.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+	_encounter_label.hide()
 	wave.add_child(_encounter_label)
-	var ward := UiSkin.card(wave, Color("#1b172bea"), Color("#ad805e"), 9, 4)
-	ward.custom_minimum_size.x = 155
+	var ward := UiSkin.card(wave, UiSkin.CARD, UiSkin.GOLD.darkened(.42), 6, 0)
+	ward.custom_minimum_size.x = 150
 	ward.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
 	top.add_child(ward)
 	top.add_child(_make_boss_panel(1))
+	_solo_spacer = UiSkin.flex(top)
+	_solo_spacer.hide()
 
-	var left := UiSkin.column(5)
-	_minions = UiSkin.label("", 15, UiSkin.PAPER)
-	_minions.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
-	left.add_child(UiSkin.label("СВИТА", 11, UiSkin.GOLD))
+	var left := UiSkin.column(1)
+	_minions = UiSkin.label("", 14, UiSkin.PAPER, true)
+	left.add_child(UiSkin.eyebrow("СВИТА"))
 	left.add_child(_minions)
-	var followers := UiSkin.card(left, Color("#181528e6"), Color("#5e5369"), 8, 2)
-	followers.set_anchors_and_offsets_preset(Control.PRESET_TOP_LEFT)
-	followers.position = Vector2(17, 108)
-	followers.custom_minimum_size.x = 119
-	_main.add_child(followers)
+	_followers = UiSkin.card(left, UiSkin.CARD, UiSkin.LINE, 5, 0)
+	_followers.name = "ActiveRetinue"
+	_followers.set_anchors_and_offsets_preset(Control.PRESET_TOP_LEFT)
+	_followers.offset_left = 10
+	_followers.offset_right = 142
+	_followers.offset_top = 85
+	_followers.hide()
+	_main.add_child(_followers)
 
-	var right := UiSkin.column(4)
-	_gold = UiSkin.label("0 золота", 16, UiSkin.GOLD)
+	var right := UiSkin.column(2)
+	_gold = UiSkin.label("0 золота", 15, UiSkin.GOLD, true)
+	_gold.name = "TreasuryBalance"
 	_boosts = UiSkin.label("", 13, UiSkin.DIM)
 	_power = UiSkin.label("", 13, UiSkin.TEAL, true)
-	_power.visible = false
+	_boosts.hide()
+	_power.hide()
+	# These two details belong in TAB, not in every frame over the arena.
+	_main.add_child(_boosts)
+	_main.add_child(_power)
 	_build_hint = UiSkin.label("", 13, UiSkin.TEAL)
 	_gold.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
-	_boosts.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
-	_power.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
 	_build_hint.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
 	right.add_child(_gold)
-	right.add_child(_boosts)
-	right.add_child(_power)
 	right.add_child(_build_hint)
 	_route_banner = UiSkin.label("", 13, UiSkin.GOLD, true)
 	_route_banner.name = "TeamRouteStatus"
 	_route_banner.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
 	_route_banner.hide()
 	right.add_child(_route_banner)
-	var treasury := UiSkin.card(right, Color("#181528e6"), Color("#7c6259"), 8, 2)
-	treasury.set_anchors_and_offsets_preset(Control.PRESET_TOP_RIGHT)
-	treasury.offset_top = 108
-	treasury.offset_right = -17
-	treasury.offset_left = -198
-	_main.add_child(treasury)
+	_treasury = UiSkin.card(right, UiSkin.CARD, UiSkin.LINE, 5, 0)
+	_treasury.name = "SharedTreasury"
+	_treasury.set_anchors_and_offsets_preset(Control.PRESET_TOP_RIGHT)
+	_treasury.offset_top = 85
+	_treasury.offset_right = -10
+	_treasury.offset_left = -192
+	_main.add_child(_treasury)
 
-	_network = UiSkin.outlined(UiSkin.label("", 16, UiSkin.CINDER), 6)
+	_network = UiSkin.outlined(UiSkin.label("", 15, UiSkin.CINDER, true), 6)
+	_network.name = "NetworkStatus"
 	_network.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	_network.set_anchors_and_offsets_preset(Control.PRESET_TOP_WIDE)
-	_network.offset_top = 118
+	_network.offset_left = 158
+	_network.offset_right = -204
+	_network.offset_top = 79
 	_main.add_child(_network)
 
-	_tactic_hint = UiSkin.outlined(UiSkin.label("", 16, UiSkin.GOLD, true), 6)
+	_tactic_hint = UiSkin.outlined(UiSkin.label("", 15, UiSkin.GOLD, true), 6)
 	_tactic_hint.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	_tactic_hint.set_anchors_and_offsets_preset(Control.PRESET_TOP_WIDE)
-	_tactic_hint.offset_left = 176
-	_tactic_hint.offset_right = -199
-	_tactic_hint.offset_top = 102
+	_tactic_hint.offset_left = 159
+	_tactic_hint.offset_right = -204
+	_tactic_hint.offset_top = 79
 	_main.add_child(_tactic_hint)
 	_tactic_hint.hide()
 
 	_guide = CenterContainer.new()
+	_guide.name = "StarterTips"
 	_guide.set_anchors_and_offsets_preset(Control.PRESET_TOP_WIDE)
-	_guide.offset_top = 127
-	_guide.offset_left = 174
-	_guide.offset_right = -198
+	_guide.offset_top = 132
+	_guide.offset_left = 159
+	_guide.offset_right = -204
 	_main.add_child(_guide)
-	var primer := UiSkin.column(3)
-	var primer_title := UiSkin.label("Ваша цель — защитить трон вдвоём", 15, UiSkin.GOLD, true)
-	primer_title.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	primer.add_child(primer_title)
-	var primer_keys := UiSkin.label("WASD · ЛКМ — удар · Shift — рывок · F1 — управление", 13, UiSkin.PAPER, true)
+	var primer := UiSkin.column(2)
+	_guide_keys = UiSkin.label("WASD · ЛКМ · Shift", 15, UiSkin.PAPER)
+	_guide_keys.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	primer.add_child(_guide_keys)
+	var primer_keys := UiSkin.label("F1 — управление   H — скрыть", 13, UiSkin.TEAL)
 	primer_keys.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	primer.add_child(primer_keys)
-	_guide.add_child(UiSkin.card(primer, Color("#171425ef"), Color("#94745d"), 8, 3))
+	_guide.add_child(UiSkin.card(primer, UiSkin.CARD, UiSkin.TEAL.darkened(.32), 7, 0))
 	_guide.hide()
 
-	var foot := UiSkin.column(4)
-	var bottom := CenterContainer.new()
+	var bottom := VBoxContainer.new()
+	bottom.name = "BottomCombatActions"
 	bottom.set_anchors_and_offsets_preset(Control.PRESET_BOTTOM_WIDE)
-	bottom.offset_left = 12
-	bottom.offset_right = -12
-	bottom.offset_top = -155
-	bottom.offset_bottom = -8
-	bottom.use_top_left = false
+	bottom.offset_left = 10
+	bottom.offset_right = -10
+	bottom.offset_top = -126
+	bottom.offset_bottom = -7
+	bottom.alignment = BoxContainer.ALIGNMENT_END
+	var foot := UiSkin.column(3)
+	foot.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
 	bottom.add_child(foot)
 	_main.add_child(bottom)
 
-	var pair_panel := UiSkin.column(2)
-	_pair_status = UiSkin.label("T вместе · Конец света", 13, UiSkin.GOLD)
+	var pair_panel := UiSkin.column(1)
+	_pair_status = UiSkin.label("Конец света", 13, UiSkin.GOLD)
 	_pair_status.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	pair_panel.add_child(_pair_status)
-	_pair_bar = UiSkin.bar(Color("#de9cee"), 6.0)
+	_pair_bar = UiSkin.bar(Color("#e1adf2"), 5.0)
 	pair_panel.add_child(_pair_bar)
-	var pair_card := UiSkin.card(pair_panel, Color("#171427ec"), Color("#926885"), 5, 2)
-	pair_card.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
-	pair_card.custom_minimum_size.x = 240
-	foot.add_child(pair_card)
+	_pair_card = UiSkin.card(pair_panel, UiSkin.CARD, Color("#876b96"), 4, 0)
+	_pair_card.name = "DuetCharge"
+	_pair_card.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
+	_pair_card.custom_minimum_size.x = 224
+	_pair_card.hide()
+	foot.add_child(_pair_card)
 
-	var abilities := UiSkin.row(5)
+	var abilities := UiSkin.row(4)
+	abilities.name = "AbilityStrip"
 	foot.add_child(abilities)
 	for config: Array in ABILITIES:
 		abilities.add_child(_ability_card(config))
 
-	_help = UiSkin.outlined(UiSkin.label("F  Взаимодействие    ·    TAB  Характеристики    ·    ESC  Меню", 13, UiSkin.PAPER), 5)
+	_help = UiSkin.outlined(UiSkin.label("", 14, UiSkin.PAPER, true), 5)
+	_help.name = "ContextHelp"
 	_help.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	foot.add_child(_help)
 
@@ -479,13 +521,13 @@ func _create_ui() -> void:
 	_combo_line = UiSkin.outlined(UiSkin.title("", 22, UiSkin.GOLD), 5)
 	_combo_line.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	_combo_line.set_anchors_and_offsets_preset(Control.PRESET_TOP_WIDE)
-	_combo_line.offset_top = 144
+	_combo_line.offset_top = 84
 	_main.add_child(_combo_line)
 	_combo_line.hide()
 	_style_ignore(_main)
 
 	_overlay = ColorRect.new()
-	_overlay.color = Color("#0a0714cf")
+	_overlay.color = Color("#091417cf")
 	_overlay.mouse_filter = Control.MOUSE_FILTER_STOP
 	_overlay.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	_surface.add_child(_overlay)
@@ -495,8 +537,8 @@ func _create_ui() -> void:
 	_scroll = ScrollContainer.new()
 	_scroll.follow_focus = true
 	_scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
-	_panel = UiSkin.column(13)
-	_dialog = UiSkin.card(_panel, Color("#1e172e"), Color("#b1896c"), 20, 10)
+	_panel = UiSkin.column(8)
+	_dialog = UiSkin.card(_panel, UiSkin.BASE, UiSkin.LINE, 14, 8)
 	_scroll.add_child(_dialog)
 	center.add_child(_scroll)
 	_overlay.hide()
@@ -504,47 +546,51 @@ func _create_ui() -> void:
 
 
 func _make_boss_panel(seat: int) -> PanelContainer:
-	var card := UiSkin.column(2)
-	var head := UiSkin.row(7)
+	var card := UiSkin.column(1)
+	var head := UiSkin.row(6)
 	card.add_child(head)
 	var portrait := Emblem.new()
-	portrait.custom_minimum_size = Vector2(39, 40)
+	portrait.custom_minimum_size = Vector2(31, 31)
+	portrait.size_flags_vertical = Control.SIZE_SHRINK_CENTER
 	head.add_child(portrait)
 	var names := UiSkin.column(0)
 	head.add_child(names)
-	var nickname := UiSkin.title("Ведущий" if seat == 0 else "Напарник", 18)
+	var nickname := UiSkin.section("Ведущий" if seat == 0 else "Напарник", 16)
 	nickname.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
 	names.add_child(nickname)
-	var status := UiSkin.label("Подготовка", 12, UiSkin.DIM)
+	var status := UiSkin.label("Подготовка", 13, UiSkin.DIM)
 	status.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
 	names.add_child(status)
-	var numbers := UiSkin.label("— / —", 12, UiSkin.PAPER)
+	var numbers := UiSkin.label("— / —", 13, UiSkin.PAPER)
 	numbers.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
 	head.add_child(numbers)
-	var bar := UiSkin.bar(UiSkin.CINDER if seat == 0 else UiSkin.TEAL, 10.0)
+	var bar := UiSkin.bar(UiSkin.TEAL, 7.0)
 	card.add_child(bar)
-	_hero_widgets.append({"nickname": nickname, "status": status, "hp": numbers, "bar": bar, "portrait": portrait, "target": 1.0, "hero": ""})
-	var panel := UiSkin.card(card, Color("#1b162bea"), Color("#86645c") if seat == 0 else Color("#597e77"), 8, 5)
+	var panel := UiSkin.card(card, UiSkin.CARD, UiSkin.LINE, 6, 0)
+	panel.name = "CombatSeat%d" % seat
+	_hero_widgets.append({"panel":panel, "nickname":nickname, "status":status, "hp":numbers, "bar":bar, "portrait":portrait, "target":1.0, "hero":""})
 	panel.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	return panel
 
 
 func _ability_card(entry: Array) -> PanelContainer:
 	var column := UiSkin.column(0)
-	var key := UiSkin.label(str(entry[1]), 14, UiSkin.GOLD)
+	var key := UiSkin.eyebrow(str(entry[1]), UiSkin.GOLD)
 	key.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	column.add_child(key)
 	var action := UiSkin.label(str(entry[2]), 13, UiSkin.PAPER)
 	action.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	action.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
 	column.add_child(action)
-	var seconds := UiSkin.label("Готово", 12, UiSkin.TEAL)
+	var seconds := UiSkin.label("Готово", 13, UiSkin.TEAL)
 	seconds.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	seconds.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
 	column.add_child(seconds)
-	var bar := UiSkin.bar(Color("#a882da"), 4)
+	var bar := UiSkin.bar(UiSkin.TEAL.darkened(.15), 4)
 	column.add_child(bar)
-	var caption := UiSkin.card(column, Color("#211936ec"), Color("#77618c"), 5, 3)
-	caption.custom_minimum_size = Vector2(86, 67)
+	var caption := UiSkin.card(column, UiSkin.CARD, UiSkin.LINE, 4, 0)
+	caption.custom_minimum_size = Vector2(88, 59)
+	caption.name = "Ability_" + str(entry[0])
 	_skills[entry[0]] = {"name": action, "time": seconds, "bar": bar, "base": str(entry[2]), "target": .0}
 	return caption
 
@@ -555,9 +601,9 @@ func _refit() -> void:
 	var viewport_size := _surface.size
 	if viewport_size.x <= 0:
 		viewport_size = get_viewport().get_visible_rect().size
-	var width := clampf(viewport_size.x - 42, 430, _wide_dialog_limit)
-	_scroll.custom_minimum_size = Vector2(width, minf(viewport_size.y - 36, 490))
-	_dialog.custom_minimum_size.x = width - 39
+	var width := clampf(viewport_size.x - 34, 430, _wide_dialog_limit)
+	_scroll.custom_minimum_size = Vector2(width, minf(viewport_size.y - 28, 510))
+	_dialog.custom_minimum_size.x = width - 18
 
 
 func _lookup(id: String) -> Dictionary:
@@ -612,11 +658,13 @@ func _draw_readings() -> void:
 		if id != controls.hero:
 			controls.hero = id
 			controls.portrait.show_boss(spec)
-		controls.nickname.text = str(hero.get("nickname", hero.get("nick", "Ведущий" if seat == 0 else "Напарник")))
+		var role := "Вы" if seat == _local_seat else "Напарник"
+		var nick := str(hero.get("nickname", hero.get("nick", "")))
+		controls.nickname.text = role if nick.is_empty() else "%s · %s" % [role, nick]
 		var hp := maxf(0, float(hero.get("hp", hero.get("max_hp", 1.0))))
 		var cap := maxf(1, float(hero.get("max_hp", 1.0)))
 		controls.hp.text = "%d / %d" % [ceili(hp), roundi(cap)] if hero.has("max_hp") else "— / —"
-		var paused := not Lan.seat_connected(seat)
+		var paused: bool = not _solo and not _session.seat_connected(seat)
 		var down := bool(hero.get("down", hero.get("dead", false)))
 		var progress := float(hero.get("revive_progress", 0))
 		var phase := clampi(int(hero.get("phase", 1)), 1, 3)
@@ -655,11 +703,11 @@ func _draw_readings() -> void:
 	var wave := maxi(1, int(_waves.get("wave", 1)))
 	var limit := int(_waves.get("max_waves", MODE_LIMIT.get(str(_config.get("mode", "quick")), 15)))
 	var phase := str(_waves.get("phase", "idle"))
-	_wave_label.text = "ВОЛНА  %d / %s" % [wave, ("∞" if limit <= 0 or bool(_waves.get("endless", false)) else str(limit))]
+	_wave_label.text = "Волна %d / %s" % [wave, ("∞" if limit <= 0 or bool(_waves.get("endless", false)) else str(limit))]
 	var remain := int(_waves.get("enemies_remaining", _waves.get("remaining", 0)))
 	var clock := maxf(0, float(_waves.get("seconds_left", .0)))
 	if phase in ["break", "draft", "intermission"]:
-		_wave_info.text = "Передышка · %ds" % ceili(clock) if clock > .0 else "Передышка"
+		_wave_info.text = "Передышка · %d с" % ceili(clock) if clock > .0 else "Передышка"
 	elif phase in ["victory", "win", "complete"]:
 		_wave_info.text = "Осада отражена"
 	elif phase in ["wave", "endless", "combat"]:
@@ -685,40 +733,43 @@ func _draw_readings() -> void:
 		_power.text = "Связка: " + str(links[0].get("name", ""))
 	else:
 		_power.text = ""
-	_power.visible = not _power.text.is_empty()
+	# Form, boons and synergies are still read aloud and rendered in TAB.
 	var counts: Dictionary = _combat.get("minion_counts", {})
 	var minion_count: Variant = counts.get(_local_seat, player.get("minion_count", player.get("minions", _combat.get("minion_count", 0))))
 	if minion_count is Array or minion_count is Dictionary:
 		minion_count = minion_count.size()
 	_minions.text = "%d в бою" % int(minion_count)
-	var theirs := int(counts.get(1 - _local_seat, 0))
+	var theirs := 0 if _solo else int(counts.get(1 - _local_seat, 0))
 	if theirs > 0:
-		_minions.text += " · союзник %d" % theirs
+		_minions.text += " · друг %d" % theirs
+	_followers.visible = int(minion_count) > 0 or theirs > 0
 	if _showing_modal == "stats":
 		_update_stats_widgets()
 	_build_hint.text = "B · Постройки" if _construction_available() else ""
 	_build_hint.visible = not _build_hint.text.is_empty()
 	_sync_route_widgets()
 	if _offline:
-		_network.text = "Напарник потерял связь" if Lan.is_host() else _connection_detail
-	elif not Lan.world_pair_ready():
-		_network.text = "Напарник загружает арену…" if Lan.is_world_ready(_local_seat) else "Загружаем арену…"
-	elif _local_sync_wait or bool(_model.get("state_sync_wait", false)):
+		_network.text = "Напарник потерял связь" if _session.is_host() else _connection_detail
+	elif not _solo and not _session.world_pair_ready():
+		_network.text = "Напарник загружает арену…" if _session.is_world_ready(_local_seat) else "Загружаем арену…"
+	elif not _solo and (_local_sync_wait or bool(_model.get("state_sync_wait", false))):
 		_network.text = "Сверяем поле боя с напарником… Бой на паузе."
-	elif float(_model.get("rejoin_seconds", 0.0)) > 0.0:
+	elif not _solo and float(_model.get("rejoin_seconds", 0.0)) > 0.0:
 		_network.text = "Снова вместе! Бой через %d…" % ceili(float(_model.rejoin_seconds))
 	else:
 		_network.text = ""
 	_network.visible = not _network.text.is_empty() and not _overlay.visible
-	if not _local_sync_wait and not bool(_model.get("state_sync_wait", false)) and Lan.world_pair_ready() and float(_model.get("rejoin_seconds", 0.0)) <= 0.0 and phase in ["wave", "endless"] and wave == 1 and not _guide_seen and _guide_started == 0:
+	if bool(_comfort.get("hud_tips", true)) and not _local_sync_wait and not bool(_model.get("state_sync_wait", false)) and (_solo or _session.world_pair_ready()) and float(_model.get("rejoin_seconds", 0.0)) <= 0.0 and phase in ["wave", "endless"] and wave == 1 and not _guide_seen and _guide_started == 0:
 		_guide_started = Time.get_ticks_msec()
 	var power := clampf(float(_combat.get("destruction", _model.get("destruction", 0.0))), 0, 1)
 	_pair_bar.value = power
 	var timer := float(_combat.get("pair_window", 0))
 	var armed_by := int(_combat.get("pair_armed", -1))
+	var duel_ready := bool(_combat.get("pair_ready", false))
+	_pair_card.visible = not _solo and (power > .005 or timer > .0 or duel_ready)
 	if timer > .0:
 		_pair_status.text = "%s · T · %.1f с" % ["Вы готовы" if armed_by == _local_seat else "Напарник готов", timer]
-	elif bool(_combat.get("pair_ready", false)):
+	elif duel_ready:
 		_pair_status.text = "КОНЕЦ СВЕТА · нажмите T оба"
 	else:
 		_pair_status.text = "Конец света · %d%%" % roundi(power * 100)
@@ -726,7 +777,9 @@ func _draw_readings() -> void:
 	var calls: Dictionary = _model.get("rally_calls", {})
 	var mine_call: Dictionary = calls.get(_local_seat, {})
 	var other_call: Dictionary = calls.get(1 - _local_seat, {})
-	if bool(player.get("down", false)):
+	if _solo:
+		_help.text = "F1  Управление  ·  Tab  Характеристики  ·  Esc  Меню" if bool(_comfort.get("hud_tips", true)) else ""
+	elif bool(player.get("down", false)):
 		_help.text = "Вы пали · G — позвать на помощь"
 		if float(player.get("revive_progress", 0.0)) > 0.0:
 			_help.text = "Напарник поднимает вас · %d%%" % mini(99, ceili(float(player.revive_progress) * 100.0))
@@ -743,7 +796,8 @@ func _draw_readings() -> void:
 	elif not mine_call.is_empty():
 		_help.text = "Напарник идёт к вашей метке" if bool(mine_call.get("answered", false)) else "Метка сбора поставлена"
 	else:
-		_help.text = "G  Сбор    ·    F  Помощь    ·    TAB  Характеристики    ·    ESC  Меню"
+		_help.text = "F1  Управление  ·  Tab  Характеристики  ·  Esc  Меню" if bool(_comfort.get("hud_tips", true)) else ""
+	_help.visible = not _help.text.is_empty()
 
 
 func _rescue_hint(helper: Dictionary, fallen: Dictionary, request: Dictionary) -> String:
@@ -791,13 +845,9 @@ func _process(delta: float) -> void:
 	var a := 1.0 if _reduced_motion else 1.0 - exp(-delta * 15.0)
 	var guide_elapsed := Time.get_ticks_msec() - _guide_started
 	_tactic_hint.visible = not _tactic_hint.text.is_empty() and _showing_modal.is_empty() and not _combo_line.visible and not _network.visible
-	_guide.visible = not _local_sync_wait and not bool(_model.get("state_sync_wait", false)) and _guide_started > 0 and guide_elapsed < 9200 and _showing_modal.is_empty() and Lan.world_pair_ready() and float(_model.get("rejoin_seconds", 0.0)) <= 0.0
+	_guide.visible = bool(_comfort.get("hud_tips", true)) and not _local_sync_wait and not bool(_model.get("state_sync_wait", false)) and _guide_started > 0 and guide_elapsed < 8000 and _showing_modal.is_empty() and not _network.visible and not _tactic_hint.visible and not _combo_line.visible and (_solo or _session.world_pair_ready()) and float(_model.get("rejoin_seconds", 0.0)) <= 0.0
 	if _guide.visible and guide_elapsed > 2800 and not _guide_saved:
-		_guide_saved = true
-		_guide_seen = true
-		var prefs := ConfigFile.new()
-		prefs.set_value("controls", "primer_seen", true)
-		prefs.save(GUIDE_PATH)
+		_remember_primer()
 	for hero: Dictionary in _hero_widgets:
 		hero.bar.value = lerpf(float(hero.bar.value), float(hero.target), a)
 	for label: Dictionary in _skills.values():
@@ -813,6 +863,23 @@ func _process(delta: float) -> void:
 		_combo_line.hide()
 		_combo_until = 0
 	_update_note()
+
+
+func _remember_primer() -> void:
+	if _guide_saved: return
+	_guide_saved = true
+	_guide_seen = true
+	var prefs := ConfigFile.new()
+	prefs.load(GUIDE_PATH)
+	prefs.set_value("controls", "primer_seen", true)
+	prefs.save(GUIDE_PATH)
+
+
+func _dismiss_primer() -> void:
+	if _guide_started > 0:
+		_remember_primer()
+		_guide_started = 0
+		_guide.hide()
 
 
 func _read_team_route(value: Variant) -> void:
@@ -833,7 +900,7 @@ func _read_team_route(value: Variant) -> void:
 
 
 func _route_break() -> bool:
-	return _active and _result.is_empty() and not _route_card.is_empty() and str(_waves.get("phase", "")) in ["break", "draft", "intermission"] and str(_route_card.state) in ["open", "normal", "accepted"]
+	return _active and not _solo and _result.is_empty() and not _route_card.is_empty() and str(_waves.get("phase", "")) in ["break", "draft", "intermission"] and str(_route_card.state) in ["open", "normal", "accepted"]
 
 
 func _route_connected() -> bool:
@@ -862,7 +929,7 @@ func _vote_team_route(id: String, option: String, origin: int) -> void:
 
 
 func _send_team_route_action(id: String, option: String) -> bool:
-	return Lan.submit_action("team_choice", {"id":id, "choice":option})
+	return _session.submit_action("team_choice", {"id":id, "choice":option})
 
 
 func _sync_route_widgets() -> void:
@@ -1137,7 +1204,7 @@ func _choose_card(index: int) -> void:
 	if card_id.is_empty() or offer_id.is_empty():
 		return
 	_pending_pick = card_id
-	if not Lan.submit_upgrade(offer_id, card_id):
+	if not _session.submit_upgrade(offer_id, card_id):
 		_pending_pick = ""
 		if is_instance_valid(_modal_note):
 			_modal_note.text = "Выбор не принят. Проверьте связь и попробуйте ещё раз."
@@ -1160,20 +1227,20 @@ func _update_note() -> void:
 		if not _draft.is_empty() and _last_pick.is_empty():
 			_modal_note.text += " · У вас ещё есть выбор улучшения" if left > 0 else "У вас ещё есть выбор улучшения"
 	elif _showing_modal == "lost":
-		_modal_note.text = _connection_detail if not Lan.is_host() else "Напарнику нужно вернуться в ту же комнату: " + Lan.invite_address()
+		_modal_note.text = _connection_detail if not _session.is_host() else "Напарнику нужно вернуться в ту же комнату: " + _session.invite_address()
 
 
 func _lost_panel() -> void:
-	_panel_heading("СЕТЕВАЯ ПАУЗА", "Напарник потерял связь" if Lan.is_host() else "Связь с ведущим потеряна",
-		"Место в забеге сохранено. Закрывать комнату не нужно." if Lan.is_host() else "Если ведущий не закрыл комнату, можно вернуться к текущей волне.")
+	_panel_heading("СЕТЕВАЯ ПАУЗА", "Напарник потерял связь" if _session.is_host() else "Связь с ведущим потеряна",
+		"Место в забеге сохранено. Закрывать комнату не нужно." if _session.is_host() else "Если ведущий не закрыл комнату, можно вернуться к текущей волне.")
 	_modal_note = UiSkin.label("", 15, UiSkin.GOLD, true)
 	_panel.add_child(_modal_note)
 	var actions := UiSkin.row()
 	_panel.add_child(actions)
-	if Lan.is_host():
-		actions.add_child(UiSkin.button("Скопировать адрес", func() -> void: DisplayServer.clipboard_set(Lan.invite_address()), true))
+	if _session.is_host():
+		actions.add_child(UiSkin.button("Скопировать адрес", func() -> void: DisplayServer.clipboard_set(_session.invite_address()), true))
 	elif _connection_code == "unreachable":
-		actions.add_child(UiSkin.button("Подключиться снова", func() -> void: Lan.reconnect_last(), true))
+		actions.add_child(UiSkin.button("Подключиться снова", func() -> void: _session.reconnect_last(), true))
 	actions.add_child(UiSkin.button("Покинуть забег", _set_panel.bind("leave")))
 	_update_note()
 
@@ -1184,8 +1251,7 @@ func _set_panel(panel: String) -> void:
 
 
 func _pause_panel() -> void:
-	_panel_heading("МЕНЮ ЗАБЕГА", "Не отвлекайтесь от героев", "Открытое меню не останавливает бой у напарника.")
-	_panel.add_child(UiSkin.label("WASD движение · мышь камера · ЛКМ/ПКМ атаки · Q E способности · R ульта · Shift рывок · Space прыжок · G позвать напарника · F возродить · T совместная ульта", 15, UiSkin.PAPER, true))
+	_panel_heading("ТРЕНИРОВКА" if _solo else "МЕНЮ ЗАБЕГА", "Меню забега", "Тренировка без сохранения наград и прогресса." if _solo else "Открытое меню не останавливает бой у напарника.")
 	_panel.add_child(UiSkin.button("Продолжить", _set_panel.bind(""), true))
 	_panel.add_child(UiSkin.button("Характеристики", _set_panel.bind("stats")))
 	_panel.add_child(UiSkin.button("Управление [F1]", _set_panel.bind("controls")))
@@ -1200,7 +1266,7 @@ func _comfort_panel() -> void:
 	var details := UiSkin.column(6)
 	_panel.add_child(details)
 	for opt: Array in [["shake","Тряска камеры",true], ["reduced_motion","Уменьшить движение",false],
-			["damage_numbers","Цифры урона",true]]:
+			["damage_numbers","Цифры урона",true], ["hud_tips","Подсказки клавиш",true]]:
 		var toggle := CheckButton.new()
 		var key: String = opt[0]
 		toggle.text = opt[1]
@@ -1255,14 +1321,15 @@ func _comfort_slider(parent: VBoxContainer, caption: String, key: String, low: f
 
 
 func _control_panel() -> void:
-	_panel_heading("ПАМЯТКА БОССА", "Управление", "Памятка открыта только у вас. Бой на стороне напарника продолжается.")
+	_panel_heading("КЛАВИШИ И МЫШЬ", "Управление", "F1 закрывает памятку." if _solo else "Памятка открыта только у вас; у напарника бой продолжается.")
 	for item: Array in GUIDE:
+		if _solo and item[0] in ["Дуэт", "Сигналы", "Помощь"]: continue
 		var section := UiSkin.column(2)
 		section.add_child(UiSkin.title(item[0], 19, UiSkin.GOLD))
 		section.add_child(UiSkin.label(item[1], 15, UiSkin.PAPER, true))
 		_panel.add_child(section)
 	var difficulty := int(_config.get("difficulty", 2))
-	if not Recovery.shares_break_heal(difficulty):
+	if not _solo and not Recovery.shares_break_heal(difficulty):
 		var fraction := roundi(Recovery.unattended_fraction(difficulty) * 100.0)
 		_panel.add_child(UiSkin.label("Подъём за 4 секунды вернёт %d%% здоровья. Если бросить напарника до конца волны, он встанет с %d%% и пропустит лечение передышки." % [roundi(Recovery.PARTNER_FRACTION * 100.0), fraction], 15, UiSkin.GOLD, true))
 	_panel.add_child(UiSkin.button("Закрыть [F1]", _set_panel.bind(""), true))
@@ -1270,20 +1337,20 @@ func _control_panel() -> void:
 
 func _leave_panel() -> void:
 	_panel_heading("ВЫХОД ИЗ ЗАБЕГА", "Покинуть игру?",
-		"Вы ведущий: закрытие комнаты завершит этот забег для обоих." if Lan.is_host() else "Ваше место останется в забеге. Пока ведущий держит комнату, можно переподключиться.")
+		"Тренировка завершится. Ничего сохранять не нужно." if _solo else ("Вы ведущий: закрытие комнаты завершит этот забег для обоих." if _session.is_host() else "Ваше место останется в забеге. Пока ведущий держит комнату, можно переподключиться."))
 	_panel.add_child(UiSkin.button("Остаться", _set_panel.bind(""), true))
-	_panel.add_child(UiSkin.button("Выйти в главное меню", func() -> void: Lan.leave(true)))
+	_panel.add_child(UiSkin.button("Завершить тренировку" if _solo else "Выйти в главное меню", func() -> void: _session.leave(true)))
 
 
 func _stats_table(players: Dictionary, live: bool = false) -> void:
 	var table := GridContainer.new()
-	table.columns = 3
+	table.columns = 2 if _solo else 3
 	table.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	table.add_theme_constant_override("h_separation", 14)
 	table.add_theme_constant_override("v_separation", 10)
 	_panel.add_child(table)
 	table.add_child(UiSkin.label("Показатель", 15, UiSkin.DIM))
-	for seat in [0, 1]:
+	for seat in ([0] if _solo else [0, 1]):
 		var data: Dictionary = players.get(seat, players.get(str(seat), {}))
 		var nickname := str(data.get("nickname", data.get("nick", _state(seat).get("nickname", "Босс %d" % (seat + 1)))))
 		var label := UiSkin.title(nickname, 18, UiSkin.GOLD if seat == 0 else UiSkin.TEAL)
@@ -1292,7 +1359,7 @@ func _stats_table(players: Dictionary, live: bool = false) -> void:
 		table.add_child(label)
 	for line: Array in STATS:
 		table.add_child(UiSkin.label(line[0], 16, UiSkin.PAPER))
-		for seat in [0, 1]:
+		for seat in ([0] if _solo else [0, 1]):
 			var data: Dictionary = players.get(seat, players.get(str(seat), {}))
 			var label := UiSkin.label(_stat_number(data, line[1]), 16, UiSkin.PAPER)
 			table.add_child(label)
@@ -1314,7 +1381,11 @@ func _update_stats_widgets() -> void:
 			node.label.text = _stat_number(_state(int(node.seat)), node.keys)
 
 func _stats_panel() -> void:
-	_panel_heading("ЛЕТОПИСЬ ДУЭТА", "Характеристики", "У каждого босса свой вклад в оборону трона.")
+	_panel_heading("ТЕКУЩИЙ ЗАБЕГ", "Характеристики", "Ваши показатели и выбранные улучшения." if _solo else "Личные улучшения и вклад обоих боссов.")
+	if not _boosts.text.is_empty():
+		_panel.add_child(UiSkin.label(_boosts.text, 14, UiSkin.DIM, true))
+	if not _power.text.is_empty():
+		_panel.add_child(UiSkin.label(_power.text, 15, UiSkin.TEAL, true))
 	var form := str(_local_build.get("form_name", ""))
 	if not form.is_empty():
 		_panel.add_child(UiSkin.tag(form, UiSkin.TEAL))
@@ -1358,7 +1429,7 @@ func _result_panel() -> void:
 	var finished := int(_result.get("completed_waves", _result.get("wave", _waves.get("wave", 1))))
 	var elapsed := maxi(0, roundi(float(_result.get("active_seconds", _waves.get("active_elapsed", 0.0)))))
 	var setting := str(MODE_TITLE.get(_result.get("mode", _config.get("mode", "quick")), "Локальный забег"))
-	_panel_heading("ИТОГИ ОСАДЫ", ("Забег окончен" if bool(_result.get("retired", false)) else ("Трон выстоял" if win else "Трон пал")),
+	_panel_heading("СОЛО-ТРЕНИРОВКА" if _solo else "ИТОГИ ОСАДЫ", ("Забег окончен" if bool(_result.get("retired", false)) else ("Трон выстоял" if win else "Трон пал")),
 		"Пройдено волн: %d · %s · %02d:%02d" % [finished, setting, floori(elapsed / 60.0), elapsed % 60])
 	var arena_id := str(_result.get("arena_id", _config.get("arena_id", "citadel")))
 	var day := str(_result.get("challenge_day", _config.get("challenge_day", "")))
@@ -1366,6 +1437,16 @@ func _result_panel() -> void:
 		_panel.add_child(UiSkin.tag("ИСПЫТАНИЕ ДНЯ · " + day + " UTC", UiSkin.GOLD))
 	_panel.add_child(UiSkin.label(str(ARENA_TITLE.get(arena_id, ARENA_TITLE.citadel)), 14, UiSkin.DIM, true))
 	var players: Dictionary = _result.get("players", _result.get("stats", _players))
+	if _solo:
+		var note := UiSkin.label("Это была тренировка. Кристаллы, опыт и рекорды не начислены.", 15, UiSkin.DIM, true)
+		note.name = "PracticeReceipt"
+		_panel.add_child(note)
+		var retry := UiSkin.button("К настройкам тренировки", func() -> void: _session.return_to_lobby(), true)
+		retry.name = "ReturnToPractice"
+		retry.set_meta(FOCUS_KEY, "result:practice")
+		_panel.add_child(retry)
+		_stats_table(players)
+		return
 	var local: Dictionary = players.get(_local_seat, players.get(str(_local_seat), {}))
 	var reward := int(_local_reward.get("crystals", local.get("crystals", _result.get("crystals", 0))))
 	var xp := int(_local_reward.get("xp", 0))
@@ -1424,11 +1505,11 @@ func _result_panel() -> void:
 			_panel.add_child(more)
 	var row := UiSkin.row()
 	_panel.add_child(row)
-	if Lan.is_host():
-		row.add_child(UiSkin.button("Вернуться в лобби", func() -> void: Lan.return_to_lobby(), true))
+	if _session.is_host():
+		row.add_child(UiSkin.button("Вернуться в лобби", func() -> void: _session.return_to_lobby(), true))
 	else:
 		_panel.add_child(UiSkin.label("Можно остаться в комнате и дождаться ведущего.", 15, UiSkin.DIM, true))
-	row.add_child(UiSkin.button("В главное меню", func() -> void: Lan.leave(false)))
+	row.add_child(UiSkin.button("В главное меню", func() -> void: _session.leave(false)))
 	# Informational only: action focus, private receipts and ordinary results
 	# stay where they were. A returning player can trust the terminal record
 	# even if they missed the objective's last world snapshot.
@@ -1515,7 +1596,7 @@ func _buy_building(id: String, level: int, cost: int) -> void:
 		return
 	# Send the offer displayed on this button, never the price of a subsequent tier.
 	# The host validates the quote again before spending any shared gold.
-	if Lan.submit_action("build", {"id": id, "level": level, "cost": cost}):
+	if _session.submit_action("build", {"id": id, "level": level, "cost": cost}):
 		_shop_pending = {"id": id, "level": level, "expiry": Time.get_ticks_msec() + 750}
 		_refresh_modal()
 
@@ -1552,7 +1633,10 @@ func _input(event: InputEvent) -> void:
 		if _showing_modal in ["lost", "result", "draft"]:
 			return
 		_set_panel("pause" if _showing_modal.is_empty() else "")
+	elif code == KEY_H and _guide.visible and not (event.ctrl_pressed or event.alt_pressed or event.meta_pressed or event.shift_pressed):
+		_dismiss_primer()
 	elif code == KEY_F1 and _showing_modal in ["", "pause", "controls"]:
+		_dismiss_primer()
 		_set_panel("" if _showing_modal == "controls" else "controls")
 	elif code == KEY_TAB and _showing_modal in ["", "stats"]:
 		_set_panel("stats" if _showing_modal.is_empty() else "")

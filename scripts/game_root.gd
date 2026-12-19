@@ -2,6 +2,9 @@ extends Node
 
 const Preview := preload("res://scripts/menu_vista.gd")
 const Match = preload("res://scripts/network_match.gd")
+const Solo = preload("res://scripts/solo_session.gd")
+const LanRules = preload("res://autoload/lan_session.gd")
+const Catalog = preload("res://scripts/progression/boss_catalog.gd")
 const MENU_PATH := "res://ui/main_menu.tscn"
 const AUDIO_PATH := "res://addons/boss_audio/runtime.gd"
 const Profile = preload("res://scripts/progression/profile_store.gd")
@@ -9,6 +12,7 @@ const Profile = preload("res://scripts/progression/profile_store.gd")
 var lan: Node
 var real_menu: Node
 var active_match: Node3D
+var _solo_session: Node
 var _profile: RefCounted
 var _preferences: Dictionary = {}
 var _audio_runtime: Node
@@ -52,7 +56,9 @@ func request_quit() -> void:
 	Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
 	if is_instance_valid(_audio_runtime) and _audio_runtime.has_method("shutdown"):
 		_audio_runtime.call("shutdown")
-	if is_instance_valid(lan):
+	if is_instance_valid(_solo_session):
+		_finish_solo(_solo_session)
+	elif is_instance_valid(lan):
 		lan.call("leave", true)
 	# The mixer retires its streaming playbacks on its own thread.
 	await get_tree().create_timer(0.24, true, false, true).timeout
@@ -110,6 +116,8 @@ func _show_menu() -> void:
 			real_menu.call("bind_profile", _profile)
 		if real_menu.has_method("set_external_audio_mix"):
 			real_menu.call("set_external_audio_mix", is_instance_valid(_audio_runtime) and _audio_runtime.has_method("set_mix"))
+		if real_menu.has_method("set_solo_launcher"):
+			real_menu.call("set_solo_launcher", start_solo)
 		menu_layer.add_child(real_menu)
 		if real_menu.has_method("preferences"):
 			_preferences = real_menu.call("preferences")
@@ -129,9 +137,58 @@ func _show_menu() -> void:
 		shell.show()
 	_calm_menu()
 
-func _match_started(config: Dictionary) -> void:
-	if _quitting:
+func start_solo(nickname: String, boss: String, mode: String, difficulty: int, arena_id: String) -> Error:
+	if _quitting or not is_instance_valid(_profile) or is_instance_valid(active_match) or is_instance_valid(_solo_session):
+		return ERR_BUSY
+	if is_instance_valid(lan) and not bool(lan.call("can_start_local_practice")):
+		return ERR_BUSY
+	var clean := LanRules.sanitize_nickname(nickname)
+	if clean.is_empty() or mode != "quick" or difficulty < 1 or difficulty > 3 or not Catalog.is_enabled(boss):
+		return ERR_INVALID_PARAMETER
+	if not bool(_profile.call("is_unlocked", "hero." + boss)):
+		return ERR_UNAUTHORIZED
+	if not LanRules.available_arenas().has(arena_id):
+		return ERR_UNAVAILABLE
+	var player := {"boss": boss, "nickname": clean, "connected": true, "draft_unlocks": _profile.call("draft_unlocks")}
+	var starts: Dictionary = _profile.call("opening_styles")
+	if starts.has(boss):
+		player["opening_style"] = starts[boss]
+	var cfg := {
+		"match_id": "practice:" + Crypto.new().generate_random_bytes(12).hex_encode(),
+		"solo": true, "mode": mode, "difficulty": difficulty, "arena_id": arena_id, "seed": randi(),
+		"players": {0: player},
+	}
+	var session := Solo.new(cfg)
+	_solo_session = session
+	session.name = "LocalPractice"
+	session.room_closed.connect(_solo_closed.bind(session))
+	session.lobby_returned.connect(_solo_returned.bind(session))
+	add_child(session)
+	_mount_match(session, cfg, true)
+	return OK
+
+func _solo_returned(session: Node) -> void:
+	_finish_solo.call_deferred(session)
+
+func _solo_closed(_detail: String, session: Node) -> void:
+	_finish_solo.call_deferred(session)
+
+func _finish_solo(session: Node) -> void:
+	if not is_instance_valid(session) or session != _solo_session:
 		return
+	_drop_match()
+	_solo_session = null
+	remove_child(session)
+	session.queue_free()
+	_show_menu()
+	if not _quitting and is_instance_valid(real_menu) and real_menu.has_method("show_solo_setup"):
+		real_menu.call("show_solo_setup")
+
+func _match_started(config: Dictionary) -> void:
+	if not _quitting and not is_instance_valid(_solo_session):
+		_mount_match(lan, config)
+
+func _mount_match(link: Node, config: Dictionary, solo := false) -> void:
 	if is_instance_valid(active_match):
 		_drop_match()
 	if is_instance_valid(backdrop):
@@ -146,10 +203,12 @@ func _match_started(config: Dictionary) -> void:
 			real_menu.call("set_menu_visible", false)
 	if is_instance_valid(shell):
 		shell.hide()
-	active_match = Match.new().with_room(lan, config, _audio_runtime)
-	active_match.name = "LanMatch"
+	var scene := Match.new()
+	active_match = scene.with_solo(link, config, _audio_runtime) if solo else scene.with_room(link, config, _audio_runtime)
+	active_match.name = "PracticeMatch" if solo else "LanMatch"
 	active_match.connect("setup_failed", _match_failed)
-	active_match.connect("local_run_result", _record_result)
+	if not solo:
+		active_match.connect("local_run_result", _record_result)
 	active_match.connect("local_preference_requested", _change_local_preference)
 	active_match.call("apply_preferences", _preferences)
 	active_match.call("set_local_window_focus", _application_has_focus)
@@ -179,16 +238,23 @@ func _drop_match() -> void:
 
 func _match_failed(detail: String) -> void:
 	push_warning(detail)
+	if is_instance_valid(_solo_session):
+		_finish_solo(_solo_session)
+		return
 	_drop_match()
 	_show_menu()
 	if is_instance_valid(lan):
 		lan.call("leave")
 
 func _room_closed(_detail: String = "") -> void:
+	if is_instance_valid(_solo_session):
+		return
 	_drop_match()
 	_show_menu()
 
 func _lobby_returned(_data: Variant = null) -> void:
+	if is_instance_valid(_solo_session):
+		return
 	_drop_match()
 	_show_menu()
 
@@ -204,7 +270,7 @@ func _record_returned_result(result: Dictionary) -> void:
 
 
 func _record_result(result: Dictionary) -> Dictionary:
-	if not is_instance_valid(lan) or not is_instance_valid(_profile):
+	if bool(result.get("solo", false)) or not is_instance_valid(lan) or not is_instance_valid(_profile):
 		return {}
 	var seat := int(lan.call("local_seat"))
 	var members: Dictionary = result.get("players", {})

@@ -2,6 +2,7 @@ extends "res://arena/stronghold.gd"
 ## A clockmakers' district. Two distinct side streets trade fixed cover for
 ## a clear, grown-boss-wide crossing when either end of a brass line breaks.
 const Street := preload("res://arena/borough_stonework.gd")
+const Opening := preload("res://arena/borough_opening.gd")
 const Scenery := preload("res://arena/borough_skyline.gd")
 const Cover := preload("res://arena/borough_cover.gd")
 const Gate := preload("res://arena/borough_ward_gate.gd")
@@ -30,9 +31,9 @@ func build_spots() -> Array[Vector3]: return WORK_SITES.duplicate()
 
 func _battle_theme(mark: int) -> Dictionary:
 	var theme := super._battle_theme(mark).duplicate()
-	theme["sky"] = Color("788697").lerp(theme.sky, .17)
-	theme["ambient"] = Color("c9c5cf").lerp(theme.ambient, .22)
-	theme["sun"] = Color("eadaca").lerp(theme.sun, .25)
+	theme["sky"] = Color("8c9cae").lerp(theme.sky, .17)
+	theme["ambient"] = Color("d5dce1").lerp(theme.ambient, .46)
+	theme["sun"] = Color("f6e4cc").lerp(theme.sun, .28)
 	return theme
 
 func _tone(feature: StringName, fallback: Color) -> Color:
@@ -40,12 +41,16 @@ func _tone(feature: StringName, fallback: Color) -> Color:
 
 func _make_lighting() -> void:
 	super._make_lighting()
-	_sun.rotation_degrees = Vector3(-54, 25, 0)
+	# Light the market fronts from the opening view without flattening the
+	# combat lights or eliminating shadows; the old azimuth backlit both starts.
+	_sun.rotation_degrees = Vector3(-58, -148, 0)
+	_sun.light_energy = 1.09
+	_sky.environment.ambient_light_energy = .83
 	var material := ProceduralSkyMaterial.new()
-	material.sky_top_color = Color("455776")
-	material.sky_horizon_color = Color("ad9da8")
-	material.ground_horizon_color = Color("8f8b98")
-	material.ground_bottom_color = Color("53616d")
+	material.sky_top_color = Color("3b5272")
+	material.sky_horizon_color = Color("bfb6a3")
+	material.ground_horizon_color = Color("9c9993")
+	material.ground_bottom_color = Color("657280")
 	material.sun_angle_max = 2.1
 	var sky := Sky.new()
 	sky.sky_material = material
@@ -73,6 +78,10 @@ func _make_regional_scenery() -> void:
 	for i in CROSSINGS.size():
 		street.cables.append([STALLS[i][1], CROSSINGS[i][0]])
 	add_child(street)
+	var opening := Opening.new()
+	opening.name = "MarketWayfinding"
+	opening.crossings = CROSSINGS
+	add_child(opening)
 	var row := Node3D.new()
 	row.name = "CoveredMarket"
 	add_child(row)

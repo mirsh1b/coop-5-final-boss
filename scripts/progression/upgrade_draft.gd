@@ -120,7 +120,7 @@ func _link_alternative(rolled: Dictionary, allowed: Array[Dictionary], shown: Ar
 			matched.append(candidate)
 	return rolled if matched.is_empty() else matched[rng.randi_range(0, matched.size() - 1)]
 
-func open_offer(seat: int, completed_wave: int, build: BuildModel, unlock_ids: Array = []) -> Dictionary:
+func open_offer(seat: int, completed_wave: int, build: BuildModel, unlock_ids: Array = [], solo := false) -> Dictionary:
 	if seat not in [0, 1] or completed_wave < 1 or not is_instance_valid(build):
 		return {}
 	if not _configured:
@@ -134,6 +134,8 @@ func open_offer(seat: int, completed_wave: int, build: BuildModel, unlock_ids: A
 	var pool: Array[Dictionary] = []
 	var temporary: Array[Dictionary] = []
 	for def: Dictionary in Catalog.upgrades():
+		if solo and "team" in def.get("tags", []):
+			continue # No impossible-to-use partner cards in a one-seat run.
 		var unlock: String = str(def.get("unlock", ""))
 		if not unlock.is_empty() and not unlock_ids.has(unlock):
 			continue

@@ -6,7 +6,10 @@ The five original stereo Vorbis tracks carry an original score, and the
 PCM cues were synthesized offline. No recordings or sample libraries are
 required. See the unchanged handoff usage notice in `LICENSE.txt`. This
 notice applies to the supplied work, not to Godot or to the repository
-as a whole. The original archive, demo and third-party handoff scripts
+as a whole. Two later game-authored mono additions, sfx/ally_call.wav and
+sfx/ui_confirm_soft.wav, are synthesized from scratch by the reproducible
+stdlib generator tools/audio/synth_presentation_cues.py. They use only
+oscillators and envelopes, no recordings or outside work. The original archive, demo and third-party handoff scripts
 are not part of the game.
 
 `runtime.gd` is the receiving game's small offline adapter. The game owns
@@ -15,8 +18,12 @@ preferences; the adapter does not connect to the network or store files.
 It exposes `play(event_id)`, `set_music(stage)`, and
 `set_mix(master, music, effects)` using linear 0–1 volume controls.
 Each local instance gives music and effects separate isolated buses.
-Effects have capped priority polyphony, same-cue throttling, two local
-hit variants, and short score ducking for important cues. Four tracks
+Effects use seven voices: two shared combat voices and one each for the
+quiet Ready acknowledgement, ally call, revive, pair cast and run end.
+Protected cues do not restart on repeats and cannot steal one another.
+The mixer retains saved levels; short, independent cue holds make space in
+the score and combat effects without changing preferences. Muting effects
+stops one-shots instead of replaying their tails on unmute. Four tracks
 loop from the start, while results ends naturally and won't restart on
 a duplicate stage request. On a real application close the owner can call
 `shutdown()`, then let the audio server run briefly before quitting so

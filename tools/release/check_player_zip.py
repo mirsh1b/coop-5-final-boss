@@ -112,6 +112,10 @@ def run():
             ('frost_pass', 'test_frost_pass_entry', ['--pack', pack, '--host-fps', args.host_fps,
                                                      '--guest-fps', args.guest_fps], False),
         ])
+        cases.extend([
+            ('solo_start', 'test_solo_practice', ['--pack', pack, '--godot', godot, '--case', 'defeat'], False),
+            ('solo_quick', 'test_solo_practice', ['--pack', pack, '--godot', godot, '--case', 'campaign'], False),
+        ])
         arena_source = (TESTS / 'test_sun_palace_entry.py').read_text(encoding='utf-8')
         for arena in ('sun_palace', 'sky_terrace', 'astral_borough'):
             if repr(arena) in arena_source:

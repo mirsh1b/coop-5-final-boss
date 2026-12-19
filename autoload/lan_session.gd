@@ -4,6 +4,7 @@ extends Node
 
 signal lobby_updated(lobby: Dictionary)
 signal connection_status_changed(status: String, detail: String)
+signal connection_report_changed(report: Dictionary)
 signal seat_status_changed(seat: int, connected: bool)
 signal world_readiness_changed(seat: int, ready: bool)
 signal room_closed(detail: String)
@@ -17,6 +18,8 @@ signal upgrade_chosen(seat: int, offer_id: String, card_id: String)
 signal action_received(seat: int, kind: String, data: Dictionary)
 signal match_ended(result: Dictionary)
 signal previous_result_received(result: Dictionary)
+
+const AttemptReport = preload("res://scripts/lan_join_report.gd")
 
 const PORT := 7777
 # An older guest cannot consent to a team charter it cannot display.
@@ -127,6 +130,12 @@ var _host_farewell_until := 0
 var _guest_lobby_farewell_until := 0
 var _next_lobby_at := 0
 var _disk: Dictionary = {}
+# One bounded local report. Replay credentials live in _disk/_guest_token, not
+# in the report, its observers, the clipboard, or the private retry arguments.
+var _connection_report: Dictionary = {}
+var _retry_attempt: Dictionary = {}
+var _join_stage := "transport"
+var _join_issue: Dictionary = {}
 
 
 func _ready() -> void:
@@ -157,6 +166,8 @@ func _ready() -> void:
 
 
 static func parse_endpoint(text: String) -> Dictionary:
+	if text.length() > 96:
+		return {}
 	var parts := text.strip_edges().split(":")
 	if parts.size() > 2 or parts.is_empty():
 		return {}
@@ -256,6 +267,10 @@ static func sanitize_nickname(value: String) -> String:
 	return acceptable.strip_edges()
 
 
+func can_start_local_practice() -> bool:
+	return _role == Role.NONE and _peer == null
+
+
 func is_host() -> bool:
 	return _role == Role.HOST and _host_farewell_until == 0
 
@@ -300,6 +315,42 @@ func status() -> String:
 
 func status_detail() -> String:
 	return _last_detail
+
+
+func connection_report() -> Dictionary:
+	return _connection_report.duplicate()
+
+
+func clear_connection_report() -> void:
+	if _connection_report.get("state", "") != "pending":
+		_discard_connection_report()
+
+
+func retry_connection() -> Error:
+	if _peer != null or _recover_until > 0 or _admitted:
+		return ERR_BUSY
+	if _connection_report.get("state", "") != "failed" or not bool(_connection_report.get("retry", false)) or _retry_attempt.is_empty():
+		return ERR_UNAVAILABLE
+	if _role == Role.GUEST:
+		return reconnect_last() # Active world/seat stays mounted during manual recovery.
+	if _role != Role.NONE:
+		return ERR_BUSY
+	var again := _retry_attempt.duplicate()
+	return _begin_join(str(again.endpoint), str(again.nick), str(again.boss), bool(again.resume))
+
+
+func cancel_connection() -> bool:
+	if _role == Role.GUEST and not _admitted:
+		_reset_room()
+		_discard_connection_report()
+		_emit_status("offline", "")
+		room_closed.emit("")
+		return true
+	if _role == Role.NONE and not _connection_report.is_empty():
+		_discard_connection_report()
+		_emit_status("offline", "")
+		return true
+	return false
 
 
 func invite_address() -> String:
@@ -461,12 +512,13 @@ func _decode_loadout(wire: Array, hero: String) -> Dictionary:
 
 func start_host(nickname: String, boss: String, mode: String = "quick", difficulty: int = 2, bind_ip: String = "", port: int = PORT, arena_id: String = "citadel") -> Error:
 	if _guest_lobby_farewell_until > 0:
-		return _problem(ERR_BUSY, "Предыдущее подключение ещё закрывается. Попробуйте ещё раз.")
+		return _attempt_error(ERR_BUSY, "host", "transport", "seat_closing")
 	if _role != Role.NONE:
 		return ERR_ALREADY_IN_USE
+	_discard_connection_report()
 	var clean := sanitize_nickname(nickname)
 	if clean.is_empty() or not _playable.has(boss) or not MODES.has(mode) or difficulty < 1 or difficulty > 4:
-		return _problem(ERR_INVALID_PARAMETER, "Укажите имя, босса и сложность.")
+		return _attempt_error(ERR_INVALID_PARAMETER, "host", "address", "invalid_selection")
 	if difficulty == 4 and not _nightmare_unlocked:
 		return _problem(ERR_UNAUTHORIZED, "Кошмарная сложность откроется после первой победы.")
 	if mode == "endless" and not _endless_unlocked:
@@ -476,12 +528,12 @@ func start_host(nickname: String, boss: String, mode: String = "quick", difficul
 	if bind_ip.is_empty():
 		bind_ip = recommended_bind()
 	if not local_addresses().any(func(entry: Dictionary) -> bool: return entry.ip == bind_ip) or port < 1 or port > 65535:
-		return _problem(ERR_INVALID_PARAMETER, "Выберите IP ведущего. Для Radmin сверьте его в приложении VPN.")
+		return _attempt_error(ERR_INVALID_PARAMETER, "host", "address", "invalid_address")
 	var net := ENetMultiplayerPeer.new()
 	net.set_bind_ip(bind_ip)
 	var error := net.create_server(port, 3, 3)
 	if error != OK:
-		return _problem(error, "Не удалось открыть UDP %d на %s. Проверьте, свободен ли порт и подключён ли этот интерфейс." % [port, bind_ip])
+		return _attempt_error(error, "host", "transport", "bind_failed")
 	_role = Role.HOST
 	_ip = bind_ip
 	_port = port
@@ -503,45 +555,63 @@ func join_host(endpoint: String, nickname: String, boss: String) -> Error:
 
 
 func _begin_join(endpoint: String, nickname: String, boss: String, resume: bool) -> Error:
+	var operation := "resume" if resume else "join"
 	if _guest_lobby_farewell_until > 0:
-		return _problem(ERR_BUSY, "Предыдущее подключение ещё закрывается. Попробуйте ещё раз.")
+		return _attempt_error(ERR_BUSY, operation, "transport", "seat_closing")
 	if _role != Role.NONE:
 		return ERR_ALREADY_IN_USE
+	_discard_connection_report()
 	var parsed := parse_endpoint(endpoint)
 	if parsed.is_empty():
-		return _problem(ERR_INVALID_PARAMETER, "Введите IPv4 из Radmin VPN или локальной сети. Можно добавить :7777 после адреса.")
-	_nick = sanitize_nickname(nickname)
-	if _nick.is_empty() or not _playable.has(boss):
-		return _problem(ERR_INVALID_PARAMETER, "Введите имя и выберите босса.")
+		return _attempt_error(ERR_INVALID_PARAMETER, operation, "address", "invalid_address")
+	var clean := sanitize_nickname(nickname)
+	if clean.is_empty() or not _playable.has(boss):
+		return _attempt_error(ERR_INVALID_PARAMETER, operation, "address", "invalid_selection")
+	_nick = clean
 	_boss = boss
 	_ip = str(parsed.ip)
 	_port = int(parsed.port)
-	if not _route_available(_ip):
-		var vpn := address_kind(_ip) == "radmin"
-		return _problem(ERR_UNAVAILABLE, "Сначала войдите в общую сеть Radmin VPN. На этом компьютере не найден адрес 26.x." if vpn else "Не найден локальный сетевой интерфейс. Проверьте подключение к сети.")
 	_guest_token = str(_disk.get("token", "")) if _disk.get("ip") == _ip and _disk.get("port") == _port else ""
 	if resume and _guest_token.is_empty():
-		return _problem(ERR_UNAVAILABLE, "Последнее место в комнате не сохранено. Введите адрес ведущего.")
+		return _attempt_error(ERR_UNAVAILABLE, operation, "restore", "seat_missing")
+	# A replay with a matching saved place may only restore it. A deliberate new
+	# Join is still separate and may enter a new room at the same address.
+	_remember_attempt(resume or not _guest_token.is_empty())
 	_role = Role.GUEST
 	_resume_only = resume
-	if resume:
-		_recover_until = Time.get_ticks_msec() + RETRY_MS
-	_emit_status("recovering" if resume else "connecting", "Возвращаем вас в комнату…" if resume else "Подключение к %s:%d…" % [_ip, _port])
+	_recover_until = Time.get_ticks_msec() + RETRY_MS if resume else 0
+	_join_issue.clear()
 	var error := _connect_guest()
 	if error != OK:
-		_fail_join("Не удалось запустить подключение.", resume)
-	return error
+		var stage := str(_join_issue.stage)
+		var code := str(_join_issue.code)
+		if stage == "address":
+			_end_join(operation, stage, code, "error", true)
+		else:
+			_fail_join(stage, code)
+		return error
+	_emit_status("recovering" if resume else "connecting", "Возвращаем вас в комнату…" if resume else "Подключаемся к ведущему…")
+	return OK
 
 
 func reconnect_last() -> Error:
-	if _role == Role.GUEST and not _admitted and not _guest_token.is_empty():
-		_resume_only = true
-		_recover_until = Time.get_ticks_msec() + RETRY_MS
-		_retry_at = Time.get_ticks_msec()
-		_emit_status("recovering", "Возвращаем вас в комнату…")
-		return OK
-	if _role != Role.NONE or _disk.is_empty():
+	if _role == Role.GUEST and not _admitted:
+		if _peer != null or _recover_until > 0:
+			return ERR_BUSY # Do not extend or replace the active attempt on repeated clicks.
+		if not _guest_token.is_empty():
+			_resume_only = true
+			_remember_attempt(true)
+			_join_issue.clear()
+			_recover_until = Time.get_ticks_msec() + RETRY_MS
+			_retry_at = Time.get_ticks_msec()
+			_set_attempt("resume", "pending", "transport", "retry_wait")
+			_emit_status("recovering", "Возвращаем вас в комнату…")
+			return OK
+	if _role != Role.NONE:
 		return ERR_UNAVAILABLE
+	if _disk.is_empty():
+		_discard_connection_report()
+		return _attempt_error(ERR_UNAVAILABLE, "resume", "restore", "seat_missing")
 	return _begin_join(reconnect_address(), str(_disk.get("nick", "Напарник")), str(_disk.get("boss", "mortis")), true)
 
 
@@ -827,6 +897,7 @@ func return_to_lobby() -> bool:
 func leave(retain_reconnect: bool = true) -> void:
 	if _host_farewell_until > 0 or _guest_lobby_farewell_until > 0:
 		return
+	_discard_connection_report()
 	var had_room := _role != Role.NONE
 	var retain := retain_reconnect and not _match.is_empty()
 	if is_host():
@@ -835,7 +906,7 @@ func leave(retain_reconnect: bool = true) -> void:
 			# receive poll. Retire the room locally now and leave the held socket
 			# live briefly so the existing authority notice can be processed.
 			_host_farewell_until = Time.get_ticks_msec() + HOST_FAREWELL_MS
-			_close_remote.rpc_id(_guest_peer, "Ведущий закрыл комнату.")
+			_close_remote.rpc_id(_guest_peer, AttemptReport.CLOSED)
 			_flush()
 			_emit_status("offline", "")
 			room_closed.emit("")
@@ -856,8 +927,8 @@ func leave(retain_reconnect: bool = true) -> void:
 				_emit_status("offline", "")
 				room_closed.emit("")
 				return
-		if not retain:
-			forget_reconnect()
+		if not retain and (_admitted or not retain_reconnect):
+			forget_reconnect() # Abandoning an unadmitted attempt is not leaving the old seat.
 	_reset_room()
 	_emit_status("offline", "")
 	if had_room:
@@ -898,23 +969,23 @@ func _process(_delta: float) -> void:
 		for id: Variant in _waiting.keys():
 			if now > int(_waiting[id]):
 				_waiting.erase(id)
-				_reject_peer(int(id), "Не удалось согласовать сетевую версию.")
+				_reject_peer(int(id), AttemptReport.WAITING)
 		if _guest_peer == 0 and _reserve_until > 0 and now > _reserve_until and _match.is_empty():
 			release_disconnected_guest()
 		if _guest_peer > 0 and now >= _next_lobby_at:
 			_broadcast_lobby()
 	elif _role == Role.GUEST and not _admitted:
-		if _deadline > 0 and now > _deadline:
-			_fail_join("Ведущий не отвечает. Проверьте IP, UDP-порт и общую сеть Radmin.", _recover_until > now)
-		if _recover_until > 0 and now > _recover_until:
-			_retry_at = 0
-			_recover_until = 0
-			_drop_transport()
-			_emit_status("unreachable", "Не удалось восстановить связь. Проверьте, что комната открыта, и попробуйте снова.")
+		if _recover_until > 0 and now >= _recover_until:
+			_finish_recovery_timeout()
+			return
+		if _deadline > 0 and now >= _deadline:
+			_fail_join(_join_stage, "no_response" if _join_stage == "transport" else "handshake_timeout")
+			return
 		if _retry_at > 0 and now >= _retry_at and _peer == null and _recover_until > now:
 			_retry_at = 0
 			if _connect_guest() != OK:
 				_retry_at = now + 2300
+				_set_attempt("resume", "pending", str(_join_issue.stage), "retry_wait")
 
 
 func _member(nickname: String, boss: String, drafts: Array = []) -> Dictionary:
@@ -1031,13 +1102,17 @@ func _host_set_identity(seat: int, clean: String, boss: String) -> bool:
 
 func _connect_guest() -> Error:
 	if not _route_available(_ip):
+		_join_issue = {"stage": "address", "code": "route_unavailable"}
 		return ERR_UNAVAILABLE
 	var net := ENetMultiplayerPeer.new()
 	var error := net.create_client(_ip, _port, 3)
 	if error != OK:
+		_join_issue = {"stage": "transport", "code": "transport_start"}
 		return error
+	_join_stage = "transport"
 	_attach(net)
 	_deadline = Time.get_ticks_msec() + HANDSHAKE_MS
+	_set_attempt(_join_operation(), "pending", "transport", "connecting")
 	return OK
 
 
@@ -1107,6 +1182,57 @@ func _reset_room() -> void:
 	_guest_token = ""
 	_admitted = false
 	_resume_only = false
+	_join_stage = "transport"
+	_join_issue.clear()
+
+
+func _join_operation() -> String:
+	return "resume" if _resume_only else "join"
+
+
+func _remember_attempt(resume: bool) -> void:
+	_retry_attempt = {"endpoint": "%s:%d" % [_ip, _port], "nick": _nick, "boss": _boss, "resume": resume}
+
+
+func _set_attempt(operation: String, state: String, stage: String, code: String, retry: bool = false) -> void:
+	var next := AttemptReport.make(operation, state, stage, code, retry and not _retry_attempt.is_empty())
+	if _connection_report != next:
+		_connection_report = next
+		connection_report_changed.emit(connection_report())
+
+
+func _discard_connection_report() -> void:
+	_retry_attempt.clear()
+	if not _connection_report.is_empty():
+		_connection_report = {}
+		connection_report_changed.emit({})
+
+
+func _attempt_error(error: Error, operation: String, stage: String, code: String) -> Error:
+	_set_attempt(operation, "failed", stage, code)
+	return _problem(error, AttemptReport.message(code))
+
+
+func _end_join(operation: String, stage: String, code: String, status_name: String, retry: bool) -> void:
+	_reset_room()
+	if not retry:
+		_retry_attempt.clear()
+	_set_attempt(operation, "failed", stage, code, retry)
+	var detail := AttemptReport.message(code)
+	_emit_status(status_name, detail)
+	room_closed.emit(detail)
+
+
+func _finish_recovery_timeout() -> void:
+	# Keep the original in-memory place and any mounted run. A manual retry
+	# starts a new bounded window with the same seat, never ordinary admission.
+	var stage := str(_join_issue.get("stage", _join_stage))
+	var code := str(_join_issue.get("code", "no_response" if _join_stage == "transport" else "handshake_timeout"))
+	_retry_at = 0
+	_recover_until = 0
+	_drop_transport()
+	_set_attempt("resume", "failed", stage, code, true)
+	_emit_status("unreachable", AttemptReport.message(code))
 
 
 func _problem(error: Error, detail: String) -> Error:
@@ -1162,25 +1288,31 @@ func _on_peer_connected(id: int) -> void:
 
 
 func _on_connected() -> void:
-	if _role != Role.GUEST or _peer == null:
+	if _role != Role.GUEST or _admitted or _peer == null:
 		return
 	_tune_peer(SERVER)
-	_hello.rpc_id(SERVER, PROTOCOL, _nick, _boss, _guest_token, _wire_loadout(_boss), _resume_only)
+	_join_stage = "restore" if _resume_only else "room"
+	if rpc_id(SERVER, "_hello", PROTOCOL, _nick, _boss, _guest_token, _wire_loadout(_boss), _resume_only) != OK:
+		_fail_join(_join_stage, "handshake_failed")
+		return
+	_set_attempt(_join_operation(), "pending", _join_stage, "restoring" if _resume_only else "checking_room")
 
 
 func _on_connection_failed() -> void:
-	if _role == Role.GUEST and not _admitted:
-		_fail_join("Не удалось подключиться. Сверьте адрес, сеть Radmin и номер порта ведущего.", _recover_until > Time.get_ticks_msec())
+	if _role == Role.GUEST and not _admitted and _peer != null:
+		_fail_join(_join_stage, "no_response" if _join_stage == "transport" else "handshake_failed")
 
 
 func _on_server_disconnected() -> void:
 	if _role != Role.GUEST or _peer == null:
 		return
 	if not _admitted:
-		_fail_join("Ведущий закрыл соединение.", _recover_until > Time.get_ticks_msec())
+		_fail_join(_join_stage, "connection_ended" if _join_stage == "transport" else "handshake_failed")
 		return
 	_admitted = false
 	_resume_only = true
+	_remember_attempt(true)
+	_join_issue = {"stage": "transport", "code": "connection_ended"}
 	for seat in [0, 1]:
 		if _world_loaded[seat]:
 			_world_loaded[seat] = false
@@ -1195,6 +1327,7 @@ func _on_server_disconnected() -> void:
 	_drop_transport()
 	_recover_until = Time.get_ticks_msec() + RETRY_MS
 	_retry_at = Time.get_ticks_msec() + 750
+	_set_attempt("resume", "pending", "transport", "retry_wait")
 	seat_status_changed.emit(0, false)
 	seat_status_changed.emit(1, false)
 	_emit_status("recovering", "Связь потеряна. Ищем прежнюю комнату…")
@@ -1202,14 +1335,18 @@ func _on_server_disconnected() -> void:
 		offer_received.emit({})
 
 
-func _fail_join(detail: String, recover: bool) -> void:
-	_drop_transport()
-	if recover:
+func _fail_join(stage: String, code: String) -> void:
+	if _recover_until > 0:
+		_join_issue = {"stage": stage, "code": code}
+		if Time.get_ticks_msec() >= _recover_until:
+			_finish_recovery_timeout()
+			return
+		_drop_transport()
 		_retry_at = Time.get_ticks_msec() + 2150
+		_set_attempt("resume", "pending", stage, "retry_wait")
+		_emit_status("recovering", "Возвращаем вас в комнату…")
 		return
-	_reset_room()
-	_emit_status("error", detail)
-	room_closed.emit(detail)
+	_end_join(_join_operation(), stage, code, "error", true)
 
 
 func _on_peer_disconnected(id: int) -> void:
@@ -1253,6 +1390,10 @@ func _reject_peer(id: int, detail: String, retryable: bool = false, stale_ticket
 	_flush()
 	# A graceful disconnect may preempt an application packet in the same ENet poll.
 	_kick_at[id] = Time.get_ticks_msec() + 300
+
+
+func _owns_disk_ticket() -> bool:
+	return not _guest_token.is_empty() and _disk.get("token") == _guest_token and _disk.get("ip") == _ip and _disk.get("port") == _port
 
 
 func _load_ticket() -> Dictionary:
@@ -1361,22 +1502,22 @@ func _hello(version: int, nickname: String, boss: String, token: String, drafts:
 		return
 	_waiting.erase(id)
 	if version != PROTOCOL:
-		_reject_peer(id, "Версии игры отличаются. Установите одну и ту же сборку на обоих компьютерах.")
+		_reject_peer(id, AttemptReport.VERSION)
 		return
 	var returning := not _host_token.is_empty() and token == _host_token
 	if resume and not returning:
-		_reject_peer(id, "Старая комната закрыта. Если ведущий создал новую, подключитесь к ней по IP.", false, true)
+		_reject_peer(id, AttemptReport.EXPIRED, false, true)
 		return
 	if _guest_peer > 0:
-		var why := "Прежнее соединение ещё закрывается. Повторяем вход…" if returning else "В комнате уже два игрока."
+		var why := AttemptReport.CLOSING if returning else AttemptReport.FULL
 		_reject_peer(id, why, returning)
 		return
 	if not returning and (not _match.is_empty() or not _players.get(1, {}).is_empty()):
-		_reject_peer(id, "Место напарника сохранено за прежним игроком. Используйте его «Переподключиться».")
+		_reject_peer(id, AttemptReport.RESERVED)
 		return
 	var clean := sanitize_nickname(nickname)
 	if not returning and (clean.is_empty() or not _playable.has(boss) or _decode_loadout(drafts, boss).is_empty()):
-		_reject_peer(id, "Некорректное имя или выбранный босс.")
+		_reject_peer(id, AttemptReport.INVALID_PLAYER)
 		return
 	if not returning:
 		_previous_result.clear()
@@ -1405,8 +1546,14 @@ func _hello(version: int, nickname: String, boss: String, token: String, drafts:
 
 @rpc("authority", "call_remote", "reliable", 0)
 func _welcome(incoming: Dictionary, token: String, config: Dictionary, returning: bool) -> void:
-	if _role != Role.GUEST or _admitted or token.length() != 48:
+	if _role != Role.GUEST or _admitted or _peer == null:
 		return
+	if token.length() != 48 or not token.is_valid_hex_number():
+		_fail_join(_join_stage, "handshake_failed")
+		return
+	if _resume_only and (not returning or token != _guest_token):
+		_end_join("resume", "restore", "room_rejected", "rejected", true)
+		return # Never replace the saved seat with an unconfirmed new admission.
 	_admitted = true
 	_resume_only = false
 	_deadline = 0
@@ -1421,6 +1568,7 @@ func _welcome(incoming: Dictionary, token: String, config: Dictionary, returning
 	_nick = str(own.get("nickname", _nick))
 	_boss = str(own.get("boss", _boss))
 	_store_ticket()
+	_discard_connection_report()
 	lobby_updated.emit(_lobby_cache.duplicate(true))
 	if config.is_empty():
 		if not _match.is_empty():
@@ -1437,18 +1585,17 @@ func _welcome(incoming: Dictionary, token: String, config: Dictionary, returning
 
 @rpc("authority", "call_remote", "reliable", 0)
 func _rejected(detail: String, retryable: bool, stale_ticket: bool) -> void:
-	if _role != Role.GUEST or _admitted:
+	if _role != Role.GUEST or _admitted or _peer == null:
 		return
-	var live_retry := retryable and _resume_only and _recover_until > Time.get_ticks_msec()
-	if live_retry:
-		_fail_join(detail, true)
-		_emit_status("recovering", detail)
+	var code := AttemptReport.known_refusal(detail, retryable, stale_ticket and _resume_only, _resume_only or _owns_disk_ticket())
+	var stage := "restore" if code in ["seat_closing", "seat_expired"] or (code == "handshake_timeout" and _resume_only) else "room"
+	if code == "seat_closing":
+		_fail_join(stage, code)
 		return
-	if stale_ticket and _resume_only:
-		forget_reconnect()
-	_reset_room()
-	_emit_status("rejected", detail)
-	room_closed.emit(detail)
+	if code == "seat_expired" and _owns_disk_ticket():
+		forget_reconnect() # A definitive answer to this exact seat, not a network timeout.
+	_end_join(_join_operation(), stage, code, "rejected", code != "seat_expired")
+
 
 @rpc("any_peer", "call_remote", "reliable", 0)
 func _guest_ready(value: bool, revision: int) -> void:
@@ -1647,8 +1794,7 @@ func _return_remote() -> void:
 
 @rpc("authority", "call_remote", "reliable", 0)
 func _close_remote(detail: String) -> void:
-	if _role == Role.GUEST:
-		forget_reconnect()
-		_reset_room()
-		_emit_status("closed", detail)
-		room_closed.emit(detail)
+	if _role == Role.GUEST and _admitted and detail == AttemptReport.CLOSED:
+		if _owns_disk_ticket():
+			forget_reconnect()
+		_end_join("resume", "restore", "room_closed", "closed", false)

@@ -3,6 +3,7 @@ extends Node
 
 const ROOT := "res://addons/boss_audio/"
 const VOICES := 7
+const BED_VOICES := 2
 const FADE_SECONDS := 0.52
 const FLOOR_DB := -80.0
 const SCORE := {
@@ -12,17 +13,19 @@ const SCORE := {
 	"boss": [ROOT+"music/boss.ogg", -6.3, true],
 	"results": [ROOT+"music/results.ogg", -5.3, false],
 }
-# Files, trim dB, interval ms, priority, duck dB, and hold ms.
+# Files, trim dB, repeat interval ms, priority, lane (-1 = combat bed),
+# score dip dB, combat bed dip dB, and hold ms. The two bed voices share
+# priority; each other lane has one job and cannot steal a team cue.
 const CUES := {
-	"ui_confirm": [[ROOT+"sfx/ui_confirm.wav"], -1.0, 88, 1, 0.0, 0],
-	"ally_call": [[ROOT+"sfx/ui_confirm.wav"], -3.2, 180, 3, 0.0, 0],
-	"hit": [[ROOT+"sfx/hit.wav",ROOT+"sfx/variants/hit_alt.wav"], -6.5, 93, 1, 0.0, 0],
-	"wave_start": [[ROOT+"sfx/wave_start.wav"], -2.6, 330, 4, -3.3, 360],
-	"wave_clear": [[ROOT+"sfx/wave_clear.wav"], -4.1, 330, 4, -3.3, 330],
-	"phase_up": [[ROOT+"sfx/phase_up.wav"], -5.8, 235, 5, -4.8, 460],
-	"pair_cast": [[ROOT+"sfx/pair_cast.wav"], -4.0, 285, 7, -6.8, 620],
-	"revive": [[ROOT+"sfx/revive.wav"], -3.1, 260, 6, -4.3, 420],
-	"run_end": [[ROOT+"sfx/run_end.wav"], -1.9, 650, 8, -5.2, 540],
+	"ui_confirm": [[ROOT+"sfx/ui_confirm_soft.wav"], -4.4, 110, 0, 2, 0.0, 0.0, 0],
+	"ally_call": [[ROOT+"sfx/ally_call.wav"], -3.2, 180, 0, 3, -1.6, -6.0, 215],
+	"revive": [[ROOT+"sfx/revive.wav"], -3.1, 260, 0, 4, -4.3, -10.0, 420],
+	"pair_cast": [[ROOT+"sfx/pair_cast.wav"], -4.0, 285, 0, 5, -6.8, -8.0, 620],
+	"run_end": [[ROOT+"sfx/run_end.wav"], -1.9, 650, 0, 6, -5.2, -8.0, 540],
+	"hit": [[ROOT+"sfx/hit.wav",ROOT+"sfx/variants/hit_alt.wav"], -6.5, 93, 1, -1, 0.0, 0.0, 0],
+	"wave_start": [[ROOT+"sfx/wave_start.wav"], -2.6, 330, 4, -1, -3.3, 0.0, 360],
+	"wave_clear": [[ROOT+"sfx/wave_clear.wav"], -4.1, 330, 4, -1, -3.3, 0.0, 330],
+	"phase_up": [[ROOT+"sfx/phase_up.wav"], -5.8, 235, 5, -1, -4.8, 0.0, 460],
 }
 
 var _mix_value := Vector3(1.0, 0.77, 0.88)
@@ -45,6 +48,7 @@ var _active_lane := -1
 var _old_lane := -1
 var _fade_t := -1.0
 var _duck_value := 0.0
+var _bed_duck_value := 0.0
 var _duck_until_by_cue: Dictionary[String, int] = {}
 var _installed := false
 var _closing := false
@@ -70,6 +74,10 @@ func _ready() -> void:
 		_voice_prio.append(0)
 		_voice_started.append(0)
 		_voice_trim.append(FLOOR_DB)
+	# These short one-shots are ready from entry, not first loaded during combat.
+	for spec: Array in CUES.values():
+		for path: String in spec[0]:
+			_load_cue(path)
 	_installed = true
 	_apply_mix_levels()
 	if not _queued_stage.is_empty():
@@ -84,7 +92,6 @@ func shutdown() -> void:
 	_closing = true
 	_queued_stage = ""
 	_fade_t = -1.0
-	_duck_until_by_cue.clear()
 	set_process(false)
 	if _installed:
 		for bus in [_sfx_bus, _music_bus, _mix_bus]:
@@ -94,11 +101,20 @@ func shutdown() -> void:
 	for p in _score_lanes:
 		p.stop()
 		p.stream = null
+	_stop_effects()
+	_score_cache.clear()
+	_sfx_cache.clear()
+
+func _stop_effects() -> void:
 	for p in _voices:
 		p.stop()
 		p.stream = null
-	_score_cache.clear()
-	_sfx_cache.clear()
+	_voice_prio.fill(0)
+	_voice_started.fill(0)
+	_voice_trim.fill(FLOOR_DB)
+	_duck_until_by_cue.clear()
+	_duck_value = 0.0
+	_bed_duck_value = 0.0
 
 func _exit_tree() -> void:
 	shutdown()
@@ -145,6 +161,10 @@ func set_mix(master: float, music: float, effects: float) -> void:
 		_mix_value.y = clampf(music, 0.0, 1.0)
 	if is_finite(effects):
 		_mix_value.z = clampf(effects, 0.0, 1.0)
+	# Muting never queues cues or leaves one-shot tails to reappear on unmute.
+	# Leave the score running, so muting it or Master never restarts a track.
+	if _installed and not _closing and (_mix_value.x <= 0.0 or _mix_value.z <= 0.0):
+		_stop_effects()
 	_apply_mix_levels()
 
 func set_music(stage: String) -> void:
@@ -221,9 +241,9 @@ func _score_fade(delta: float) -> void:
 		if not pending.is_empty() and pending != _stage:
 			_begin_score(pending)
 
-func _find_voice(priority: int) -> int:
+func _find_bed_voice(priority: int) -> int:
 	var replace := -1
-	for i in _voices.size():
+	for i in BED_VOICES:
 		if not _voices[i].is_playing():
 			return i
 		if _voice_prio[i] < priority and (replace < 0 or _voice_prio[i] < _voice_prio[replace] or (
@@ -237,15 +257,22 @@ func _load_cue(path: String) -> AudioStream:
 	return _sfx_cache[path] as AudioStream
 
 func play(event_id: String) -> void:
-	if _closing or not _installed or not CUES.has(event_id):
+	# Only the host application's confirmed action identifiers arrive here;
+	# there is no raw input listener and never a queue of rejected cues.
+	if _closing or not _installed or _mix_value.x <= 0.0 or _mix_value.z <= 0.0 or not CUES.has(event_id):
 		return
 	var spec: Array = CUES[event_id]
 	var now := Time.get_ticks_msec()
 	if now - int(_last_cue.get(event_id, -10000)) < int(spec[2]):
 		return
 	var priority := int(spec[3])
-	var at := _find_voice(priority)
+	var at := int(spec[4])
 	if at < 0:
+		at = _find_bed_voice(priority)
+		if at < 0:
+			return
+	elif _voices[at].is_playing():
+		# An overlapping repeat may not restart or stack a protected cue.
 		return
 	var choices: Array = spec[0]
 	var pos := int(_next_clip.get(event_id, 0)) % choices.size()
@@ -260,33 +287,48 @@ func play(event_id: String) -> void:
 	_voice_prio[at] = priority
 	_voice_started[at] = now
 	_voice_trim[at] = float(spec[1])
-	voice.volume_db = _voice_trim[at]
+	voice.volume_db = _voice_trim[at] + (_bed_duck_value if at < BED_VOICES else 0.0)
+	if int(spec[7]) > 0:
+		_duck_until_by_cue[event_id] = now + int(spec[7])
+		# Clear just enough space before the first block; the following frames
+		# ease into the full dip. Never turn down another protected voice.
+		_set_bed_dip(minf(_bed_duck_value, float(spec[6]) * 0.45))
 	voice.play()
-	if int(spec[5]) > 0 and _mix_value.z > 0.0 and _mix_value.x > 0.0:
-		_duck_until_by_cue[event_id] = now + int(spec[5])
 
-func _strongest_live_duck(now: int) -> float:
+func _strongest_live_duck(now: int) -> Vector2:
+	if _duck_until_by_cue.is_empty():
+		return Vector2.ZERO
 	# Expire each event separately. A weaker cue cannot extend an older,
 	# stronger dip. The map is bounded by the configured cue keys.
-	var target := 0.0
-	if _duck_until_by_cue.is_empty():
-		return target
+	var target := Vector2.ZERO
 	for event_id: String in _duck_until_by_cue.keys():
 		if now >= _duck_until_by_cue[event_id]:
 			_duck_until_by_cue.erase(event_id)
-		elif _mix_value.z > 0.0:
-			target = minf(target, float(CUES[event_id][4]))
+		else:
+			target.x = minf(target.x, float(CUES[event_id][5]))
+			target.y = minf(target.y, float(CUES[event_id][6]))
 	return target
+
+func _set_bed_dip(offset: float) -> void:
+	if offset == _bed_duck_value:
+		return
+	_bed_duck_value = offset
+	for i in BED_VOICES:
+		if _voices[i].is_playing():
+			_voices[i].volume_db = _voice_trim[i] + offset
+
+func _ease_dip(value: float, target: float, delta: float, attack: float, release: float) -> float:
+	var speed := attack if target < value else release
+	var next := lerpf(value, target, 1.0 - exp(-delta * speed))
+	return target if absf(next - target) < 0.020 else next
 
 func _process(delta: float) -> void:
 	var elapsed := clampf(delta, 0.0, 0.10)
 	if _fade_t >= 0.0:
 		_score_fade(elapsed)
 	var target := _strongest_live_duck(Time.get_ticks_msec())
-	var speed := 19.0 if target < _duck_value else 4.0
-	var next := lerpf(_duck_value, target, 1.0 - exp(-elapsed * speed))
-	if absf(next - target) < 0.020:
-		next = target
-	if next != _duck_value:
-		_duck_value = next
+	var score_dip := _ease_dip(_duck_value, target.x, elapsed, 19.0, 4.0)
+	if score_dip != _duck_value:
+		_duck_value = score_dip
 		_set_level(_music_bus, _mix_value.y, _duck_value)
+	_set_bed_dip(_ease_dip(_bed_duck_value, target.y, elapsed, 32.0, 9.0))

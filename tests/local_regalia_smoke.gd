@@ -40,7 +40,17 @@ func _run() -> void:
 	menu.call("bind_profile", profile)
 	root.add_child(menu)
 	menu.call("_show_page", "profile")
-	assert(_palette(menu).is_item_disabled(1) and menu.call("preferences").regalia == Regalia.ORIGINAL)
+	if _palette(menu)==null:
+		# The recovered hub moved the same local-only selector to Mastery.
+		for child: Node in menu.find_children("*","Button",true,false):
+			var launch:=child as Button
+			if launch.is_visible_in_tree() and str(launch.get_meta(&"menu_anchor", ""))=="page:mastery":
+				launch.grab_focus();launch.pressed.emit();break
+		await process_frame
+	var locked:=_palette(menu)
+	if not is_instance_valid(locked):
+		push_error("No visible appearance selector in the actual Mastery page");quit(1);return
+	assert(locked.is_item_disabled(1) and menu.call("preferences").regalia == Regalia.ORIGINAL)
 	var awarded := profile.award_run({"run_id":"regalia-test-win", "boss":"vulkan", "mode":"quick", "difficulty":2,
 		"waves_cleared":15, "outcome":"win"})
 	assert(awarded.get("ok", false))

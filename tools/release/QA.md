@@ -9,3 +9,5 @@ The game archive is for players. These checks are optional for maintainers with 
 The two ENet peers in each network case live on the same machine and have separate temporary careers. This is not a test of two physical Windows machines or of Radmin VPN itself. The standalone HUD fixture tests a local perspective; the accompanying real two-process cases verify the authority and network path.
 
 The four team-route entries also end the real two-seat match and check the visible receipt on both result panels, including the absence of a bonus on the default route or a split vote.
+
+The solo_start archive case uses the ordinary first-screen control, a one-controller world, real input and a personal draft, and returns after a genuine defeat without banking. The solo_quick case is deliberately accelerated for 15-wave native coverage, not a human pacing claim. Check a compatible prior version in both actual ENet host/guest directions with tests/test_compatible_lan_releases.py; use --previous-pck for an incompatible version.
